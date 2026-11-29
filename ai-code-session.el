@@ -19,6 +19,7 @@
 (declare-function ai-code-backends-infra--session-instance-name "ai-code-backends-infra" (buffer-name prefix))
 (defvar transient--original-buffer)
 
+(declare-function evil-define-key* "evil-core" (state keymap key def &rest bindings))
 (declare-function magit-get-current-branch "magit-git" ())
 (declare-function magit-git-lines "magit-git" (&rest args))
 (declare-function magit-status-setup-buffer "magit-status" (directory))
@@ -529,6 +530,15 @@ Existing tabs retain their window layouts."
     map)
   "Keymap used by `ai-code-session-dashboard-mode'.")
 
+;; Evil is optional.  Give dashboard commands precedence over Normal-state
+;; bindings without changing the state of other buffers.
+(with-eval-after-load 'evil
+  (dolist (key '("Z" "q" "RET" "r" "g" "k" "D"))
+    (let ((binding (kbd key)))
+      (evil-define-key* 'normal ai-code-session-dashboard-mode-map
+                        binding
+                        (lookup-key ai-code-session-dashboard-mode-map binding)))))
+
 (define-derived-mode ai-code-session-dashboard-mode tabulated-list-mode "AI Sessions"
   "Major mode for the AI session dashboard."
   (setq tabulated-list-format ai-code-session-dashboard--columns)
@@ -604,8 +614,8 @@ Existing tabs retain their window layouts."
   (setq-local mode-line-buffer-identification
               (list (format " Sessions [%s] "
                             (pcase scope
-                              ('project (abbreviate-file-name root))
-                              ('task (file-name-nondirectory task))
+                              ('project (concat "Project: " (abbreviate-file-name root)))
+                              ('task (concat "Task: " (file-name-nondirectory task)))
                               (_ "All projects")))))
   (setq-local mode-line-format
               (list mode-line-buffer-identification

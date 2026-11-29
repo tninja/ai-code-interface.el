@@ -726,6 +726,41 @@ another frame's tab first."
            (kill-buffer ai-code-session-dashboard-buffer-name))
          (kill-buffer session))))))
 
+(ert-deftest ai-code-test-session-dashboard-task-rows-exclude-other-tasks ()
+  (ai-code-test-session--with-clean-registry
+   (let* ((root "/tmp/project/")
+          (task "/tmp/project/.ai.code.files/task.org")
+          (other "/tmp/project/.ai.code.files/other.org")
+          (buffers (mapcar #'generate-new-buffer '(" *task-1*" " *task-2*" " *other*" " *unassigned*")))
+          (sessions (cl-loop for buffer in buffers
+                            for file in (list task task other nil)
+                            collect (ai-code-session-register
+                                     :buffer buffer :repo-root root
+                                     :backend "codex" :task-file file))))
+     (unwind-protect
+         (with-temp-buffer
+           (ai-code-session-dashboard-mode)
+           (cl-letf (((symbol-function 'ai-code-session-refresh)
+                      (lambda () sessions)))
+             (ai-code-session-dashboard--set-scope 'project root task)
+             (should (= 4 (length tabulated-list-entries)))
+             (ai-code-session-dashboard--set-scope 'task root task)
+             (should (equal (mapcar #'car tabulated-list-entries)
+                            (mapcar #'ai-code-session-id (seq-take sessions 2))))
+             (ai-code-session-dashboard-refresh)
+             (should (= 2 (length tabulated-list-entries)))))
+       (mapc #'kill-buffer buffers)))))
+
+(ert-deftest ai-code-test-session-dashboard-evil-normal-bindings ()
+  (skip-unless (require 'evil nil t))
+  (with-temp-buffer
+    (ai-code-session-dashboard-mode)
+    (evil-local-mode 1)
+    (evil-normal-state)
+    (dolist (key '("Z" "q" "RET" "r" "g" "k" "D"))
+      (should (eq (key-binding (kbd key))
+                  (lookup-key ai-code-session-dashboard-mode-map (kbd key)))))))
+
 (provide 'test_ai-code-session)
 
 ;;; test_ai-code-session.el ends here

@@ -1706,8 +1706,9 @@ Return a plist with target information plus the current buffer and process."
                                                             prefix multiline-input-sequence
                                                             &optional task-file)
   "Toggle visibility for an existing session BUFFER.
-WORKING-DIR, PREFIX, MULTILINE-INPUT-SEQUENCE, and TASK-FILE refresh session
-state.
+WORKING-DIR, PREFIX and MULTILINE-INPUT-SEQUENCE refresh session state.
+TASK-FILE is a fallback for an unregistered session; displaying an existing
+session must not reassign its task.
 When BUFFER is already visible, close its window.
 Otherwise refresh session-local state and display it."
   (if (get-buffer-window buffer)
@@ -1717,7 +1718,10 @@ Otherwise refresh session-local state and display it."
      buffer nil multiline-input-sequence)
     (ai-code-backends-infra--remember-session-buffer prefix working-dir buffer)
     (ai-code-backends-infra--sync-session-registry
-     buffer working-dir prefix task-file)
+     buffer working-dir prefix
+     (if-let ((session (ai-code-session-get buffer)))
+         (ai-code-session-task-file session)
+       task-file))
     (ai-code-backends-infra--display-buffer-in-side-window buffer)))
 
 (defun ai-code-backends-infra--install-session-sentinel (process working-dir buffer-name
@@ -2194,6 +2198,14 @@ Return result.  This does not select a target or change window display."
         ;; Shorter delays can lose submissions in some CLI backends.
         (sit-for 0.5)
         (ai-code-backends-infra--terminal-send-return))
+    ;; Merely selecting or displaying a session must not reassign its task.
+    ;; Associate the actual recipient only after a successful submission.
+    (when-let* ((task (ai-code-backends-infra--source-task-file
+                       (or source-buffer (current-buffer))))
+                (session (ai-code-session-get buffer)))
+      (ai-code-backends-infra--sync-session-registry
+       buffer (ai-code-session-repo-root session)
+       (ai-code-session-backend session) task))
     (ai-code-session-note-prompt buffer prompt)
     (setq ai-code-backends-infra--last-accessed-buffer buffer)))
 
