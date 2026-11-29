@@ -11,6 +11,10 @@
 (require 'cl-lib)
 (require 'ai-code-session)
 (require 'tab-bar)
+(require 'transient)
+
+(declare-function evil-local-mode "evil-core" (&optional arg))
+(declare-function evil-normal-state "evil-states" (&optional arg))
 
 (defmacro ai-code-test-session--with-clean-registry (&rest body)
   "Run BODY with a fresh session registry."
@@ -738,36 +742,44 @@ another frame's tab first."
 (ert-deftest ai-code-test-session-dashboard-cycle-from-panel ()
   (ai-code-test-session--with-clean-registry
    (save-window-excursion
-     (delete-other-windows)
-     (let ((session (generate-new-buffer " *dashboard-anchor*"))
-           (stale-origin (generate-new-buffer " *dashboard-stale-transient*"))
-           (transient-current-prefix nil)
-           (root "/tmp/project/")
-           (task "/tmp/project/task.org"))
-       (unwind-protect
-           (progn
-             (set-window-buffer (selected-window) session)
-             (ai-code-session-register :buffer session :repo-root root :task-file task)
-             (cl-letf (((symbol-function 'ai-code-session-refresh)
-                        (lambda () nil)))
-               (let ((transient--original-buffer stale-origin))
-                 (ai-code-cycle-session-dashboard)
-                 (select-window (get-buffer-window ai-code-session-dashboard-buffer-name))
+     (save-current-buffer
+       (delete-other-windows)
+       (let ((session (generate-new-buffer " *dashboard-anchor*"))
+             (stale-origin (generate-new-buffer " *dashboard-stale-transient*"))
+             (transient-current-prefix nil)
+             (root "/tmp/project/")
+             (task "/tmp/project/task.org"))
+         (unwind-protect
+             (progn
+               (set-window-buffer (selected-window) session)
+               (set-buffer session)
+               (ai-code-session-register :buffer session :repo-root root :task-file task)
+               (cl-letf (((symbol-function 'ai-code-session-refresh)
+                          (lambda () nil)))
+                 (let ((transient--original-buffer stale-origin))
+                   (ai-code-cycle-session-dashboard)
+                   (select-window (get-buffer-window ai-code-session-dashboard-buffer-name))
+                   (should (eq ai-code-session-dashboard--scope 'project))
+                   (should (equal ai-code-session-dashboard--root
+                                  (ai-code-session-repo-root
+                                   (ai-code-session-get session))))
+                   (should (equal ai-code-session-dashboard--task
+                                  (ai-code-session-task-file
+                                   (ai-code-session-get session))))
+                   (call-interactively (lookup-key (current-local-map) (kbd "Z"))))
+                 (should (eq ai-code-session-dashboard--scope 'task))
+                 (call-interactively (lookup-key (current-local-map) (kbd "Z")))
+                 (should (eq ai-code-session-dashboard--scope 'global))
+                 (call-interactively (lookup-key (current-local-map) (kbd "Z")))
                  (should (eq ai-code-session-dashboard--scope 'project))
-                 (call-interactively (lookup-key (current-local-map) (kbd "Z"))))
-               (should (eq ai-code-session-dashboard--scope 'task))
-               (call-interactively (lookup-key (current-local-map) (kbd "Z")))
-               (should (eq ai-code-session-dashboard--scope 'global))
-               (call-interactively (lookup-key (current-local-map) (kbd "Z")))
-               (should (eq ai-code-session-dashboard--scope 'project))
-               (should (get-buffer-window ai-code-session-dashboard-buffer-name))
-               (should (get-buffer-window session))
-               (call-interactively (lookup-key (current-local-map) (kbd "q")))
-               (should-not (get-buffer-window ai-code-session-dashboard-buffer-name))))
-         (when (get-buffer ai-code-session-dashboard-buffer-name)
-           (kill-buffer ai-code-session-dashboard-buffer-name))
-         (kill-buffer stale-origin)
-         (kill-buffer session))))))
+                 (should (get-buffer-window ai-code-session-dashboard-buffer-name))
+                 (should (get-buffer-window session))
+                 (call-interactively (lookup-key (current-local-map) (kbd "q")))
+                 (should-not (get-buffer-window ai-code-session-dashboard-buffer-name))))
+           (when (get-buffer ai-code-session-dashboard-buffer-name)
+             (kill-buffer ai-code-session-dashboard-buffer-name))
+           (kill-buffer stale-origin)
+           (kill-buffer session)))))))
 
 (ert-deftest ai-code-test-session-dashboard-full-width-below-right-side-session ()
   (ai-code-test-session--with-clean-registry
