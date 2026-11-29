@@ -276,7 +276,7 @@ comment their Scope points at; other prompts use their first line."
   "Buffer name used by the AI session dashboard.")
 
 (defconst ai-code-session-dashboard-shortcuts-hint
-  "Keys: RET visit session   r/g refresh   k kill session   D magit status"
+  "Keys: Z cycle   RET visit session   r/g refresh   k kill session   D magit status"
   "Shortcut hint shown in the dashboard mode line.")
 
 (defun ai-code-session-dashboard--repo-name (session)
@@ -519,6 +519,8 @@ Existing tabs retain their window layouts."
 (defvar ai-code-session-dashboard-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map tabulated-list-mode-map)
+    (define-key map (kbd "Z") #'ai-code-cycle-session-dashboard)
+    (define-key map (kbd "q") #'ai-code-session-dashboard-quit)
     (define-key map (kbd "RET") #'ai-code-session-dashboard-visit)
     (define-key map (kbd "r") #'ai-code-session-dashboard-refresh)
     (define-key map (kbd "g") #'ai-code-session-dashboard-refresh)
@@ -531,6 +533,10 @@ Existing tabs retain their window layouts."
   "Major mode for the AI session dashboard."
   (setq tabulated-list-format ai-code-session-dashboard--columns)
   (setq tabulated-list-padding 2)
+  ;; Use the built-in in-buffer header so it scrolls horizontally with rows.
+  (setq-local tabulated-list-use-header-line nil)
+  (setq-local truncate-lines t)
+  (setq-local header-line-format nil)
   ;; Keep shortcut hints visible at the bottom of the dashboard window.
   (setq-local mode-line-format
               (list " " (propertize ai-code-session-dashboard-shortcuts-hint
@@ -552,7 +558,7 @@ Existing tabs retain their window layouts."
   (interactive)
   (let ((buffer (get-buffer-create ai-code-session-dashboard-buffer-name)))
     (if-let* ((window (get-buffer-window buffer)))
-        (quit-window nil window)
+        (ai-code-session-dashboard--hide window)
       (with-current-buffer buffer
         (ai-code-session-dashboard-mode)
         (ai-code-session-dashboard-refresh))
@@ -617,15 +623,89 @@ Existing tabs retain their window layouts."
                                'ai-code-session-dashboard--scope buffer)))
               "Hidden"))))
 
-(defconst ai-code-session-dashboard--cycle-display-action
-  '((display-buffer-reuse-window display-buffer-in-direction)
-    (direction . bottom)
-    (inhibit-same-window . t)
-    (dedicated . t)
-    (window-height . fit-window-to-buffer))
-  "Place the cycle panel below the main editing area, above Transient.
-Bottom side-window slots are arranged horizontally, so using a second
-bottom side window would put the dashboard next to the menu instead.")
+(defun ai-code-session-dashboard--session-window (source root)
+  "Find a visible AI session window on this frame for SOURCE and ROOT.
+Prefer the source session, then a session in the same workspace."
+  (let ((windows (cl-remove-if-not
+                  (lambda (window)
+                    (ai-code-session-get (window-buffer window)))
+                  (window-list nil 'nomini))))
+    (or (cl-find-if (lambda (window)
+                      (eq source (window-buffer window)))
+                    windows)
+        (cl-find-if (lambda (window)
+                      (equal root (ai-code-session-repo-root
+                                   (ai-code-session-get (window-buffer window)))))
+                    windows)
+        (car windows))))
+
+(defun ai-code-session-dashboard--below-p (panel anchor)
+  "Return non-nil when PANEL is below ANCHOR in the same column."
+  (and (window-live-p panel) (window-live-p anchor)
+       (let ((p (window-edges panel))
+             (a (window-edges anchor)))
+         (and (= (nth 0 p) (nth 0 a))
+              (= (nth 2 p) (nth 2 a))
+              (>= (nth 1 p) (nth 3 a))))))
+
+(defun ai-code-session-dashboard--display-below-session (buffer anchor)
+  "Display BUFFER directly below AI session window ANCHOR.
+Use a sibling slot for left/right side windows and a vertical split
+for ordinary session windows.  Never replace an existing window when
+there is insufficient space or no compatible side-window slot."
+  (let ((configuration (current-window-configuration))
+        (side (window-parameter anchor 'window-side))
+        (anchor-buffer (window-buffer anchor))
+        (old-windows (window-list nil 'nomini))
+        panel success)
+    (unwind-protect
+        (progn
+          (setq panel
+                (cond
+                 ((memq side '(left right))
+                  (let* ((slot (1+ (or (window-parameter anchor 'window-slot) 0)))
+                         (siblings
+                          (cl-remove-if-not
+                           (lambda (w) (eq side (window-parameter w 'window-side)))
+                           (window-list nil 'nomini)))
+                         (limit (nth (if (eq side 'left) 0 2) window-sides-slots)))
+                    (unless (or (and (numberp limit) (>= (length siblings) limit))
+                                (cl-some (lambda (w)
+                                           (equal slot (window-parameter w 'window-slot)))
+                                         siblings))
+                      (let ((display-buffer-overriding-action
+                             `((display-buffer-in-side-window)
+                               (side . ,side) (slot . ,slot)
+                               (dedicated . t)
+                               (window-height . 5))))
+                        (display-buffer buffer)))))
+                 ((null side)
+                  (when-let ((new (ignore-errors (split-window anchor -5 'below))))
+                    (set-window-buffer new buffer)
+                    (set-window-dedicated-p new t)
+                    new))))
+          (unless (and (ai-code-session-dashboard--below-p panel anchor)
+                       (eq (window-buffer anchor) anchor-buffer)
+                       (eq (window-buffer panel) buffer)
+                       (not (memq panel old-windows)))
+            (user-error "Cannot open dashboard below this AI session; check window layout and space"))
+          (set-window-parameter panel 'ai-code-session-dashboard-panel t)
+          (ignore-errors (fit-window-to-buffer panel 8 3))
+          (setq success t)
+          panel)
+      (unless success
+        (set-window-configuration configuration)))))
+
+(defun ai-code-session-dashboard-quit ()
+  "Close the selected dashboard window."
+  (interactive)
+  (ai-code-session-dashboard--hide (selected-window)))
+
+(defun ai-code-session-dashboard--hide (window)
+  "Hide dashboard WINDOW without closing its AI session."
+  (if (window-parameter window 'ai-code-session-dashboard-panel)
+      (delete-window window)
+    (quit-window nil window)))
 
 ;;;###autoload
 (defun ai-code-cycle-session-dashboard ()
@@ -652,16 +732,20 @@ window, including when invoked as a non-exiting Transient suffix."
                   'hidden))
          (next (ai-code-session-dashboard--next-scope scope root task)))
     (if (eq next 'hidden)
-        (quit-window nil window)
-      (with-current-buffer buffer
-        (unless (derived-mode-p 'ai-code-session-dashboard-mode)
-          (ai-code-session-dashboard-mode))
-        (ai-code-session-dashboard--set-scope next root task))
-      (save-selected-window
-        (let ((panel (display-buffer buffer
-                                     ai-code-session-dashboard--cycle-display-action)))
-          (when (window-live-p panel)
-            (fit-window-to-buffer panel)))))))
+        (ai-code-session-dashboard--hide window)
+      (let ((anchor (unless window
+                      (or (ai-code-session-dashboard--session-window source root)
+                          (user-error "Open an AI session before showing its dashboard")))))
+        (with-current-buffer buffer
+          (unless (derived-mode-p 'ai-code-session-dashboard-mode)
+            (ai-code-session-dashboard-mode))
+          (ai-code-session-dashboard--set-scope next root task))
+        (save-selected-window
+          (let ((panel (or window
+                           (ai-code-session-dashboard--display-below-session
+                            buffer anchor))))
+            (set-window-hscroll panel 0)
+            (ignore-errors (fit-window-to-buffer panel 8 3))))))))
 
 (provide 'ai-code-session)
 

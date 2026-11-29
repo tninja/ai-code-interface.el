@@ -633,11 +633,17 @@ another frame's tab first."
   (ai-code-test-session--with-clean-registry
    (save-window-excursion
      (delete-other-windows)
-     (let ((editor (selected-window))
-           (root "/tmp/project/")
-           (task "/tmp/project/.ai.code.files/task.org"))
+     (let* ((editor (selected-window))
+            (root "/tmp/project/")
+            (task "/tmp/project/.ai.code.files/task.org")
+            (session-buffer (generate-new-buffer " *dashboard-cycle-session*"))
+            (session-window (split-window-right)))
        (unwind-protect
-           (cl-letf (((symbol-function 'ai-code-session-dashboard--context)
+           (progn
+             (set-window-buffer session-window session-buffer)
+             (ai-code-session-register :buffer session-buffer :repo-root root
+                                       :task-file task)
+             (cl-letf (((symbol-function 'ai-code-session-dashboard--context)
                       (lambda (_buffer) (list root task)))
                      ((symbol-function 'ai-code-session-refresh)
                       (lambda () nil)))
@@ -646,13 +652,79 @@ another frame's tab first."
                (let ((window (get-buffer-window ai-code-session-dashboard-buffer-name)))
                  (should window)
                  (should (eq editor (selected-window)))
+                 (should (ai-code-session-dashboard--below-p window session-window))
                  (should (eq scope
                              (buffer-local-value 'ai-code-session-dashboard--scope
                                                  (window-buffer window))))))
              (ai-code-cycle-session-dashboard)
-             (should-not (get-buffer-window ai-code-session-dashboard-buffer-name)))
+             (should-not (get-buffer-window ai-code-session-dashboard-buffer-name))))
          (when (get-buffer ai-code-session-dashboard-buffer-name)
-           (kill-buffer ai-code-session-dashboard-buffer-name)))))))
+           (kill-buffer ai-code-session-dashboard-buffer-name))
+         (kill-buffer session-buffer))))))
+
+
+(ert-deftest ai-code-test-session-dashboard-key-and-scrollable-header ()
+  (with-temp-buffer
+    (ai-code-session-dashboard-mode)
+    (should (eq (lookup-key (current-local-map) (kbd "Z"))
+                #'ai-code-cycle-session-dashboard))
+    (should-not tabulated-list-use-header-line)
+    (should-not header-line-format)
+    (should truncate-lines)
+    (let ((tabulated-list-entries nil))
+      (tabulated-list-print)
+      (should (string-match-p "Last prompt" (buffer-string))))))
+
+(ert-deftest ai-code-test-session-dashboard-cycle-from-panel ()
+  (ai-code-test-session--with-clean-registry
+   (save-window-excursion
+     (delete-other-windows)
+     (let ((session (generate-new-buffer " *dashboard-anchor*"))
+           (root "/tmp/project/")
+           (task "/tmp/project/task.org"))
+       (unwind-protect
+           (progn
+             (set-window-buffer (selected-window) session)
+             (ai-code-session-register :buffer session :repo-root root :task-file task)
+             (cl-letf (((symbol-function 'ai-code-session-refresh)
+                        (lambda () nil)))
+               (ai-code-cycle-session-dashboard)
+               (select-window (get-buffer-window ai-code-session-dashboard-buffer-name))
+               (call-interactively (lookup-key (current-local-map) (kbd "Z")))
+               (should (eq ai-code-session-dashboard--scope 'task))
+               (call-interactively (lookup-key (current-local-map) (kbd "Z")))
+               (should (eq ai-code-session-dashboard--scope 'global))
+               (call-interactively (lookup-key (current-local-map) (kbd "Z")))
+               (should-not (get-buffer-window ai-code-session-dashboard-buffer-name))
+               (should (get-buffer-window session))))
+         (when (get-buffer ai-code-session-dashboard-buffer-name)
+           (kill-buffer ai-code-session-dashboard-buffer-name))
+         (kill-buffer session))))))
+
+(ert-deftest ai-code-test-session-dashboard-below-right-side-session ()
+  (ai-code-test-session--with-clean-registry
+   (save-window-excursion
+     (delete-other-windows)
+     (let ((session (generate-new-buffer " *dashboard-side-session*"))
+           (window-sides-slots '(nil nil nil nil)))
+       (unwind-protect
+           (let ((anchor (display-buffer-in-side-window
+                          session '((side . right) (slot . 0)))))
+             (ai-code-session-register :buffer session :repo-root "/tmp/project/")
+             (with-selected-window anchor
+               (cl-letf (((symbol-function 'ai-code-session-refresh)
+                          (lambda () nil)))
+                 (ai-code-cycle-session-dashboard)
+                 (let ((panel (get-buffer-window ai-code-session-dashboard-buffer-name)))
+                   (should (ai-code-session-dashboard--below-p panel anchor))
+                   (should (eq (window-buffer anchor) session))
+                   (should (eq (window-parameter panel 'window-side) 'right))
+                   (should (eq (selected-window) anchor))
+                   (ai-code-session-dashboard--hide panel)
+                   (should (window-live-p anchor))))))
+         (when (get-buffer ai-code-session-dashboard-buffer-name)
+           (kill-buffer ai-code-session-dashboard-buffer-name))
+         (kill-buffer session))))))
 
 (provide 'test_ai-code-session)
 
