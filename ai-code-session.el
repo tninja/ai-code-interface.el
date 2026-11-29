@@ -198,6 +198,9 @@ describe the session.  ID is optional and mainly useful when restoring state."
            (ai-code-session-metadata session)
            metadata)
           (ai-code-session-updated-at session) (current-time))
+    (when (cl-some (lambda (key) (plist-member metadata key))
+                   '(:last-prompt :attention :working :status))
+      (ai-code-session-dashboard--refresh-visible t))
     session))
 
 (defun ai-code-session--status (session)
@@ -514,12 +517,18 @@ It uses the same states as the tab-bar badge."
        (and project (equal project session-project)))
       (_ t))))
 
-(defun ai-code-session-dashboard--entries ()
-  "Return dashboard entries for the current scope."
+(defun ai-code-session-dashboard--entries (&optional lightweight)
+  "Return dashboard entries for the current scope.
+When LIGHTWEIGHT is non-nil, reuse cached Git metadata instead of running Git."
   (let ((scope ai-code-session-dashboard--scope)
-        (context ai-code-session-dashboard--context-data))
-    (cl-loop for session in (ai-code-session-refresh)
-             when (ai-code-session-dashboard--matches-p session scope context)
+        (context ai-code-session-dashboard--context-data)
+        (sessions (if lightweight
+                      (ai-code-session-list)
+                    (ai-code-session-refresh))))
+    (cl-loop for session in sessions
+             when (and (buffer-live-p (ai-code-session-buffer session))
+                       (ai-code-session-dashboard--matches-p
+                        session scope context))
              collect (let ((entry (ai-code-session-dashboard--entry session)))
                        (list (car entry)
                              (ai-code-session-dashboard--select-columns
@@ -545,12 +554,15 @@ When FORCE is nil, preserve custom column widths if column names match."
       (setq-local header-line-format nil)
       (tabulated-list-init-header))))
 
-(defun ai-code-session-dashboard-refresh ()
-  "Refresh the AI session dashboard."
+(defun ai-code-session-dashboard-refresh (&optional lightweight)
+  "Refresh the AI session dashboard.
+When LIGHTWEIGHT is non-nil, redraw from in-memory session state without
+spawning Git subprocesses."
   (interactive)
   (let ((ai-code-session--in-refresh t))
     (ai-code-session-dashboard--sync-columns)
-    (setq tabulated-list-entries (ai-code-session-dashboard--entries))
+    (setq tabulated-list-entries
+          (ai-code-session-dashboard--entries lightweight))
     (tabulated-list-print t)
     (when (and (not (tabulated-list-get-id))
                (save-excursion (forward-line 1) (tabulated-list-get-id)))
@@ -932,18 +944,24 @@ When VISIBLE-ONLY is non-nil, wrap `global' to the first available scope."
      ((eq scope 'global) (if visible-only (car scopes) 'hidden))
      (t (car scopes)))))
 
-(defun ai-code-session-dashboard--refresh-visible ()
-  "Refresh and refit any visible session dashboard windows."
+(defun ai-code-session-dashboard--refresh-visible (&optional lightweight)
+  "Refresh any visible session dashboard windows.
+When LIGHTWEIGHT is non-nil, skip Git queries and keep window height fixed."
   (when-let* (((not ai-code-session--in-refresh))
               (buffer (get-buffer ai-code-session-dashboard-buffer-name))
               (windows (get-buffer-window-list buffer nil t)))
     (when (with-current-buffer buffer
             (derived-mode-p 'ai-code-session-dashboard-mode))
-      (with-current-buffer buffer
-        (ai-code-session-dashboard-refresh))
-      (dolist (window windows)
-        (when (window-parameter window 'ai-code-session-dashboard-panel)
-          (ai-code-session-dashboard--fit-panel window))))))
+      (let ((hscrolls (mapcar (lambda (w) (cons w (window-hscroll w))) windows)))
+        (with-selected-window (car windows)
+          (ai-code-session-dashboard-refresh lightweight))
+        (dolist (pair hscrolls)
+          (when (window-live-p (car pair))
+            (set-window-hscroll (car pair) (cdr pair))))
+        (unless lightweight
+          (dolist (window windows)
+            (when (window-parameter window 'ai-code-session-dashboard-panel)
+              (ai-code-session-dashboard--fit-panel window))))))))
 
 (defun ai-code-session-dashboard--scope-label (scope context)
   "Return the mode-line scope label for SCOPE and CONTEXT."

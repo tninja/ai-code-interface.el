@@ -1305,6 +1305,73 @@ another frame's tab first."
                              (buffer-substring (line-beginning-position)
                                                (line-end-position)))))))
 
+(ert-deftest ai-code-test-session-dashboard-lightweight-updates-on-prompt-and-attention ()
+  "Prompt and attention updates redraw visible rows without spawning Git."
+  (require 'ai-code-session-attention)
+  (ai-code-test-session--with-clean-registry
+   (save-window-excursion
+     (delete-other-windows)
+     (let* ((editor (selected-window))
+            (root (ai-code-session--normalize-directory "/tmp/lightweight/"))
+            (hidden-session (generate-new-buffer "*claude[lw:worker]*"))
+            (second-session (generate-new-buffer "*codex[lw:idle]*"))
+            (git-refreshes 0))
+       (unwind-protect
+           (progn
+             (ai-code-session-register
+              :buffer hidden-session :backend "claude" :repo-root root
+              :metadata '(:status "running" :branch "main"))
+             (ai-code-session-register
+              :buffer second-session :backend "codex" :repo-root root
+              :metadata '(:status "running" :branch "main"))
+             (cl-letf (((symbol-function 'ai-code-session-refresh)
+                        (lambda ()
+                          (cl-incf git-refreshes)
+                          (ai-code-session-list))))
+               ;; Open global dashboard and keep focus in editor window.
+               (ai-code-session-dashboard)
+               (let ((panel (get-buffer-window ai-code-session-dashboard-buffer-name))
+                     (dashboard (get-buffer ai-code-session-dashboard-buffer-name))
+                     (second-id (ai-code-session-id (ai-code-session-get second-session))))
+                 (with-selected-window panel
+                   (goto-char (point-min))
+                   (while (and (not (eobp))
+                               (not (equal (tabulated-list-get-id) second-id)))
+                     (forward-line 1))
+                   (set-window-hscroll panel 7))
+                 (select-window editor)
+                 (setq git-refreshes 0)
+                 ;; 1. Sending a prompt updates Last prompt without calling Git.
+                 (ai-code-session-note-prompt
+                  hidden-session "Goal:\nInvestigate flaky test\n\nScope:\nFile: a.el")
+                 (should (zerop git-refreshes))
+                 (with-current-buffer dashboard
+                   (should (string-match-p "Investigate flaky test" (buffer-string))))
+                 ;; 2. Attention transitions (working -> waiting -> done -> cleared) update Status.
+                 (ai-code-session-attention-set-working hidden-session t)
+                 (with-current-buffer dashboard
+                   (should (string-match-p "working" (buffer-string))))
+                 (ai-code-session-attention-set-working hidden-session nil)
+                 (ai-code-session-attention-mark hidden-session 'waiting)
+                 (with-current-buffer dashboard
+                   (should (string-match-p "needs input" (buffer-string))))
+                 (ai-code-session-attention-resolve-waiting hidden-session)
+                 (with-current-buffer dashboard
+                   (should (string-match-p "done unseen" (buffer-string))))
+                 (ai-code-session-attention-clear hidden-session)
+                 (with-current-buffer dashboard
+                   (should-not (string-match-p "done unseen\\|needs input" (buffer-string))))
+                 ;; Zero Git refreshes, editor focus kept, unselected point & hscroll preserved.
+                 (should (zerop git-refreshes))
+                 (should (eq (selected-window) editor))
+                 (should (= 7 (window-hscroll panel)))
+                 (with-selected-window panel
+                   (should (equal (tabulated-list-get-id) second-id))))))
+         (when (get-buffer ai-code-session-dashboard-buffer-name)
+           (kill-buffer ai-code-session-dashboard-buffer-name))
+         (kill-buffer hidden-session)
+         (kill-buffer second-session))))))
+
 (provide 'test_ai-code-session)
 
 ;;; test_ai-code-session.el ends here
