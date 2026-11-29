@@ -1516,21 +1516,17 @@ Returns the selected buffer or nil if none exist."
 Exclude PREFIX: its existing instance names already have their own
 collision handling.  Match canonical workspace paths, not repo basenames."
   (let ((root (ai-code-backends-infra--normalize-session-directory directory)))
-    (delq nil
-          (mapcar
-           (lambda (session)
-             (let ((buffer (ai-code-session-buffer session))
-                   (backend (ai-code-session-backend session)))
-               (when (and backend (not (equal backend prefix))
-                          (equal root (ai-code-session-repo-root session))
-                          (buffer-live-p buffer)
-                          (let ((process (get-buffer-process buffer)))
-                            (and process (process-live-p process))))
-                 (cons (or (ai-code-backends-infra--session-instance-name
-                            (buffer-name buffer) backend)
-                           "default")
-                       backend))))
-           (ai-code-session-list)))))
+    (cl-loop for session in (ai-code-session-list)
+             for buffer = (ai-code-session-buffer session)
+             for backend = (ai-code-session-backend session)
+             for proc = (and (buffer-live-p buffer) (get-buffer-process buffer))
+             when (and backend (not (equal backend prefix))
+                       (equal root (ai-code-session-repo-root session))
+                       proc (process-live-p proc))
+             collect (cons (or (ai-code-backends-infra--session-instance-name
+                                (buffer-name buffer) backend)
+                               "default")
+                           backend))))
 
 (defun ai-code-backends-infra--prompt-for-instance-name (existing-instance-names
                                                          &optional force-prompt
@@ -1775,7 +1771,7 @@ Otherwise refresh session-local state and display it."
     (ai-code-backends-infra--remember-session-buffer prefix working-dir buffer)
     (ai-code-backends-infra--sync-session-registry
      buffer working-dir prefix
-     (if-let ((session (ai-code-session-get buffer)))
+     (if-let* ((session (ai-code-session-get buffer)))
          (ai-code-session-task-file session)
        task-file))
     (ai-code-backends-infra--display-buffer-in-side-window buffer)))

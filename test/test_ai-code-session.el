@@ -124,6 +124,23 @@
     (forward-line 1))
   (should (tabulated-list-get-id)))
 
+(defun ai-code-test-session--full-width-p (window)
+  "Return non-nil when WINDOW spans the entire frame width."
+  (and (window-live-p window)
+       (let ((edges (window-edges window))
+             (root (window-edges (frame-root-window (window-frame window)))))
+         (and (= (nth 0 edges) (nth 0 root))
+              (= (nth 2 edges) (nth 2 root))))))
+
+(defun ai-code-test-session--bottom-window-p (window &optional menu)
+  "Return non-nil when WINDOW sits at the bottom edge or directly above MENU."
+  (and (window-live-p window)
+       (let ((edges (window-edges window))
+             (root (window-edges (frame-root-window (window-frame window)))))
+         (if (window-live-p menu)
+             (<= (nth 3 edges) (nth 1 (window-edges menu)))
+           (= (nth 3 edges) (nth 3 root))))))
+
 (ert-deftest ai-code-test-session-dashboard-entry-shows-attention ()
   "The Status column shows the same states as the tab badge."
   (ai-code-test-session--with-clean-registry
@@ -232,8 +249,8 @@
            (ai-code-session-dashboard)
            (let ((window (get-buffer-window ai-code-session-dashboard-buffer-name)))
              (should window)
-             (should (ai-code-session-dashboard--full-width-p window))
-             (should (ai-code-session-dashboard--bottom-window-p window))
+             (should (ai-code-test-session--full-width-p window))
+             (should (ai-code-test-session--bottom-window-p window))
              (should-not (window-parameter window 'window-side))
              (should (eq (selected-window) window))
              ;; The key hint lives in the mode line only.
@@ -417,16 +434,18 @@ another frame's tab first."
       (should-not scopes))))
 
 (ert-deftest ai-code-test-session-dashboard-visit-does-not-create-missing-tab ()
-  "With no existing AI window, RET must not create a full-screen tab."
+  "With no existing AI window, RET opens a side window without creating a tab."
   (ai-code-test-session--with-tabs
     (set-window-buffer (split-window-right) editor-buffer)
     (ai-code-session-dashboard)
-    (ai-code-test-session-dashboard-goto-first-entry)
-    (let ((layout (ai-code-test-session--window-layout))
-          (count (length (tab-bar-tabs))))
-      (should-error (ai-code-session-dashboard-visit) :type 'user-error)
+    ;; Initial open places point directly on the first session row, not the header.
+    (should (tabulated-list-get-id))
+    (let ((count (length (tab-bar-tabs))))
+      (ai-code-session-dashboard-visit)
+      (should (eq (current-buffer) session-buffer))
       (should (= (length (tab-bar-tabs)) count))
-      (should (equal (ai-code-test-session--window-layout) layout)))))
+      (should (get-buffer-window source-buffer))
+      (should (get-buffer-window editor-buffer)))))
 
 (ert-deftest ai-code-test-session-dashboard-visit-reuses-anchor-and-opens-task ()
   "A hidden session reuses its agent window and opens its task in the editor."
@@ -461,7 +480,7 @@ another frame's tab first."
                 (should (= count (length (tab-bar-tabs))))
                 (should (equal (mapcar #'cdr (ai-code-test-session--window-layout))
                                (mapcar #'cdr layout))))))
-        (when-let ((buffer (find-buffer-visiting task)))
+        (when-let* ((buffer (find-buffer-visiting task)))
           (kill-buffer buffer))
         (delete-file task)
         (kill-buffer target)))))
@@ -497,7 +516,7 @@ another frame's tab first."
                     (tab-bar-select-tab 2)
                     (should (equal source-layout
                                    (ai-code-test-session--window-layout))))))))
-        (when-let ((buffer (find-buffer-visiting task)))
+        (when-let* ((buffer (find-buffer-visiting task)))
           (kill-buffer buffer))
         (delete-file task)
         (kill-buffer other)))))
@@ -716,8 +735,8 @@ another frame's tab first."
                (let ((window (get-buffer-window ai-code-session-dashboard-buffer-name)))
                  (should window)
                  (should (eq editor (selected-window)))
-                 (should (ai-code-session-dashboard--full-width-p window))
-                 (should (ai-code-session-dashboard--bottom-window-p window))
+                 (should (ai-code-test-session--full-width-p window))
+                 (should (ai-code-test-session--bottom-window-p window))
                  (should-not (window-parameter window 'window-side))
                  (should (window-live-p session-window))
                  (should (eq scope
@@ -799,8 +818,8 @@ another frame's tab first."
                           (lambda () nil)))
                  (ai-code-cycle-session-dashboard)
                  (let ((panel (get-buffer-window ai-code-session-dashboard-buffer-name)))
-                   (should (ai-code-session-dashboard--full-width-p panel))
-                   (should (ai-code-session-dashboard--bottom-window-p panel))
+                   (should (ai-code-test-session--full-width-p panel))
+                   (should (ai-code-test-session--bottom-window-p panel))
                    (should-not (window-parameter panel 'window-side))
                    (should (<= (nth 3 (window-edges anchor))
                                (nth 1 (window-edges panel))))
@@ -819,7 +838,6 @@ another frame's tab first."
     (delete-other-windows)
     (let ((menu (generate-new-buffer " *dashboard-transient-test*"))
           (panel (generate-new-buffer " *dashboard-transient-panel*"))
-          (anchor (selected-window))
           (window-sides-vertical nil)
           (window-sides-slots '(nil nil nil nil))
           (transient--window nil)
@@ -829,19 +847,19 @@ another frame's tab first."
           (progn
             (setq transient--window
                   (display-buffer-in-side-window menu '((side . bottom) (slot . 0))))
-            (let ((dashboard (ai-code-session-dashboard--display-full-width
-                              panel anchor)))
+            (let ((dashboard (display-buffer
+                              panel ai-code-session-dashboard--display-action)))
               (should-not (window-parameter dashboard 'window-side))
-              (should (ai-code-session-dashboard--full-width-p dashboard))
-              (should (ai-code-session-dashboard--full-width-p transient--window))
+              (should (ai-code-test-session--full-width-p dashboard))
+              (should (ai-code-test-session--full-width-p transient--window))
               (should (<= (nth 3 (window-edges dashboard))
                           (nth 1 (window-edges transient--window))))
               (should (eq (window-parameter transient--window 'window-side) 'bottom))
               (should (eq (window-buffer transient--window) menu))
               (should (eq (window-buffer dashboard) panel))
               (delete-window transient--window)
-              (should (ai-code-session-dashboard--full-width-p dashboard))
-              (should (ai-code-session-dashboard--bottom-window-p dashboard))))
+              (should (ai-code-test-session--full-width-p dashboard))
+              (should (ai-code-test-session--bottom-window-p dashboard))))
         (kill-buffer panel)
         (kill-buffer menu)))))
 
@@ -858,23 +876,23 @@ another frame's tab first."
           (transient-display-buffer-action
            '(display-buffer-in-side-window (side . bottom))))
       (unwind-protect
-          (let* ((anchor (display-buffer-in-side-window
-                          session '((side . right) (slot . 0))))
-                 (dashboard (ai-code-session-dashboard--display-full-width
-                             panel anchor)))
-            (should (ai-code-session-dashboard--full-width-p dashboard))
+          (let* ((_anchor (display-buffer-in-side-window
+                           session '((side . right) (slot . 0))))
+                 (dashboard (display-buffer
+                             panel ai-code-session-dashboard--display-action)))
+            (should (ai-code-test-session--full-width-p dashboard))
             (setq transient--window
                   (display-buffer menu transient-display-buffer-action))
             (should (eq (window-buffer dashboard) panel))
             (should (eq (window-buffer transient--window) menu))
             (should (eq (window-parameter transient--window 'window-side) 'bottom))
-            (should (ai-code-session-dashboard--full-width-p dashboard))
-            (should (ai-code-session-dashboard--full-width-p transient--window))
+            (should (ai-code-test-session--full-width-p dashboard))
+            (should (ai-code-test-session--full-width-p transient--window))
             (should (<= (nth 3 (window-edges dashboard))
                         (nth 1 (window-edges transient--window))))
             (delete-window transient--window)
-            (should (ai-code-session-dashboard--full-width-p dashboard))
-            (should (ai-code-session-dashboard--bottom-window-p dashboard)))
+            (should (ai-code-test-session--full-width-p dashboard))
+            (should (ai-code-test-session--bottom-window-p dashboard)))
         (kill-buffer session)
         (kill-buffer panel)
         (kill-buffer menu)))))
@@ -884,13 +902,13 @@ another frame's tab first."
   (save-window-excursion
     (delete-other-windows)
     (let ((other (generate-new-buffer " *dashboard-bottom-other*"))
-          (panel (generate-new-buffer " *dashboard-bottom-test*"))
-          (anchor (selected-window)))
+          (panel (generate-new-buffer " *dashboard-bottom-test*")))
       (unwind-protect
           (let ((bottom (display-buffer-in-side-window
                          other '((side . bottom) (slot . 0)))))
-            (should-error (ai-code-session-dashboard--display-full-width
-                           panel anchor) :type 'user-error)
+            (should-error (display-buffer
+                           panel ai-code-session-dashboard--display-action)
+                          :type 'user-error)
             (should (eq (window-buffer bottom) other))
             (should-not (get-buffer-window panel)))
         (kill-buffer panel)
@@ -1018,6 +1036,97 @@ another frame's tab first."
     (dolist (key '("Z" "q" "RET" "r" "g" "k" "D"))
       (should (eq (key-binding (kbd key))
                   (lookup-key ai-code-session-dashboard-mode-map (kbd key)))))))
+
+(ert-deftest ai-code-test-session-dashboard-standalone-full-width-and-cycles ()
+  "Standalone toggle spans full width beside a side window and supports Z."
+  (ai-code-test-session--with-clean-registry
+   (save-window-excursion
+     (delete-other-windows)
+     (let* ((root (ai-code-session--normalize-directory "/tmp/project/"))
+            (task "/tmp/project/.ai.code.files/task.org")
+            (session (generate-new-buffer " *dashboard-standalone-side*"))
+            (window-sides-slots '(nil nil nil nil)))
+       (unwind-protect
+           (let ((side (display-buffer-in-side-window
+                        session '((side . right) (slot . 0)))))
+             (ai-code-session-register :buffer session :backend "codex"
+                                       :repo-root root :task-file task)
+             (cl-letf (((symbol-function 'ai-code-session-dashboard--context)
+                        (lambda (_buf) (list root task)))
+                       ((symbol-function 'ai-code-session-refresh)
+                        #'ai-code-session-list))
+               (ai-code-session-dashboard)
+               (let ((panel (get-buffer-window ai-code-session-dashboard-buffer-name)))
+                 (should (ai-code-test-session--full-width-p panel))
+                 (should (ai-code-test-session--bottom-window-p panel))
+                 (should (eq (window-parameter panel 'ai-code-session-dashboard-anchor) side))
+                 (should (equal (tabulated-list-get-id)
+                                (ai-code-session-id (ai-code-session-get session))))
+                 (ai-code-cycle-session-dashboard)
+                 (should (eq ai-code-session-dashboard--scope 'project))
+                 (ai-code-cycle-session-dashboard)
+                 (should (eq ai-code-session-dashboard--scope 'task)))))
+         (when (get-buffer ai-code-session-dashboard-buffer-name)
+           (kill-buffer ai-code-session-dashboard-buffer-name))
+         (kill-buffer session))))))
+
+(ert-deftest ai-code-test-session-dashboard-cycle-works-without-visible-session ()
+  "Cycling opens the dashboard from a code tab when sessions live in another tab."
+  (ai-code-test-session--with-tabs
+    (let ((root (ai-code-session--normalize-directory "/tmp/project/")))
+      (switch-to-buffer session-buffer)
+      (tab-bar-new-tab)
+      (switch-to-buffer source-buffer)
+      (cl-letf (((symbol-function 'ai-code-session-dashboard--context)
+                 (lambda (_buf) (list root nil)))
+                ((symbol-function 'ai-code-session-refresh)
+                 #'ai-code-session-list))
+        (ai-code-session-register :buffer session-buffer :repo-root root)
+        (ai-code-cycle-session-dashboard)
+        (let ((panel (get-buffer-window ai-code-session-dashboard-buffer-name)))
+          (should panel)
+          (select-window panel)
+          (ai-code-session-dashboard-visit)
+          (should (eq (current-buffer) session-buffer))
+          (should (= (length (tab-bar-tabs)) 2)))))))
+
+(ert-deftest ai-code-test-session-dashboard-cycle-switches-project-context-and-anchor ()
+  "Cycling from a second workspace updates both scope and session anchor."
+  (ai-code-test-session--with-clean-registry
+   (save-window-excursion
+     (delete-other-windows)
+     (let* ((root-a (ai-code-session--normalize-directory "/tmp/proj-a/"))
+            (root-b (ai-code-session--normalize-directory "/tmp/proj-b/"))
+            (ed-b (generate-new-buffer " *ed-b*"))
+            (sess-a (generate-new-buffer " *sess-a*"))
+            (sess-b (generate-new-buffer " *sess-b*"))
+            (win-a (split-window-right))
+            (win-b (split-window win-a nil 'below)))
+       (unwind-protect
+           (progn
+             (set-window-buffer win-a sess-a)
+             (set-window-buffer win-b sess-b)
+             (ai-code-session-register :buffer sess-a :repo-root root-a)
+             (ai-code-session-register :buffer sess-b :repo-root root-b)
+             (cl-letf (((symbol-function 'ai-code-session-refresh)
+                        #'ai-code-session-list)
+                       ((symbol-function 'ai-code-session-dashboard--context)
+                        (lambda (buf)
+                          (list (if (eq buf ed-b) root-b root-a) nil))))
+               (with-selected-window win-a
+                 (ai-code-cycle-session-dashboard))
+               (let ((panel (get-buffer-window ai-code-session-dashboard-buffer-name)))
+                 (should (eq (window-parameter panel 'ai-code-session-dashboard-anchor) win-a))
+                 (set-window-buffer (selected-window) ed-b)
+                 (with-current-buffer ed-b
+                   (ai-code-cycle-session-dashboard))
+                 (with-current-buffer (window-buffer panel)
+                   (should (eq ai-code-session-dashboard--scope 'project))
+                   (should (equal ai-code-session-dashboard--root root-b)))
+                 (should (eq (window-parameter panel 'ai-code-session-dashboard-anchor) win-b)))))
+         (when (get-buffer ai-code-session-dashboard-buffer-name)
+           (kill-buffer ai-code-session-dashboard-buffer-name))
+         (mapc #'kill-buffer (list ed-b sess-a sess-b)))))))
 
 (provide 'test_ai-code-session)
 
