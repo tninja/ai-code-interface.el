@@ -13,6 +13,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'tabulated-list)
+(require 'face-remap)
 
 (declare-function ai-code--session-project-root "ai-code-utils" (&optional project-only))
 (declare-function ai-code-backends-infra--source-task-file "ai-code-backends-infra" (source-buffer))
@@ -539,6 +540,59 @@ Existing tabs retain their window layouts."
                         binding
                         (lookup-key ai-code-session-dashboard-mode-map binding)))))
 
+(defun ai-code-session-dashboard--header-spaces (header)
+  "Convert HEADER alignment spacers to literal character padding.
+Tabulated List headers use display alignment expressions that assume a
+header line, even when rendered in the body of the buffer.  Use the same
+character grid as the data rows instead, retaining sorting properties."
+  (let ((pos 0)
+        (column 0)
+        parts)
+    (while (< pos (length header))
+      (let* ((end (next-single-property-change pos 'display header
+                                                (length header)))
+             (display (get-text-property pos 'display header))
+             (align (and (eq (car-safe display) 'space)
+                         (plist-get (cdr display) :align-to)))
+             (target (cond
+                      ((integerp align) align)
+                      ;; Emacs 29+ adds header-line-indent-width.
+                      ((and (consp align) (eq (car align) '+)
+                            (eq (cadr align) 'header-line-indent-width)
+                            (integerp (nth 2 align)))
+                       (nth 2 align))))
+             (part (if target
+                       (make-string (max 0 (- target column)) ?\s)
+                     (substring header pos end))))
+        (push part parts)
+        (cl-incf column (string-width part))
+        (setq pos end)))
+    (apply #'concat (nreverse parts))))
+
+(defun ai-code-session-dashboard--print-fake-header (original &rest args)
+  "Render a scrollable, character-aligned dashboard header via ORIGINAL.
+Leave all other Tabulated List modes unchanged."
+  (if (and (derived-mode-p 'ai-code-session-dashboard-mode)
+           tabulated-list--header-string)
+      (let ((tabulated-list--header-string
+             (ai-code-session-dashboard--header-spaces
+              tabulated-list--header-string)))
+        (apply original args))
+    (apply original args)))
+
+;; Native sorting and refresh both call the fake-header printer.
+(advice-add 'tabulated-list-print-fake-header :around
+            #'ai-code-session-dashboard--print-fake-header)
+
+(defun ai-code-session-dashboard--print-entry (id columns)
+  "Print ID and COLUMNS using native Tabulated List row formatting.
+The dashboard contains only text cells, so use the literal padding
+already produced by Tabulated List, not its display alignment spacers."
+  (let ((start (point))
+        (inhibit-read-only t))
+    (tabulated-list-print-entry id columns)
+    (remove-text-properties start (point) '(display nil))))
+
 (define-derived-mode ai-code-session-dashboard-mode tabulated-list-mode "AI Sessions"
   "Major mode for the AI session dashboard."
   (setq tabulated-list-format ai-code-session-dashboard--columns)
@@ -547,6 +601,10 @@ Existing tabs retain their window layouts."
   (setq-local tabulated-list-use-header-line nil)
   (setq-local truncate-lines t)
   (setq-local header-line-format nil)
+  (setq-local tabulated-list-printer #'ai-code-session-dashboard--print-entry)
+  ;; Headers and rows share a monospaced grid even under variable-pitch themes.
+  (face-remap-add-relative 'default 'fixed-pitch)
+  (face-remap-add-relative 'tabulated-list-fake-header 'fixed-pitch)
   ;; Keep shortcut hints visible at the bottom of the dashboard window.
   (setq-local mode-line-format
               (list " " (propertize ai-code-session-dashboard-shortcuts-hint
@@ -588,12 +646,14 @@ Existing tabs retain their window layouts."
              (and (fboundp 'ai-code-backends-infra--source-task-file)
                   (ai-code-backends-infra--source-task-file buffer))))))))
 
-(defun ai-code-session-dashboard--next-scope (scope root task)
-  "Return the next SCOPE given available ROOT and TASK."
+(defun ai-code-session-dashboard--next-scope (scope root task &optional visible-only)
+  "Return the next SCOPE given available ROOT and TASK.
+When VISIBLE-ONLY is non-nil, wrap Global to the first available scope
+instead of hiding the dashboard."
   (pcase scope
     ('project (if (and root task) 'task 'global))
     ('task 'global)
-    ('global 'hidden)
+    ('global (if visible-only (if root 'project 'global) 'hidden))
     (_ (if root 'project 'global))))
 
 (defun ai-code-session-dashboard--set-scope (scope root task)
@@ -720,8 +780,9 @@ there is insufficient space or no compatible side-window slot."
 ;;;###autoload
 (defun ai-code-cycle-session-dashboard ()
   "Cycle the bottom session dashboard: project, task, global, hidden.
-Skip unavailable project/task scopes.  Keep focus in the original
-window, including when invoked as a non-exiting Transient suffix."
+Skip unavailable project/task scopes.  Inside the dashboard, cycle only
+visible scopes; use q to close it.  Keep focus in the original window,
+including when invoked as a non-exiting Transient suffix."
   (interactive)
   (let* ((buffer (get-buffer-create ai-code-session-dashboard-buffer-name))
          (window (get-buffer-window buffer))
@@ -740,7 +801,8 @@ window, including when invoked as a non-exiting Transient suffix."
          (scope (if window
                     (buffer-local-value 'ai-code-session-dashboard--scope buffer)
                   'hidden))
-         (next (ai-code-session-dashboard--next-scope scope root task)))
+         (next (ai-code-session-dashboard--next-scope
+                scope root task (eq source buffer))))
     (if (eq next 'hidden)
         (ai-code-session-dashboard--hide window)
       (let ((anchor (unless window

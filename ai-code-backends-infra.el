@@ -732,6 +732,16 @@ If PASTE is non-nil, send it as a pasted string."
 (defvar-local ai-code-backends-infra--session-keys-active nil
   "Non-nil activates this buffer's entry in `minor-mode-overriding-map-alist'.")
 
+(declare-function evil-define-minor-mode-key "evil-core"
+                  (state mode key def &rest bindings))
+
+;; Bind the existing session-local activation flag, not a terminal major
+;; mode or global Evil map.  Insert/emacs states continue sending Z to the CLI.
+(with-eval-after-load 'evil
+  (evil-define-minor-mode-key
+   'normal 'ai-code-backends-infra--session-keys-active
+   (kbd "Z") #'ai-code-cycle-session-dashboard))
+
 (defun ai-code-backends-infra--session-keymap ()
   "Return the current buffer's session keymap, installing it when needed.
 Bindings live in `minor-mode-overriding-map-alist' rather than the local

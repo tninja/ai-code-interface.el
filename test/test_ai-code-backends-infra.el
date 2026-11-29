@@ -5360,6 +5360,23 @@ exits with an error must still be reported as abnormal to keep its buffer."
       (when-let* ((b2 (get-buffer buf-name)))
         (kill-buffer b2)))))
 
+(ert-deftest test-ai-code-backends-infra-evil-normal-dashboard-cycle ()
+  "Z is scoped to configured sessions in Evil normal state only."
+  (skip-unless (require 'evil nil t))
+  (with-temp-buffer
+    (evil-local-mode 1)
+    (evil-normal-state)
+    (should-not (eq (key-binding (kbd "Z")) #'ai-code-cycle-session-dashboard))
+    (ai-code-backends-infra--session-keymap)
+    (evil-normal-state)
+    (should (eq (key-binding (kbd "Z")) #'ai-code-cycle-session-dashboard))
+    (evil-insert-state)
+    (should-not (eq (key-binding (kbd "Z")) #'ai-code-cycle-session-dashboard)))
+  (with-temp-buffer
+    (evil-local-mode 1)
+    (evil-normal-state)
+    (should-not (eq (key-binding (kbd "Z")) #'ai-code-cycle-session-dashboard))))
+
 (ert-deftest test-ai-code-backends-infra-evil-spc-handles-prefix-keymap ()
   "Evil SPC command should activate prefix keymaps without signaling commandp error."
   (let ((keymap (make-sparse-keymap))
