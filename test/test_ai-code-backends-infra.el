@@ -2879,6 +2879,27 @@ BEL and ST both end a report; a repeated state is noted once."
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
 
+(ert-deftest test-ai-code-backends-infra-reopening-session-preserves-task ()
+  "Opening an existing session from a different task is not a reassignment."
+  (let* ((root temporary-file-directory)
+         (old (expand-file-name ".ai.code.files/old.org" root))
+         (new (expand-file-name ".ai.code.files/new.org" root))
+         (buffer (generate-new-buffer " *reopen-session-task*"))
+         (ai-code-session--sessions (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (ai-code-backends-infra--sync-session-registry buffer root "codex" old)
+          (cl-letf (((symbol-function 'get-buffer-window) (lambda (&rest _) nil))
+                    ((symbol-function 'ai-code-backends-infra--set-session-directory) #'ignore)
+                    ((symbol-function 'ai-code-backends-infra--configure-session-buffer) #'ignore)
+                    ((symbol-function 'ai-code-backends-infra--remember-session-buffer) #'ignore)
+                    ((symbol-function 'ai-code-backends-infra--display-buffer-in-side-window) #'ignore))
+            (ai-code-backends-infra--reuse-session-window buffer root "codex" nil new)
+            (should (equal (ai-code-session-task-file (ai-code-session-get buffer)) old))
+            (with-current-buffer buffer
+              (should (equal ai-code-backends-infra--session-task-file old)))))
+      (kill-buffer buffer))))
+
 (ert-deftest test-ai-code-backends-infra-resolve-session-target-prefers-explicit-instance ()
   "Explicit INSTANCE-NAME should bypass prompting and produce stable target info."
   (let* ((working-dir "/tmp/ai-code-session-target/")

@@ -728,9 +728,9 @@ another frame's tab first."
 
 (ert-deftest ai-code-test-session-dashboard-task-rows-exclude-other-tasks ()
   (ai-code-test-session--with-clean-registry
-   (let* ((root "/tmp/project/")
-          (task "/tmp/project/.ai.code.files/task.org")
-          (other "/tmp/project/.ai.code.files/other.org")
+   (let* ((root (ai-code-session--normalize-directory temporary-file-directory))
+          (task (expand-file-name ".ai.code.files/task.org" root))
+          (other (expand-file-name ".ai.code.files/other.org" root))
           (buffers (mapcar #'generate-new-buffer '(" *task-1*" " *task-2*" " *other*" " *unassigned*")))
           (sessions (cl-loop for buffer in buffers
                             for file in (list task task other nil)
