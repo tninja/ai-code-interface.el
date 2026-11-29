@@ -563,7 +563,7 @@ When working with multiple AI sessions, it can be useful to receive desktop noti
 
 **** How It Works
 - The package monitors terminal activity in AI session buffers.
-- When the terminal has been idle for ~5 seconds (configurable via `ai-code-backends-infra-idle-delay`), it's considered a completed response.
+- When the terminal has been idle for ~15 seconds (configurable via `ai-code-backends-infra-idle-delay`), it's considered a completed response.
 - If the AI session buffer is not currently visible/focused, a desktop notification is sent.
 - Notifications are throttled to avoid spam (minimum 2 seconds between notifications).
 
