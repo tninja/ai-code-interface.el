@@ -3120,7 +3120,7 @@ BEL and ST both end a report; a repeated state is noted once."
                    nil))))
       (when (buffer-live-p existing-buffer)
         (kill-buffer existing-buffer)))
-    (should (equal seen-prompt "Instance name (existing: default): "))
+    (should (string-match-p "existing: default" seen-prompt))
     (should-not seen-initial-input)
     (should-not seen-default)
     (should (equal (plist-get context :instance-name) "manual-session"))
@@ -3166,6 +3166,79 @@ BEL and ST both end a report; a repeated state is noted once."
     (should (equal (plist-get context :instance-name) "feat/source-session"))
     (should (equal (plist-get context :buffer-name)
                    "*codex[ai-code-session-target:feat/source-session]*"))))
+
+(ert-deftest test-ai-code-backends-infra-new-backend-confirms-workspace-label ()
+  "The first instance of a different backend must explicitly confirm its name."
+  (let* ((root (test-ai-code-backends-infra--session-dir "/tmp/ai-code-cross-label/"))
+         (other (generate-new-buffer "*claude[ai-code-cross-label:review]*"))
+         (ai-code-session--sessions (make-hash-table :test 'equal))
+         (prompts nil)
+         (confirmations nil))
+    (unwind-protect
+        (progn
+          (ai-code-session-register :buffer other :backend "claude" :repo-root root)
+          (cl-letf (((symbol-function 'get-buffer-process)
+                     (lambda (buffer) (and (eq buffer other) 'mock-process)))
+                    ((symbol-function 'process-live-p) (lambda (proc) (eq proc 'mock-process)))
+                    ((symbol-function 'magit-get-current-branch) (lambda () "review"))
+                    ((symbol-function 'read-string)
+                     (lambda (prompt &rest _)
+                       (push prompt prompts) "review"))
+                    ((symbol-function 'y-or-n-p)
+                     (lambda (prompt) (push prompt confirmations) t)))
+            (let ((target (ai-code-backends-infra--resolve-session-target
+                           root nil "codex" nil nil)))
+              (should (equal (plist-get target :instance-name) "review"))
+              (should (= 1 (length prompts)))
+              (should (string-match-p "claude:review" (car prompts)))
+              (should (= 1 (length confirmations)))
+              (should (string-match-p "claude" (car confirmations))))
+            ;; Explicit labels are already supplied by the caller, including
+            ;; calls that restore a particular existing session.
+            (ai-code-backends-infra--resolve-session-target
+             root nil "codex" "review" nil)
+            (should (= 1 (length prompts)))
+            (should (= 1 (length confirmations)))))
+      (kill-buffer other))))
+
+(ert-deftest test-ai-code-backends-infra-cross-label-decline-and-same-backend-conflict ()
+  "Declining cross-backend reuse and same-backend conflicts reprompt."
+  (let ((inputs '("review" "taken" "implementation"))
+        (confirmations 0))
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (&rest _) (pop inputs)))
+              ((symbol-function 'y-or-n-p)
+               (lambda (&rest _) (cl-incf confirmations) nil))
+              ((symbol-function 'sit-for) #'ignore))
+      (should (equal (ai-code-backends-infra--prompt-for-instance-name
+                      '("taken") nil "review" '(("review" . "claude")))
+                     "implementation"))
+      (should (= 1 confirmations))
+      (should-not inputs))))
+
+(ert-deftest test-ai-code-backends-infra-other-labels-ignore-other-workspaces-and-stopped ()
+  "Only active registered sessions in the same canonical workspace count."
+  (let* ((root (test-ai-code-backends-infra--session-dir "/tmp/ai-code-label-scope/"))
+         (buffers (mapcar #'generate-new-buffer
+                          '("*claude[ai-code-label-scope:active]*"
+                            "*claude[ai-code-label-other:foreign]*"
+                            "*gemini[ai-code-label-scope:stopped]*"
+                            "*codex[ai-code-label-scope:own]*")))
+         (ai-code-session--sessions (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (cl-loop for buffer in buffers
+                   for backend in '("claude" "claude" "gemini" "codex")
+                   for directory in (list root "/tmp/ai-code-label-other/" root root)
+                   do (ai-code-session-register :buffer buffer :backend backend
+                                                :repo-root directory))
+          (cl-letf (((symbol-function 'get-buffer-process)
+                     (lambda (buffer) (unless (eq buffer (nth 2 buffers)) 'live)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (proc) (eq proc 'live))))
+            (should (equal (ai-code-backends-infra--other-backend-labels "codex" root)
+                           '(("active" . "claude"))))))
+      (mapc #'kill-buffer buffers))))
 
 (ert-deftest test-ai-code-backends-infra-resolve-session-target-first-session-uses-branch ()
   "First session should use the current branch as its instance name."

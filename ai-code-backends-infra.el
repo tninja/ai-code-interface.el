@@ -1511,34 +1511,73 @@ Returns the selected buffer or nil if none exist."
               (ai-code-backends-infra--remember-session-buffer prefix directory buffer)
               buffer))))))))
 
+(defun ai-code-backends-infra--other-backend-labels (prefix directory)
+  "Return (LABEL . BACKEND) pairs for live sessions in DIRECTORY.
+Exclude PREFIX: its existing instance names already have their own
+collision handling.  Match canonical workspace paths, not repo basenames."
+  (let ((root (ai-code-backends-infra--normalize-session-directory directory)))
+    (delq nil
+          (mapcar
+           (lambda (session)
+             (let ((buffer (ai-code-session-buffer session))
+                   (backend (ai-code-session-backend session)))
+               (when (and backend (not (equal backend prefix))
+                          (equal root (ai-code-session-repo-root session))
+                          (buffer-live-p buffer)
+                          (let ((process (get-buffer-process buffer)))
+                            (and process (process-live-p process))))
+                 (cons (or (ai-code-backends-infra--session-instance-name
+                            (buffer-name buffer) backend)
+                           "default")
+                       backend))))
+           (ai-code-session-list)))))
+
 (defun ai-code-backends-infra--prompt-for-instance-name (existing-instance-names
                                                          &optional force-prompt
-                                                         default-instance-name)
+                                                         default-instance-name
+                                                         other-backend-labels)
   "Prompt for a new instance name.
-EXISTING-INSTANCE-NAMES is a list of existing instance names.
-If FORCE-PROMPT is nil and there are no existing instances, return the current
-branch name when available; otherwise return \"default\".
+EXISTING-INSTANCE-NAMES are reserved by the same backend.
+OTHER-BACKEND-LABELS are (LABEL . BACKEND) pairs in this workspace.
+If no sessions exist and FORCE-PROMPT is nil, use the branch or default.
 DEFAULT-INSTANCE-NAME seeds the minibuffer when prompting."
-  (if (or existing-instance-names force-prompt)
-      (let ((proposed-name ""))
-        (while (or (string= proposed-name "")
-                   (member proposed-name existing-instance-names))
+  (if (or existing-instance-names force-prompt other-backend-labels)
+      (let ((proposed-name "")
+            accepted
+            (prompt
+             (concat
+              "Instance name (e.g. feature_impl, feature_review"
+              (when existing-instance-names
+                (format "; existing: %s"
+                        (mapconcat #'identity existing-instance-names ", ")))
+              (when other-backend-labels
+                (format "; other agents: %s"
+                        (mapconcat (lambda (entry)
+                                     (format "%s:%s" (cdr entry) (car entry)))
+                                   other-backend-labels ", ")))
+              "): ")))
+        (while (not accepted)
           (setq proposed-name
                 (let ((default-input (or (and (> (length proposed-name) 0)
                                               proposed-name)
                                          default-instance-name)))
-                  (read-string (if existing-instance-names
-                                   (format "Instance name (e.g. feature_review; existing: %s): "
-                                           (mapconcat #'identity existing-instance-names ", "))
-                                  "Instance name (e.g. feature_impl, feature_review): ")
-                               default-input nil default-input)))
+                  (read-string prompt default-input nil default-input)))
           (cond
            ((string= proposed-name "")
             (message "Instance name cannot be empty. Please enter a name.")
             (sit-for 1))
            ((member proposed-name existing-instance-names)
             (message "Instance name '%s' already exists. Please choose a different name." proposed-name)
-            (sit-for 1))))
+            (sit-for 1))
+           (t
+            (let ((matches (cl-loop for (label . backend) in other-backend-labels
+                                    when (equal label proposed-name)
+                                    collect backend)))
+              (setq accepted
+                    (or (null matches)
+                        (y-or-n-p
+                         (format "Label '%s' is already used by %s. Reuse it for this agent? "
+                                 proposed-name (mapconcat #'identity matches ", ")))))))))
         proposed-name)
     (or (ai-code-backends-infra--branch-instance-name existing-instance-names)
         "default")))
@@ -1610,8 +1649,10 @@ any error output left behind by the CLI."
         (kill-buffer buffer)))))
 
 (defun ai-code-backends-infra--resolve-instance-name (prefix existing-buffers
-                                                             instance-name force-prompt)
+                                                             instance-name force-prompt
+                                                             &optional other-backend-labels)
   "Resolve session instance name for PREFIX from EXISTING-BUFFERS.
+OTHER-BACKEND-LABELS lists labels already in use by other agents.
 INSTANCE-NAME overrides interactive selection when non-nil.
 FORCE-PROMPT forces prompting when PREFIX is non-nil."
   (cond
@@ -1627,7 +1668,10 @@ FORCE-PROMPT forces prompting when PREFIX is non-nil."
       (ai-code-backends-infra--prompt-for-instance-name
        existing-names
        force-prompt
-       (ai-code-backends-infra--default-instance-name existing-names))))
+       (or (ai-code-backends-infra--default-instance-name existing-names)
+           (and other-backend-labels (not (member "default" existing-names))
+                "default"))
+       other-backend-labels)))
    (t "default")))
 
 (defun ai-code-backends-infra--resolve-session-buffer-name (working-dir buffer-name prefix
@@ -1678,7 +1722,9 @@ Return a plist with :instance-name, :buffer-name, and :session-key."
                                  working-dir)))
          (resolved-instance
           (ai-code-backends-infra--resolve-instance-name
-           prefix existing-buffers instance-name force-prompt))
+           prefix existing-buffers instance-name force-prompt
+           (and prefix (not instance-name)
+                (ai-code-backends-infra--other-backend-labels prefix working-dir))))
          (resolved-buffer-name
           (ai-code-backends-infra--resolve-session-buffer-name
            working-dir buffer-name prefix existing-buffers resolved-instance)))
