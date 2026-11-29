@@ -16,6 +16,7 @@
 (require 'face-remap)
 
 (declare-function ai-code--session-project-root "ai-code-utils" (&optional project-only))
+(declare-function ai-code--worktree-main-repo-root "ai-code-utils" (&optional dir))
 (declare-function ai-code-backends-infra--source-task-file "ai-code-backends-infra" (source-buffer))
 (declare-function ai-code-backends-infra--session-instance-name "ai-code-backends-infra" (buffer-name prefix))
 (defvar transient--original-buffer)
@@ -64,6 +65,35 @@
              (not (string-empty-p directory)))
     (file-name-as-directory
      (file-truename (expand-file-name directory)))))
+
+(defun ai-code-session--project-root (directory)
+  "Return the main Git repository root for DIRECTORY, or normalized DIRECTORY.
+Linked Git worktrees resolve to their shared main repository so `project'
+scope groups all branches and worktrees of the same repository together."
+  (when-let* ((norm (ai-code-session--normalize-directory directory)))
+    (ai-code-session--normalize-directory
+     (or (and (fboundp 'ai-code--worktree-main-repo-root)
+              (ai-code--worktree-main-repo-root norm))
+         (when-let* ((dot-git (locate-dominating-file norm ".git"))
+                     (git-file (expand-file-name ".git" dot-git))
+                     ((file-regular-p git-file))
+                     (gitdir
+                      (with-temp-buffer
+                        (insert-file-contents git-file)
+                        (and (looking-at "gitdir:[ \t]*\\(.+\\)")
+                             (expand-file-name (string-trim (match-string 1))
+                                               dot-git))))
+                     (commondir-file (expand-file-name "commondir" gitdir))
+                     ((file-readable-p commondir-file))
+                     (common
+                      (with-temp-buffer
+                        (insert-file-contents commondir-file)
+                        (file-truename (expand-file-name (string-trim (buffer-string))
+                                                         gitdir)))))
+           (if (equal (file-name-nondirectory (directory-file-name common)) ".git")
+               (expand-file-name ".." common)
+             common))
+         norm))))
 
 (defun ai-code-session--normalize-file (file)
   "Return FILE normalized as an absolute file path."
@@ -303,7 +333,8 @@ comment their Scope points at; other prompts use their first line."
 
 (defun ai-code-session-dashboard--repo-name (session)
   "Return a short repository name for SESSION."
-  (when-let* ((repo-root (ai-code-session-repo-root session)))
+  (when-let* ((repo-root (ai-code-session--project-root
+                          (ai-code-session-repo-root session))))
     (file-name-nondirectory (directory-file-name repo-root))))
 
 (defun ai-code-session-dashboard--task-name (session)
@@ -416,14 +447,15 @@ It uses the same states as the tab-bar badge."
   "Full dashboard columns; compact scopes select from these columns.")
 
 (defvar-local ai-code-session-dashboard--scope 'global)
-(defvar-local ai-code-session-dashboard--root nil)
-(defvar-local ai-code-session-dashboard--task nil)
+(defvar-local ai-code-session-dashboard--context-data nil
+  "Plist with `:project', `:workspace', `:branch' and `:task' for the dashboard.")
 
 (defun ai-code-session-dashboard--column-indices (scope)
   "Return the ordered column indices for SCOPE."
   (pcase scope
-    ('project '(0 3 4 2 6 7))
     ('task '(0 3 4 6 7))
+    ('branch '(0 3 4 2 6 7))
+    ('project '(0 3 4 5 2 6 7))
     (_ (number-sequence 0 (1- (length ai-code-session-dashboard--columns))))))
 
 (defun ai-code-session-dashboard--select-columns (row scope)
@@ -457,23 +489,37 @@ It uses the same states as the tab-bar badge."
        (equal (or (ignore-errors (file-truename left)) left)
               (or (ignore-errors (file-truename right)) right))))
 
-(defun ai-code-session-dashboard--matches-p (session scope root task)
-  "Return whether SESSION belongs to SCOPE, ROOT and TASK."
-  (or (eq scope 'global)
-      (and root
-           (equal root (ai-code-session-repo-root session))
-           (or (eq scope 'project)
-               (and (eq scope 'task)
-                    (ai-code-session-dashboard--same-task-p
-                     task (ai-code-session-task-file session)))))))
+(defun ai-code-session-dashboard--matches-p (session scope context)
+  "Return whether SESSION belongs to SCOPE for CONTEXT."
+  (let* ((project (plist-get context :project))
+         (workspace (plist-get context :workspace))
+         (branch (plist-get context :branch))
+         (task (plist-get context :task))
+         (session-workspace (ai-code-session-repo-root session))
+         (session-project (ai-code-session--project-root session-workspace))
+         (session-branch (plist-get (ai-code-session-metadata session) :branch)))
+    (pcase scope
+      ('task
+       (and project
+            (equal project session-project)
+            (ai-code-session-dashboard--same-task-p
+             task (ai-code-session-task-file session))))
+      ('branch
+       (and workspace
+            (equal workspace session-workspace)
+            (or (null branch)
+                (null session-branch)
+                (equal branch session-branch))))
+      ('project
+       (and project (equal project session-project)))
+      (_ t))))
 
 (defun ai-code-session-dashboard--entries ()
   "Return dashboard entries for the current scope."
-  (let ((scope ai-code-session-dashboard--scope))
+  (let ((scope ai-code-session-dashboard--scope)
+        (context ai-code-session-dashboard--context-data))
     (cl-loop for session in (ai-code-session-refresh)
-             when (ai-code-session-dashboard--matches-p
-                   session scope ai-code-session-dashboard--root
-                   ai-code-session-dashboard--task)
+             when (ai-code-session-dashboard--matches-p session scope context)
              collect (let ((entry (ai-code-session-dashboard--entry session)))
                        (list (car entry)
                              (ai-code-session-dashboard--select-columns
@@ -527,7 +573,7 @@ Prefer its remembered agent window, then a visible session in scope."
              (ai-code-session-get (window-buffer anchor)))
         anchor
       (ai-code-session-dashboard--session-window
-       nil ai-code-session-dashboard--root))))
+       nil ai-code-session-dashboard--context-data))))
 
 (defun ai-code-session-dashboard--replace-session-window (window buffer)
   "Display BUFFER in existing session WINDOW without changing its geometry."
@@ -841,28 +887,50 @@ never overwrite an unrelated bottom side window."
             #'ai-code-session-dashboard--after-transient))
 
 (defun ai-code-session-dashboard--context (buffer)
-  "Return (ROOT TASK) for BUFFER, using the existing session workspace."
+  "Return scope context plist for BUFFER."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
-      (let ((session (ai-code-session-get buffer)))
-        (list
-         (or (and session (ai-code-session-repo-root session))
-             (and (fboundp 'ai-code--session-project-root)
-                  (ai-code-session--normalize-directory
-                   (ai-code--session-project-root t))))
-         (or (and session (ai-code-session-task-file session))
-             (and (fboundp 'ai-code-backends-infra--source-task-file)
-                  (ai-code-backends-infra--source-task-file buffer))))))))
+      (let* ((session (ai-code-session-get buffer))
+             (workspace
+              (or (and session (ai-code-session-repo-root session))
+                  (and (fboundp 'ai-code--session-project-root)
+                       (ai-code-session--normalize-directory
+                        (ai-code--session-project-root t)))))
+             (project (and workspace (ai-code-session--project-root workspace)))
+             (branch
+              (or (and workspace (ai-code-session--branch workspace))
+                  (and session
+                       (plist-get (ai-code-session-metadata session) :branch))))
+             (task
+              (and project
+                   (or (and session (ai-code-session-task-file session))
+                       (and (fboundp 'ai-code-backends-infra--source-task-file)
+                            (ai-code-backends-infra--source-task-file buffer))))))
+        (list :project project
+              :workspace workspace
+              :branch branch
+              :task task)))))
 
-(defun ai-code-session-dashboard--next-scope (scope root task &optional visible-only)
-  "Return the next SCOPE given available ROOT and TASK.
-When VISIBLE-ONLY is non-nil, wrap Global to the first available scope
-instead of hiding the dashboard."
-  (pcase scope
-    ('project (if (and root task) 'task 'global))
-    ('task 'global)
-    ('global (if visible-only (if root 'project 'global) 'hidden))
-    (_ (if root 'project 'global))))
+(defun ai-code-session-dashboard--available-scopes (context)
+  "Return available visible scopes for CONTEXT in cycle order."
+  (let ((project (plist-get context :project))
+        (workspace (plist-get context :workspace))
+        (task (plist-get context :task)))
+    (append (and project task '(task))
+            (and workspace '(branch))
+            (and project '(project))
+            '(global))))
+
+(defun ai-code-session-dashboard--next-scope (scope context &optional visible-only)
+  "Return the scope after SCOPE for CONTEXT.
+Cycle order: `task', `branch', `project', `global', then `hidden'.
+When VISIBLE-ONLY is non-nil, wrap `global' to the first available scope."
+  (let* ((scopes (ai-code-session-dashboard--available-scopes context))
+         (tail (cdr (memq scope scopes))))
+    (cond
+     (tail (car tail))
+     ((eq scope 'global) (if visible-only (car scopes) 'hidden))
+     (t (car scopes)))))
 
 (defun ai-code-session-dashboard--refresh-visible ()
   "Refresh and refit any visible session dashboard windows."
@@ -877,18 +945,33 @@ instead of hiding the dashboard."
         (when (window-parameter window 'ai-code-session-dashboard-panel)
           (ai-code-session-dashboard--fit-panel window))))))
 
-(defun ai-code-session-dashboard--set-scope (scope root task)
-  "Render the dashboard for SCOPE, ROOT and TASK."
+(defun ai-code-session-dashboard--scope-label (scope context)
+  "Return the mode-line scope label for SCOPE and CONTEXT."
+  (let* ((project (plist-get context :project))
+         (workspace (plist-get context :workspace))
+         (branch (plist-get context :branch))
+         (task (plist-get context :task))
+         (ws-name (and workspace
+                       (file-name-nondirectory (directory-file-name workspace)))))
+    (pcase scope
+      ('task (concat "Task: " (file-name-nondirectory task)))
+      ('branch
+       (if (and project workspace (not (equal workspace project)))
+           (if branch
+               (format "Branch: %s (%s)" branch ws-name)
+             (format "Worktree: %s" ws-name))
+         (format "Branch: %s" (or branch ws-name ""))))
+      ('project (concat "Project: " (abbreviate-file-name project)))
+      (_ "All projects"))))
+
+(defun ai-code-session-dashboard--set-scope (scope context)
+  "Render the dashboard for SCOPE and CONTEXT."
   (setq ai-code-session-dashboard--scope scope
-        ai-code-session-dashboard--root root
-        ai-code-session-dashboard--task task)
+        ai-code-session-dashboard--context-data context)
   (ai-code-session-dashboard--sync-columns t)
   (setq-local mode-line-buffer-identification
               (list (format " Sessions [%s] "
-                            (pcase scope
-                              ('project (concat "Project: " (abbreviate-file-name root)))
-                              ('task (concat "Task: " (file-name-nondirectory task)))
-                              (_ "All projects")))))
+                            (ai-code-session-dashboard--scope-label scope context))))
   (setq-local mode-line-format
               (list mode-line-buffer-identification
                     ai-code-session-dashboard-shortcuts-hint))
@@ -900,25 +983,37 @@ instead of hiding the dashboard."
          (window (and buffer (get-buffer-window buffer))))
     (format "Session dashboard [%s]"
             (if window
-                (capitalize
-                 (symbol-name (buffer-local-value
-                               'ai-code-session-dashboard--scope buffer)))
+                (pcase (buffer-local-value
+                        'ai-code-session-dashboard--scope buffer)
+                  ('global "All")
+                  (scope (capitalize (symbol-name scope))))
               "Hidden"))))
 
-(defun ai-code-session-dashboard--session-window (source root)
-  "Find a visible AI session window on this frame for SOURCE and ROOT.
-Prefer the source session, then a session in the same workspace."
-  (let ((windows (cl-remove-if-not
+(defun ai-code-session-dashboard--session-window (source context)
+  "Find a visible AI session window on this frame for SOURCE and CONTEXT.
+Prefer SOURCE itself, then the same branch/worktree, then the same repo."
+  (let ((workspace (plist-get context :workspace))
+        (project (plist-get context :project))
+        (windows (cl-remove-if-not
                   (lambda (window)
                     (ai-code-session-get (window-buffer window)))
                   (window-list nil 'nomini))))
     (or (cl-find-if (lambda (window)
                       (eq source (window-buffer window)))
                     windows)
-        (cl-find-if (lambda (window)
-                      (equal root (ai-code-session-repo-root
+        (and workspace
+             (cl-find-if (lambda (window)
+                           (equal workspace
+                                  (ai-code-session-repo-root
                                    (ai-code-session-get (window-buffer window)))))
-                    windows)
+                         windows))
+        (and project
+             (cl-find-if (lambda (window)
+                           (equal project
+                                  (ai-code-session--project-root
+                                   (ai-code-session-repo-root
+                                    (ai-code-session-get (window-buffer window))))))
+                         windows))
         (car windows))))
 
 (defun ai-code-session-dashboard-quit ()
@@ -932,6 +1027,18 @@ Prefer the source session, then a session in the same workspace."
       (delete-window window)
     (quit-window nil window)))
 
+(defun ai-code-session-dashboard--same-context-p (old-scope context saved)
+  "Return non-nil when CONTEXT continues OLD-SCOPE from SAVED context."
+  (and (equal (plist-get context :project) (plist-get saved :project))
+       (pcase old-scope
+         ('task
+          (ai-code-session-dashboard--same-task-p
+           (plist-get context :task) (plist-get saved :task)))
+         ('branch
+          (and (equal (plist-get context :workspace) (plist-get saved :workspace))
+               (equal (plist-get context :branch) (plist-get saved :branch))))
+         (_ t))))
+
 ;;;###autoload
 (defun ai-code-session-dashboard ()
   "Toggle the AI session dashboard at the bottom of the frame."
@@ -939,12 +1046,12 @@ Prefer the source session, then a session in the same workspace."
   (let ((buffer (get-buffer-create ai-code-session-dashboard-buffer-name)))
     (if-let* ((window (get-buffer-window buffer)))
         (ai-code-session-dashboard--hide window)
-      (pcase-let* ((source (current-buffer))
-                   (`(,root ,task) (ai-code-session-dashboard--context source))
-                   (anchor (ai-code-session-dashboard--session-window source root)))
+      (let* ((source (current-buffer))
+             (context (ai-code-session-dashboard--context source))
+             (anchor (ai-code-session-dashboard--session-window source context)))
         (with-current-buffer buffer
           (ai-code-session-dashboard-mode)
-          (ai-code-session-dashboard--set-scope 'global root (and root task)))
+          (ai-code-session-dashboard--set-scope 'global context))
         (pop-to-buffer buffer ai-code-session-dashboard--display-action)
         (when-let* ((panel (get-buffer-window buffer)))
           (when anchor
@@ -952,10 +1059,10 @@ Prefer the source session, then a session in the same workspace."
 
 ;;;###autoload
 (defun ai-code-cycle-session-dashboard ()
-  "Cycle the bottom session dashboard: project, task, global, hidden.
-Skip unavailable project/task scopes.  Inside the dashboard, cycle only
-visible scopes; use q to close it.  Keep focus in the original window,
-including when invoked as a non-exiting Transient suffix."
+  "Cycle the bottom session dashboard: task, branch, project, all, hidden.
+Skip unavailable scopes.  Inside the dashboard, cycle only visible scopes;
+use q to close it.  Keep focus in the original window, including when
+invoked as a non-exiting Transient suffix."
   (interactive)
   (let* ((buffer (get-buffer-create ai-code-session-dashboard-buffer-name))
          (window (get-buffer-window buffer))
@@ -967,42 +1074,36 @@ including when invoked as a non-exiting Transient suffix."
                         (buffer-live-p transient--original-buffer))
                    transient--original-buffer)
                   (t (current-buffer))))
-         (saved-root (buffer-local-value 'ai-code-session-dashboard--root buffer))
-         (saved-task (buffer-local-value 'ai-code-session-dashboard--task buffer))
+         (saved (buffer-local-value 'ai-code-session-dashboard--context-data buffer))
          (old-scope (and window
-                         (buffer-local-value 'ai-code-session-dashboard--scope buffer))))
-    (pcase-let* ((`(,root ,raw-task)
-                  (if in-dashboard
-                      (if saved-root
-                          (list saved-root saved-task)
-                        (when-let* ((anchor (ai-code-session-dashboard--visit-window window)))
-                          (ai-code-session-dashboard--context (window-buffer anchor))))
+                         (buffer-local-value 'ai-code-session-dashboard--scope buffer)))
+         (context (if in-dashboard
+                      (or (and (plist-get saved :project) saved)
+                          (when-let* ((anchor (ai-code-session-dashboard--visit-window window)))
+                            (ai-code-session-dashboard--context (window-buffer anchor))))
                     (ai-code-session-dashboard--context source)))
-                 (task (and root raw-task))
-                 (same-context
-                  (or in-dashboard
-                      (and (equal root saved-root)
-                           (or (not (eq old-scope 'task))
-                               (ai-code-session-dashboard--same-task-p task saved-task)))))
-                 (next (ai-code-session-dashboard--next-scope
-                        (if (and window same-context) old-scope 'hidden)
-                        root task in-dashboard)))
-      (if (eq next 'hidden)
-          (ai-code-session-dashboard--hide window)
-        (let ((active (unless in-dashboard
-                        (ai-code-session-dashboard--session-window source root))))
-          (with-current-buffer buffer
-            (unless (derived-mode-p 'ai-code-session-dashboard-mode)
-              (ai-code-session-dashboard-mode))
-            (ai-code-session-dashboard--set-scope next root task))
-          (save-selected-window
-            (let ((panel (or window
-                             (display-buffer buffer
-                                             ai-code-session-dashboard--display-action))))
-              (when active
-                (set-window-parameter panel 'ai-code-session-dashboard-anchor active))
-              (set-window-hscroll panel 0)
-              (ai-code-session-dashboard--fit-panel panel))))))))
+         (same-context
+          (or in-dashboard
+              (ai-code-session-dashboard--same-context-p old-scope context saved)))
+         (next (ai-code-session-dashboard--next-scope
+                (if (and window same-context) old-scope 'hidden)
+                context in-dashboard)))
+    (if (eq next 'hidden)
+        (ai-code-session-dashboard--hide window)
+      (let ((active (unless in-dashboard
+                      (ai-code-session-dashboard--session-window source context))))
+        (with-current-buffer buffer
+          (unless (derived-mode-p 'ai-code-session-dashboard-mode)
+            (ai-code-session-dashboard-mode))
+          (ai-code-session-dashboard--set-scope next context))
+        (save-selected-window
+          (let ((panel (or window
+                           (display-buffer buffer
+                                           ai-code-session-dashboard--display-action))))
+            (when active
+              (set-window-parameter panel 'ai-code-session-dashboard-anchor active))
+            (set-window-hscroll panel 0)
+            (ai-code-session-dashboard--fit-panel panel)))))))
 
 (provide 'ai-code-session)
 

@@ -685,32 +685,56 @@ another frame's tab first."
 
 
 (ert-deftest ai-code-test-session-dashboard-scope-cycle ()
-  (should (eq 'project (ai-code-session-dashboard--next-scope 'hidden "/tmp/" nil)))
-  (should (eq 'task (ai-code-session-dashboard--next-scope 'project "/tmp/" "task.org")))
-  (should (eq 'global (ai-code-session-dashboard--next-scope 'project "/tmp/" nil)))
-  (should (eq 'global (ai-code-session-dashboard--next-scope 'task "/tmp/" "task.org")))
-  (should (eq 'hidden (ai-code-session-dashboard--next-scope 'global nil nil)))
-  (should (eq 'global (ai-code-session-dashboard--next-scope 'hidden nil nil))))
+  (let ((with-task '(:project "/tmp/" :workspace "/tmp/" :branch "main" :task "task.org"))
+        (no-task '(:project "/tmp/" :workspace "/tmp/" :branch "main" :task nil))
+        (outside nil))
+    ;; With task: 1. task -> 2. branch -> 3. project -> 4. global -> hidden
+    (should (eq 'task (ai-code-session-dashboard--next-scope 'hidden with-task)))
+    (should (eq 'branch (ai-code-session-dashboard--next-scope 'task with-task)))
+    (should (eq 'project (ai-code-session-dashboard--next-scope 'branch with-task)))
+    (should (eq 'global (ai-code-session-dashboard--next-scope 'project with-task)))
+    (should (eq 'hidden (ai-code-session-dashboard--next-scope 'global with-task)))
+    ;; Without task: branch -> project -> global -> hidden
+    (should (eq 'branch (ai-code-session-dashboard--next-scope 'hidden no-task)))
+    (should (eq 'project (ai-code-session-dashboard--next-scope 'branch no-task)))
+    (should (eq 'global (ai-code-session-dashboard--next-scope 'project no-task)))
+    ;; Outside project: global -> hidden
+    (should (eq 'global (ai-code-session-dashboard--next-scope 'hidden outside)))
+    (should (eq 'hidden (ai-code-session-dashboard--next-scope 'global outside)))))
 
 (ert-deftest ai-code-test-session-dashboard-scope-filter-and-columns ()
-  (let* ((root "/tmp/project/")
+  (let* ((repo "/tmp/project/")
+         (wt "/tmp/project-wt/")
          (task "/tmp/project/.ai.code.files/task.org")
-         (a (make-ai-code-session :repo-root root :task-file task))
-         (b (make-ai-code-session :repo-root root))
-         (c (make-ai-code-session :repo-root "/tmp/other/" :task-file task)))
-    (should (ai-code-session-dashboard--matches-p a 'task root task))
-    (should-not (ai-code-session-dashboard--matches-p b 'task root task))
-    (should-not (ai-code-session-dashboard--matches-p c 'task root task))
-    (should (ai-code-session-dashboard--matches-p b 'project root task))
-    (should-not (ai-code-session-dashboard--matches-p c 'project root task))
-    (should (ai-code-session-dashboard--matches-p c 'global nil nil))
+         (ctx (list :project repo :workspace wt :branch "feat" :task task))
+         (a (make-ai-code-session :repo-root wt :task-file task
+                                  :metadata '(:branch "feat")))
+         (b (make-ai-code-session :repo-root wt :metadata '(:branch "feat")))
+         (c (make-ai-code-session :repo-root repo :metadata '(:branch "main")))
+         (d (make-ai-code-session :repo-root "/tmp/other/" :task-file task)))
+    (cl-letf (((symbol-function 'ai-code-session--project-root)
+               (lambda (dir)
+                 (if (member dir (list repo wt)) repo dir))))
+      (should (ai-code-session-dashboard--matches-p a 'task ctx))
+      (should-not (ai-code-session-dashboard--matches-p b 'task ctx))
+      (should-not (ai-code-session-dashboard--matches-p d 'task ctx))
+      (should (ai-code-session-dashboard--matches-p a 'branch ctx))
+      (should (ai-code-session-dashboard--matches-p b 'branch ctx))
+      (should-not (ai-code-session-dashboard--matches-p c 'branch ctx))
+      (should (ai-code-session-dashboard--matches-p a 'project ctx))
+      (should (ai-code-session-dashboard--matches-p b 'project ctx))
+      (should (ai-code-session-dashboard--matches-p c 'project ctx))
+      (should-not (ai-code-session-dashboard--matches-p d 'project ctx))
+      (should (ai-code-session-dashboard--matches-p d 'global nil)))
     (should (equal (mapcar #'car (append ai-code-session-dashboard--columns nil))
                    '("Session" "Repo" "Task file" "Backend" "Label"
                      "Branch" "Status" "Since" "Changes" "Last prompt")))
-    (should (equal (ai-code-session-dashboard--column-indices 'project)
-                   '(0 3 4 2 6 7)))
     (should (equal (ai-code-session-dashboard--column-indices 'task)
                    '(0 3 4 6 7)))
+    (should (equal (ai-code-session-dashboard--column-indices 'branch)
+                   '(0 3 4 2 6 7)))
+    (should (equal (ai-code-session-dashboard--column-indices 'project)
+                   '(0 3 4 5 2 6 7)))
     (should (equal (ai-code-session-dashboard--select-columns
                     ai-code-session-dashboard--columns 'global)
                    ai-code-session-dashboard--columns))))
@@ -730,23 +754,32 @@ another frame's tab first."
              (ai-code-session-register :buffer session-buffer :repo-root root
                                        :task-file task)
              (cl-letf (((symbol-function 'ai-code-session-dashboard--context)
-                      (lambda (_buffer) (list root task)))
-                     ((symbol-function 'ai-code-session-refresh)
-                      (lambda () nil)))
-             (dolist (scope '(project task global))
+                        (lambda (_buffer)
+                          (list :project root :workspace root
+                                :branch "main" :task task)))
+                       ((symbol-function 'ai-code-session-refresh)
+                        (lambda () nil)))
+               (dolist (step '((task . "Session dashboard [Task]")
+                               (branch . "Session dashboard [Branch]")
+                               (project . "Session dashboard [Project]")
+                               (global . "Session dashboard [All]")))
+                 (ai-code-cycle-session-dashboard)
+                 (let ((window (get-buffer-window ai-code-session-dashboard-buffer-name)))
+                   (should window)
+                   (should (eq editor (selected-window)))
+                   (should (ai-code-test-session--full-width-p window))
+                   (should (ai-code-test-session--bottom-window-p window))
+                   (should-not (window-parameter window 'window-side))
+                   (should (window-live-p session-window))
+                   (should (eq (car step)
+                               (buffer-local-value 'ai-code-session-dashboard--scope
+                                                   (window-buffer window))))
+                   (should (equal (cdr step)
+                                  (ai-code-session-dashboard-description)))))
                (ai-code-cycle-session-dashboard)
-               (let ((window (get-buffer-window ai-code-session-dashboard-buffer-name)))
-                 (should window)
-                 (should (eq editor (selected-window)))
-                 (should (ai-code-test-session--full-width-p window))
-                 (should (ai-code-test-session--bottom-window-p window))
-                 (should-not (window-parameter window 'window-side))
-                 (should (window-live-p session-window))
-                 (should (eq scope
-                             (buffer-local-value 'ai-code-session-dashboard--scope
-                                                 (window-buffer window))))))
-             (ai-code-cycle-session-dashboard)
-             (should-not (get-buffer-window ai-code-session-dashboard-buffer-name))))
+               (should-not (get-buffer-window ai-code-session-dashboard-buffer-name))
+               (should (equal "Session dashboard [Hidden]"
+                              (ai-code-session-dashboard-description)))))
          (when (get-buffer ai-code-session-dashboard-buffer-name)
            (kill-buffer ai-code-session-dashboard-buffer-name))
          (kill-buffer session-buffer))))))
@@ -784,19 +817,21 @@ another frame's tab first."
                  (let ((transient--original-buffer stale-origin))
                    (ai-code-cycle-session-dashboard)
                    (select-window (get-buffer-window ai-code-session-dashboard-buffer-name))
-                   (should (eq ai-code-session-dashboard--scope 'project))
-                   (should (equal ai-code-session-dashboard--root
+                   (should (eq ai-code-session-dashboard--scope 'task))
+                   (should (equal (plist-get ai-code-session-dashboard--context-data :workspace)
                                   (ai-code-session-repo-root
                                    (ai-code-session-get session))))
-                   (should (equal ai-code-session-dashboard--task
+                   (should (equal (plist-get ai-code-session-dashboard--context-data :task)
                                   (ai-code-session-task-file
                                    (ai-code-session-get session))))
                    (call-interactively (lookup-key (current-local-map) (kbd "Z"))))
-                 (should (eq ai-code-session-dashboard--scope 'task))
+                 (should (eq ai-code-session-dashboard--scope 'branch))
+                 (call-interactively (lookup-key (current-local-map) (kbd "Z")))
+                 (should (eq ai-code-session-dashboard--scope 'project))
                  (call-interactively (lookup-key (current-local-map) (kbd "Z")))
                  (should (eq ai-code-session-dashboard--scope 'global))
                  (call-interactively (lookup-key (current-local-map) (kbd "Z")))
-                 (should (eq ai-code-session-dashboard--scope 'project))
+                 (should (eq ai-code-session-dashboard--scope 'task))
                  (should (get-buffer-window ai-code-session-dashboard-buffer-name))
                  (should (get-buffer-window session))
                  (call-interactively (lookup-key (current-local-map) (kbd "q")))
@@ -931,15 +966,16 @@ another frame's tab first."
      (unwind-protect
          (with-temp-buffer
            (ai-code-session-dashboard-mode)
-           (cl-letf (((symbol-function 'ai-code-session-refresh)
-                      (lambda () sessions)))
-             (ai-code-session-dashboard--set-scope 'project root task)
-             (should (= 4 (length tabulated-list-entries)))
-             (ai-code-session-dashboard--set-scope 'task root task)
-             (should (equal (mapcar #'car tabulated-list-entries)
-                            (mapcar #'ai-code-session-id (seq-take sessions 2))))
-             (ai-code-session-dashboard-refresh)
-             (should (= 2 (length tabulated-list-entries)))))
+           (let ((ctx (list :project root :workspace root :branch "main" :task task)))
+             (cl-letf (((symbol-function 'ai-code-session-refresh)
+                        (lambda () sessions)))
+               (ai-code-session-dashboard--set-scope 'project ctx)
+               (should (= 4 (length tabulated-list-entries)))
+               (ai-code-session-dashboard--set-scope 'task ctx)
+               (should (equal (mapcar #'car tabulated-list-entries)
+                              (mapcar #'ai-code-session-id (seq-take sessions 2))))
+               (ai-code-session-dashboard-refresh)
+               (should (= 2 (length tabulated-list-entries))))))
        (mapc #'kill-buffer buffers)))))
 
 (defun ai-code-test-session--column-offsets (line)
@@ -975,7 +1011,7 @@ another frame's tab first."
              ["S3" "repo-with-a-tab\tinside" "task\nname.org" "Gemini" "测试"
               "feature/修复问题" "working" "3m" "1 file"
               "中文测试中文测试中文测试中文测试中文测试中文测试中文测试中文测试中文测试"])))
-      (dolist (scope '(project task global))
+      (dolist (scope '(task branch project global))
         (let* ((tabulated-list-format (ai-code-session-dashboard--select-columns
                                        ai-code-session-dashboard--columns scope))
                (tabulated-list-entries
@@ -1022,12 +1058,16 @@ another frame's tab first."
         (should (equal (aref cells 9) cell))))))
 
 (ert-deftest ai-code-test-session-dashboard-visible-only-cycle ()
-  (should (eq 'project (ai-code-session-dashboard--next-scope
-                        'global "/tmp/" nil t)))
-  (should (eq 'global (ai-code-session-dashboard--next-scope
-                       'global nil nil t)))
-  (should (eq 'hidden (ai-code-session-dashboard--next-scope
-                       'global "/tmp/" nil))))
+  (let ((with-task '(:project "/tmp/" :workspace "/tmp/" :branch "main" :task "task.org"))
+        (no-task '(:project "/tmp/" :workspace "/tmp/" :branch "main" :task nil)))
+    (should (eq 'task (ai-code-session-dashboard--next-scope
+                       'global with-task t)))
+    (should (eq 'branch (ai-code-session-dashboard--next-scope
+                         'global no-task t)))
+    (should (eq 'global (ai-code-session-dashboard--next-scope
+                         'global nil t)))
+    (should (eq 'hidden (ai-code-session-dashboard--next-scope
+                         'global no-task)))))
 
 (ert-deftest ai-code-test-session-dashboard-evil-normal-bindings ()
   (skip-unless (require 'evil nil t))
@@ -1054,7 +1094,9 @@ another frame's tab first."
              (ai-code-session-register :buffer session :backend "codex"
                                        :repo-root root :task-file task)
              (cl-letf (((symbol-function 'ai-code-session-dashboard--context)
-                        (lambda (_buf) (list root task)))
+                        (lambda (_buf)
+                          (list :project root :workspace root
+                                :branch "main" :task task)))
                        ((symbol-function 'ai-code-session-refresh)
                         #'ai-code-session-list))
                (ai-code-session-dashboard)
@@ -1065,9 +1107,11 @@ another frame's tab first."
                  (should (equal (tabulated-list-get-id)
                                 (ai-code-session-id (ai-code-session-get session))))
                  (ai-code-cycle-session-dashboard)
-                 (should (eq ai-code-session-dashboard--scope 'project))
+                 (should (eq ai-code-session-dashboard--scope 'task))
                  (ai-code-cycle-session-dashboard)
-                 (should (eq ai-code-session-dashboard--scope 'task)))))
+                 (should (eq ai-code-session-dashboard--scope 'branch))
+                 (ai-code-cycle-session-dashboard)
+                 (should (eq ai-code-session-dashboard--scope 'project)))))
          (when (get-buffer ai-code-session-dashboard-buffer-name)
            (kill-buffer ai-code-session-dashboard-buffer-name))
          (kill-buffer session))))))
@@ -1080,7 +1124,8 @@ another frame's tab first."
       (tab-bar-new-tab)
       (switch-to-buffer source-buffer)
       (cl-letf (((symbol-function 'ai-code-session-dashboard--context)
-                 (lambda (_buf) (list root nil)))
+                 (lambda (_buf)
+                   (list :project root :workspace root :branch "main" :task nil)))
                 ((symbol-function 'ai-code-session-refresh)
                  #'ai-code-session-list))
         (ai-code-session-register :buffer session-buffer :repo-root root)
@@ -1114,7 +1159,8 @@ another frame's tab first."
                         #'ai-code-session-list)
                        ((symbol-function 'ai-code-session-dashboard--context)
                         (lambda (buf)
-                          (list (if (eq buf ed-b) root-b root-a) nil))))
+                          (let ((r (if (eq buf ed-b) root-b root-a)))
+                            (list :project r :workspace r :branch "main" :task nil)))))
                (with-selected-window win-a
                  (ai-code-cycle-session-dashboard))
                (let ((panel (get-buffer-window ai-code-session-dashboard-buffer-name)))
@@ -1123,8 +1169,9 @@ another frame's tab first."
                  (with-current-buffer ed-b
                    (ai-code-cycle-session-dashboard))
                  (with-current-buffer (window-buffer panel)
-                   (should (eq ai-code-session-dashboard--scope 'project))
-                   (should (equal ai-code-session-dashboard--root root-b)))
+                   (should (eq ai-code-session-dashboard--scope 'branch))
+                   (should (equal (plist-get ai-code-session-dashboard--context-data :project)
+                                  root-b)))
                  (should (eq (window-parameter panel 'ai-code-session-dashboard-anchor) win-b)))))
          (when (get-buffer ai-code-session-dashboard-buffer-name)
            (kill-buffer ai-code-session-dashboard-buffer-name))
@@ -1142,7 +1189,8 @@ another frame's tab first."
            (cl-letf (((symbol-function 'ai-code-session-refresh)
                       #'ai-code-session-list)
                      ((symbol-function 'ai-code-session-dashboard--context)
-                      (lambda (_buf) (list root nil))))
+                      (lambda (_buf)
+                        (list :project root :workspace root :branch "main" :task nil))))
              (ai-code-session-register :buffer first :backend "codex" :repo-root root)
              (ai-code-cycle-session-dashboard)
              (let ((dashboard (get-buffer ai-code-session-dashboard-buffer-name)))
@@ -1162,6 +1210,83 @@ another frame's tab first."
            (kill-buffer ai-code-session-dashboard-buffer-name))
          (kill-buffer first)
          (kill-buffer second))))))
+
+(ert-deftest ai-code-test-session-dashboard-worktree-and-repo-scopes ()
+  "Linked Git worktrees stay isolated in `branch' and unite in `project'."
+  (skip-unless (executable-find "git"))
+  (ai-code-test-session--with-clean-registry
+   (let* ((parent (make-temp-file "ai-code-wt-test-" t))
+          (main-dir (expand-file-name "demo-repo" parent))
+          (wt-dir (expand-file-name "wt-feature" parent))
+          (other-dir (expand-file-name "other-repo" parent))
+          (buffers (mapcar #'generate-new-buffer
+                           '("*claude[demo-repo:task]*"
+                             "*codex[demo-repo:extra]*"
+                             "*gemini[demo-repo:main]*"
+                             "*pi[other-repo:main]*"))))
+     (unwind-protect
+         (progn
+           (make-directory main-dir t)
+           (make-directory other-dir t)
+           (let ((default-directory main-dir))
+             (should (zerop (call-process "git" nil nil nil "init" "-b" "main")))
+             (should (zerop (call-process "git" nil nil nil "config" "user.email" "test@example.com")))
+             (should (zerop (call-process "git" nil nil nil "config" "user.name" "Test")))
+             (should (zerop (call-process "git" nil nil nil "commit" "--allow-empty" "-m" "init")))
+             (should (zerop (call-process "git" nil nil nil "worktree" "add" "-b" "feat-wt" wt-dir "HEAD"))))
+           (let* ((main-root (ai-code-session--normalize-directory main-dir))
+                  (wt-root (ai-code-session--normalize-directory wt-dir))
+                  (other-root (ai-code-session--normalize-directory other-dir))
+                  (task (expand-file-name ".ai.code.files/task.org" main-root))
+                  (s-wt-task (ai-code-session-register
+                              :buffer (nth 0 buffers) :backend "claude"
+                              :repo-root wt-root :task-file task
+                              :metadata '(:branch "feat-wt")))
+                  (s-wt-extra (ai-code-session-register
+                               :buffer (nth 1 buffers) :backend "codex"
+                               :repo-root wt-root
+                               :metadata '(:branch "feat-wt")))
+                  (s-main (ai-code-session-register
+                           :buffer (nth 2 buffers) :backend "gemini"
+                           :repo-root main-root
+                           :metadata '(:branch "main")))
+                  (s-other (ai-code-session-register
+                            :buffer (nth 3 buffers) :backend "pi"
+                            :repo-root other-root
+                            :metadata '(:branch "main")))
+                  (ctx (list :project main-root :workspace wt-root
+                             :branch "feat-wt" :task task)))
+             ;; Linked worktree resolves to the main repository root and name.
+             (should (equal (ai-code-session--project-root wt-root) main-root))
+             (should (equal (ai-code-session-dashboard--repo-name s-wt-task) "demo-repo"))
+             (with-temp-buffer
+               (ai-code-session-dashboard-mode)
+               (cl-letf (((symbol-function 'ai-code-session-refresh)
+                          #'ai-code-session-list))
+                 ;; 1. task: only the session working on task.org
+                 (ai-code-session-dashboard--set-scope 'task ctx)
+                 (should (equal (mapcar #'car tabulated-list-entries)
+                                (list (ai-code-session-id s-wt-task))))
+                 ;; 2. branch (worktree): both sessions in wt-feature, excluding main
+                 (ai-code-session-dashboard--set-scope 'branch ctx)
+                 (should (equal (sort (mapcar #'car tabulated-list-entries) #'string<)
+                                (sort (list (ai-code-session-id s-wt-task)
+                                            (ai-code-session-id s-wt-extra))
+                                      #'string<)))
+                 ;; 3. project (git repo): main checkout + linked worktree, excluding other-repo
+                 (ai-code-session-dashboard--set-scope 'project ctx)
+                 (should (equal (sort (mapcar #'car tabulated-list-entries) #'string<)
+                                (sort (list (ai-code-session-id s-wt-task)
+                                            (ai-code-session-id s-wt-extra)
+                                            (ai-code-session-id s-main))
+                                      #'string<)))
+                 ;; 4. global (all): all four sessions
+                 (ai-code-session-dashboard--set-scope 'global ctx)
+                 (should (= 4 (length tabulated-list-entries)))
+                 (should (member (ai-code-session-id s-other)
+                                 (mapcar #'car tabulated-list-entries)))))))
+       (mapc #'kill-buffer buffers)
+       (delete-directory parent t)))))
 
 (ert-deftest ai-code-test-session-dashboard-refresh-syncs-reloaded-columns ()
   "Manual refresh updates stale column headers in an already-open dashboard."
