@@ -474,19 +474,17 @@ It uses the same states as the tab-bar badge."
 (defvar ai-code-backends-infra--last-accessed-buffer)
 
 (defun ai-code-session-dashboard--visit-window (dashboard)
-  "Return the existing AI session window to reuse for DASHBOARD."
-  (let ((above (and (window-live-p dashboard)
-                    (window-in-direction 'above dashboard))))
-    (cond
-     ((and (window-live-p above)
-           (ai-code-session-get (window-buffer above))
-           (ai-code-session-dashboard--below-p dashboard above))
-      above)
-     ((and (window-live-p dashboard)
-           (window-parameter dashboard 'ai-code-session-dashboard-panel))
-      nil)
-     (t (ai-code-session-dashboard--session-window
-         nil ai-code-session-dashboard--root)))))
+  "Return the existing AI session window to reuse for DASHBOARD.
+Prefer its remembered agent window, then a visible session in scope."
+  (let ((anchor (and (window-live-p dashboard)
+                     (window-parameter dashboard
+                                       'ai-code-session-dashboard-anchor))))
+    (if (and (window-live-p anchor)
+             (eq (window-frame anchor) (selected-frame))
+             (ai-code-session-get (window-buffer anchor)))
+        anchor
+      (ai-code-session-dashboard--session-window
+       nil ai-code-session-dashboard--root))))
 
 (defun ai-code-session-dashboard--replace-session-window (window buffer)
   "Display BUFFER in existing session WINDOW without changing its geometry."
@@ -575,6 +573,8 @@ session window.  Never create a tab or split a window."
       (user-error "No existing AI session window; open one before visiting this session"))
     (when (boundp 'ai-code-backends-infra--last-accessed-buffer)
       (setq ai-code-backends-infra--last-accessed-buffer buffer))
+    (when-let ((panel (get-buffer-window ai-code-session-dashboard-buffer-name)))
+      (set-window-parameter panel 'ai-code-session-dashboard-anchor window))
     (select-window window)
     (ai-code-session-dashboard--show-task (ai-code-session-task-file session))))
 
@@ -796,57 +796,40 @@ Prefer the source session, then a session in the same workspace."
                     windows)
         (car windows))))
 
-(defun ai-code-session-dashboard--below-p (panel anchor)
-  "Return non-nil when PANEL is below ANCHOR in the same column."
-  (and (window-live-p panel) (window-live-p anchor)
-       (let ((p (window-edges panel))
-             (a (window-edges anchor)))
-         (and (= (nth 0 p) (nth 0 a))
-              (= (nth 2 p) (nth 2 a))
-              (>= (nth 1 p) (nth 3 a))))))
+(defun ai-code-session-dashboard--full-width-p (window)
+  "Return non-nil when WINDOW spans the entire frame width."
+  (and (window-live-p window)
+       (let ((edges (window-edges window))
+             (root (window-edges (frame-root-window (window-frame window)))))
+         (and (= (nth 0 edges) (nth 0 root))
+              (= (nth 2 edges) (nth 2 root))))))
 
-(defun ai-code-session-dashboard--display-below-session (buffer anchor)
-  "Display BUFFER directly below AI session window ANCHOR.
-Use a sibling slot for left/right side windows and a vertical split
-for ordinary session windows.  Never replace an existing window when
-there is insufficient space or no compatible side-window slot."
+(defun ai-code-session-dashboard--display-full-width (buffer anchor)
+  "Display BUFFER across the bottom of the frame, remembering ANCHOR.
+Never replace another bottom panel or silently open a narrower dashboard."
+  (when (cl-some (lambda (w) (eq (window-parameter w 'window-side) 'bottom))
+                 (window-list nil 'nomini))
+    (user-error "Close the existing bottom side window before opening the dashboard"))
   (let ((configuration (current-window-configuration))
-        (side (window-parameter anchor 'window-side))
-        (anchor-buffer (window-buffer anchor))
         (old-windows (window-list nil 'nomini))
+        (window-sides-vertical nil)
+        (display-buffer-overriding-action
+         '((display-buffer-in-side-window)
+           (side . bottom)
+           (slot . 0)
+           (dedicated . t)
+           (window-height . 5)))
         panel success)
     (unwind-protect
         (progn
-          (setq panel
-                (cond
-                 ((memq side '(left right))
-                  (let* ((slot (1+ (or (window-parameter anchor 'window-slot) 0)))
-                         (siblings
-                          (cl-remove-if-not
-                           (lambda (w) (eq side (window-parameter w 'window-side)))
-                           (window-list nil 'nomini)))
-                         (limit (nth (if (eq side 'left) 0 2) window-sides-slots)))
-                    (unless (or (and (numberp limit) (>= (length siblings) limit))
-                                (cl-some (lambda (w)
-                                           (equal slot (window-parameter w 'window-slot)))
-                                         siblings))
-                      (let ((display-buffer-overriding-action
-                             `((display-buffer-in-side-window)
-                               (side . ,side) (slot . ,slot)
-                               (dedicated . t)
-                               (window-height . 5))))
-                        (display-buffer buffer)))))
-                 ((null side)
-                  (when-let ((new (ignore-errors (split-window anchor -5 'below))))
-                    (set-window-buffer new buffer)
-                    (set-window-dedicated-p new t)
-                    new))))
-          (unless (and (ai-code-session-dashboard--below-p panel anchor)
-                       (eq (window-buffer anchor) anchor-buffer)
+          (setq panel (display-buffer buffer))
+          (unless (and (ai-code-session-dashboard--full-width-p panel)
+                       (eq (window-parameter panel 'window-side) 'bottom)
                        (eq (window-buffer panel) buffer)
                        (not (memq panel old-windows)))
-            (user-error "Cannot open dashboard below this AI session; check window layout and space"))
+            (user-error "Cannot open full-width dashboard in the current layout"))
           (set-window-parameter panel 'ai-code-session-dashboard-panel t)
+          (set-window-parameter panel 'ai-code-session-dashboard-anchor anchor)
           (ignore-errors (fit-window-to-buffer panel 8 3))
           (setq success t)
           panel)
@@ -901,8 +884,11 @@ including when invoked as a non-exiting Transient suffix."
           (ai-code-session-dashboard--set-scope next root task))
         (save-selected-window
           (let ((panel (or window
-                           (ai-code-session-dashboard--display-below-session
+                           (ai-code-session-dashboard--display-full-width
                             buffer anchor))))
+            (when-let ((active (ai-code-session-dashboard--session-window source root)))
+              (when (eq (window-buffer active) source)
+                (set-window-parameter panel 'ai-code-session-dashboard-anchor active)))
             (set-window-hscroll panel 0)
             (ignore-errors (fit-window-to-buffer panel 8 3))))))))
 

@@ -709,7 +709,9 @@ another frame's tab first."
                (let ((window (get-buffer-window ai-code-session-dashboard-buffer-name)))
                  (should window)
                  (should (eq editor (selected-window)))
-                 (should (ai-code-session-dashboard--below-p window session-window))
+                 (should (ai-code-session-dashboard--full-width-p window))
+                 (should (eq (window-parameter window 'window-side) 'bottom))
+                 (should (window-live-p session-window))
                  (should (eq scope
                              (buffer-local-value 'ai-code-session-dashboard--scope
                                                  (window-buffer window))))))
@@ -761,7 +763,7 @@ another frame's tab first."
            (kill-buffer ai-code-session-dashboard-buffer-name))
          (kill-buffer session))))))
 
-(ert-deftest ai-code-test-session-dashboard-below-right-side-session ()
+(ert-deftest ai-code-test-session-dashboard-full-width-below-right-side-session ()
   (ai-code-test-session--with-clean-registry
    (save-window-excursion
      (delete-other-windows)
@@ -776,15 +778,33 @@ another frame's tab first."
                           (lambda () nil)))
                  (ai-code-cycle-session-dashboard)
                  (let ((panel (get-buffer-window ai-code-session-dashboard-buffer-name)))
-                   (should (ai-code-session-dashboard--below-p panel anchor))
+                   (should (ai-code-session-dashboard--full-width-p panel))
                    (should (eq (window-buffer anchor) session))
-                   (should (eq (window-parameter panel 'window-side) 'right))
+                   (should (eq (window-parameter panel 'window-side) 'bottom))
+                   (should (eq (window-parameter panel 'ai-code-session-dashboard-anchor) anchor))
                    (should (eq (selected-window) anchor))
                    (ai-code-session-dashboard--hide panel)
                    (should (window-live-p anchor))))))
          (when (get-buffer ai-code-session-dashboard-buffer-name)
            (kill-buffer ai-code-session-dashboard-buffer-name))
          (kill-buffer session))))))
+
+(ert-deftest ai-code-test-session-dashboard-keeps-existing-bottom-window ()
+  "Do not overwrite an unrelated bottom side window."
+  (save-window-excursion
+    (delete-other-windows)
+    (let ((other (generate-new-buffer " *dashboard-bottom-other*"))
+          (panel (generate-new-buffer " *dashboard-bottom-test*"))
+          (anchor (selected-window)))
+      (unwind-protect
+          (let ((bottom (display-buffer-in-side-window
+                         other '((side . bottom) (slot . 0)))))
+            (should-error (ai-code-session-dashboard--display-full-width
+                           panel anchor) :type 'user-error)
+            (should (eq (window-buffer bottom) other))
+            (should-not (get-buffer-window panel)))
+        (kill-buffer panel)
+        (kill-buffer other)))))
 
 (ert-deftest ai-code-test-session-dashboard-task-rows-exclude-other-tasks ()
   (ai-code-test-session--with-clean-registry
