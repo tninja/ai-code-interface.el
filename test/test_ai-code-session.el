@@ -883,36 +883,85 @@ another frame's tab first."
              (should (= 2 (length tabulated-list-entries)))))
        (mapc #'kill-buffer buffers)))))
 
+(defun ai-code-test-session--column-offsets (line)
+  "Return the character offsets and display alignment anchors in LINE."
+  (let ((pos 0) offsets anchors previous)
+    (while (< pos (length line))
+      (let ((name (get-text-property pos 'tabulated-list-column-name line))
+            (display (get-text-property pos 'display line)))
+        (when (and name (not (equal name previous)))
+          (push (cons name (string-width (substring line 0 pos))) offsets))
+        (when (and display
+                   (or (= pos 0)
+                       (not (equal display (get-text-property (1- pos) 'display line)))))
+          (push display anchors))
+        (setq previous name)
+        (cl-incf pos)))
+    (list (nreverse offsets) (nreverse anchors))))
+
 (ert-deftest ai-code-test-session-dashboard-header-and-row-columns-align ()
-  "The fake header and data use the same literal character offsets."
+  "Realistic long, Unicode and control-containing values share the header grid."
   (with-temp-buffer
     (ai-code-session-dashboard-mode)
-    (dolist (scope '(project task global))
-      (let* ((columns (ai-code-session-dashboard--select-columns
-                       ai-code-session-dashboard--columns scope))
-             (cells (vconcat (cl-loop for i below (length columns)
-                                      collect (format "v%d" i))))
-             (tabulated-list-format columns)
-             (tabulated-list-entries (list (list "entry" cells)))
-             (tabulated-list-sort-key nil))
-        (dolist (sort-key (list nil (cons (caar (append columns nil)) nil)))
-          (setq tabulated-list-sort-key sort-key)
-          (tabulated-list-init-header)
-          (tabulated-list-print)
-          (goto-char (point-min))
-          (let ((header (buffer-substring (line-beginning-position)
-                                          (line-end-position))))
-            (forward-line 1)
-            (let ((row (buffer-substring (line-beginning-position)
-                                         (line-end-position))))
-              (should-not (text-property-not-all 0 (length header) 'display nil header))
-              (should-not (text-property-not-all 0 (length row) 'display nil row))
-              (dotimes (i (length columns))
-                (let ((h (string-match (regexp-quote (car (aref columns i))) header))
-                      (v (string-match (regexp-quote (aref cells i)) row)))
-                  (should (and h v))
-                  (should (= (string-width (substring header 0 h))
-                             (string-width (substring row 0 v)))))))))))))
+    (let* ((full-rows
+            (list
+             ["S1" "a-very-long-repository-name-for-testing"
+              "任务文件非常长而且包含中文字符和路径.org"
+              "Claude Code" "feature/a-very-long-branch-with-测试"
+              "needs input" "12s" "125 files +123456 −789012"
+              "Fix the alignment for long prompts. 请检查这个问题，并且确保没有回归。"
+              "very-long-review-label-for-this-session"]
+             ["S2" "repo" "task.org" "Codex" "main"
+              "idle" "1m" "clean" "short prompt" "review"]
+             ["S3" "repo-with-a-tab\tinside" "task\nname.org" "Gemini"
+              "feature/修复问题" "working" "3m" "1 file"
+              "中文测试中文测试中文测试中文测试中文测试中文测试中文测试中文测试中文测试"
+              "测试"])))
+      (dolist (scope '(project task global))
+        (let* ((tabulated-list-format (ai-code-session-dashboard--select-columns
+                                       ai-code-session-dashboard--columns scope))
+               (tabulated-list-entries
+                (cl-loop for row in full-rows
+                         collect (list (aref row 0)
+                                       (ai-code-session-dashboard--select-columns row scope))))
+               (tabulated-list-sort-key nil))
+          (dolist (sort-key
+                   (cons nil
+                         (cl-loop for column across tabulated-list-format
+                                  when (nth 2 column)
+                                  append (list (cons (car column) nil)
+                                               (cons (car column) t)))))
+            (setq tabulated-list-sort-key sort-key)
+            (tabulated-list-init-header)
+            (tabulated-list-print)
+            (goto-char (point-min))
+            (let ((header (ai-code-test-session--column-offsets
+                           (buffer-substring (line-beginning-position)
+                                             (line-end-position)))))
+              (should (= (length (car header)) (length tabulated-list-format)))
+              (forward-line 1)
+              (dotimes (_ (length full-rows))
+                (should (tabulated-list-get-id))
+                (should (equal header
+                               (ai-code-test-session--column-offsets
+                                (buffer-substring (line-beginning-position)
+                                                  (line-end-position)))))
+                (forward-line 1))
+              (should (eobp)))))))))
+
+(ert-deftest ai-code-test-session-dashboard-global-preserves-prompt-tooltip ()
+  "Truncating a displayed cell does not discard the original prompt tooltip."
+  (with-temp-buffer
+    (ai-code-session-dashboard-mode)
+    (let* ((prompt "Full prompt\nsecond line")
+           (cells (make-vector (length tabulated-list-format) "x"))
+           (cell (propertize (make-string 90 ?a) 'help-echo prompt)))
+      (aset cells 8 cell)
+      (let* ((line (ai-code-session-dashboard--format-line cells))
+             (pos (string-match "aaaa" line)))
+        (should pos)
+        (should (equal (get-text-property pos 'help-echo line) prompt))
+        (should (equal (aref cells 8) cell))))))
 
 (ert-deftest ai-code-test-session-dashboard-visible-only-cycle ()
   (should (eq 'project (ai-code-session-dashboard--next-scope

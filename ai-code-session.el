@@ -630,58 +630,71 @@ session window.  Never create a tab or split a window."
                         binding
                         (lookup-key ai-code-session-dashboard-mode-map binding)))))
 
-(defun ai-code-session-dashboard--header-spaces (header)
-  "Convert HEADER alignment spacers to literal character padding.
-Tabulated List headers use display alignment expressions that assume a
-header line, even when rendered in the body of the buffer.  Use the same
-character grid as the data rows instead, retaining sorting properties."
-  (let ((pos 0)
-        (column 0)
-        parts)
-    (while (< pos (length header))
-      (let* ((end (next-single-property-change pos 'display header
-                                                (length header)))
-             (display (get-text-property pos 'display header))
-             (align (and (eq (car-safe display) 'space)
-                         (plist-get (cdr display) :align-to)))
-             (target (cond
-                      ((integerp align) align)
-                      ;; Emacs 29+ adds header-line-indent-width.
-                      ((and (consp align) (eq (car align) '+)
-                            (eq (cadr align) 'header-line-indent-width)
-                            (integerp (nth 2 align)))
-                       (nth 2 align))))
-             (part (if target
-                       (make-string (max 0 (- target column)) ?\s)
-                     (substring header pos end))))
-        (push part parts)
-        (cl-incf column (string-width part))
-        (setq pos end)))
+(defun ai-code-session-dashboard--format-line (cells &optional header)
+  "Format CELLS on one shared column grid for headers and data.
+HEADER indicates sortable column labels.  Use actual width after
+truncation, not the original width or the requested truncation width.
+Keep literal spaces for scrolling, with identical display alignment
+anchors for both header and rows to compensate for font glyph widths."
+  (let ((offset (max 0 tabulated-list-padding))
+        (parts (list (make-string (max 0 tabulated-list-padding) ?\s))))
+    (dotimes (i (length tabulated-list-format))
+      (let* ((column (aref tabulated-list-format i))
+             (name (car column))
+             (width (cadr column))
+             (raw (aref cells i))
+             (tooltip (and (not header) (> (length raw) 0)
+                           (get-text-property 0 'help-echo raw)))
+             (text (replace-regexp-in-string
+                    "[[:cntrl:]]" " " (substring-no-properties raw)))
+             (sort-mark (and header (equal name (car tabulated-list-sort-key))
+                             (if (cdr tabulated-list-sort-key) " v" " ^")))
+             (label (truncate-string-to-width
+                     (concat text sort-mark) width nil nil "..."))
+             (pad (+ (max 0 (- width (string-width label)))
+                     (or (plist-get (nthcdr 3 column) :pad-right) 1))))
+        (add-text-properties
+         0 (length label)
+         (append (list 'tabulated-list-column-name name)
+                 (cond
+                  ((and header (nth 2 column))
+                   (list 'help-echo "Click to sort by column"
+                         'mouse-face 'header-line-highlight
+                         'keymap tabulated-list-sort-button-map))
+                  ((not header)
+                   (list 'help-echo (or tooltip (concat name ": " raw))))))
+         label)
+        (push label parts)
+        (unless (= i (1- (length tabulated-list-format)))
+          (cl-incf offset (+ width (or (plist-get (nthcdr 3 column) :pad-right) 1)))
+          (push (propertize (make-string pad ?\s)
+                            'tabulated-list-column-name name
+                            'display (list 'space :align-to (cons offset 'width)))
+                parts))))
     (apply #'concat (nreverse parts))))
 
 (defun ai-code-session-dashboard--print-fake-header (original &rest args)
-  "Render a scrollable, character-aligned dashboard header via ORIGINAL.
-Leave all other Tabulated List modes unchanged."
-  (if (and (derived-mode-p 'ai-code-session-dashboard-mode)
-           tabulated-list--header-string)
+  "Render dashboard column names with the same formatter as rows.
+Let ORIGINAL insert the header and retain the normal Tabulated List
+overlay and sorting behavior.  Leave all other modes unchanged."
+  (if (derived-mode-p 'ai-code-session-dashboard-mode)
       (let ((tabulated-list--header-string
-             (ai-code-session-dashboard--header-spaces
-              tabulated-list--header-string)))
+             (ai-code-session-dashboard--format-line
+              (vconcat (mapcar #'car tabulated-list-format)) t)))
         (apply original args))
     (apply original args)))
 
-;; Native sorting and refresh both call the fake-header printer.
 (advice-add 'tabulated-list-print-fake-header :around
             #'ai-code-session-dashboard--print-fake-header)
 
 (defun ai-code-session-dashboard--print-entry (id columns)
-  "Print ID and COLUMNS using native Tabulated List row formatting.
-The dashboard contains only text cells, so use the literal padding
-already produced by Tabulated List, not its display alignment spacers."
+  "Print ID and COLUMNS using the same column grid as the header."
   (let ((start (point))
         (inhibit-read-only t))
-    (tabulated-list-print-entry id columns)
-    (remove-text-properties start (point) '(display nil))))
+    (insert (ai-code-session-dashboard--format-line columns) "\n")
+    (add-text-properties start (point)
+                         (list 'tabulated-list-id id
+                               'tabulated-list-entry columns))))
 
 (define-derived-mode ai-code-session-dashboard-mode tabulated-list-mode "AI Sessions"
   "Major mode for the AI session dashboard."
@@ -693,8 +706,11 @@ already produced by Tabulated List, not its display alignment spacers."
   (setq-local header-line-format nil)
   (setq-local tabulated-list-printer #'ai-code-session-dashboard--print-entry)
   ;; Headers and rows share a monospaced grid even under variable-pitch themes.
+  (setq-local display-line-numbers nil)
+  (setq-local bidi-paragraph-direction 'left-to-right)
   (face-remap-add-relative 'default 'fixed-pitch)
-  (face-remap-add-relative 'tabulated-list-fake-header 'fixed-pitch)
+  (face-remap-add-relative 'tabulated-list-fake-header
+                           '(:weight normal :slant normal) 'fixed-pitch)
   ;; Keep shortcut hints visible at the bottom of the dashboard window.
   (setq-local mode-line-format
               (list " " (propertize ai-code-session-dashboard-shortcuts-hint
