@@ -212,7 +212,7 @@ This validates the textual shape, but not UUID version or variant bits.")
              candidate)
         candidate))))
 
-(defcustom ai-code-backends-infra-idle-delay 5.0
+(defcustom ai-code-backends-infra-idle-delay 15.0
   "Delay in seconds of inactivity before considering response complete.
 After this period of terminal inactivity, a notification may be sent
 if the AI session buffer is not currently visible."
