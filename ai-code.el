@@ -780,43 +780,8 @@ directly modify agent configurations."
   ("|" "Apply prompt on file" ai-code-apply-prompt-on-current-file)
   ("h" "Help / Quick Start" ai-code-onboarding-open-quickstart))
 
-(defun ai-code--display-menu-above-dashboard (buffer alist)
-  "Display the AI Code menu at the top, leaving the bottom for the dashboard.
-Use an unused top slot; do not replace an existing top side window."
-  (let* ((top-windows
-          (cl-remove-if-not (lambda (w)
-                              (eq (window-parameter w 'window-side) 'top))
-                            (window-list nil 'nomini)))
-         (limit (nth 1 window-sides-slots))
-         (slot (if top-windows
-                   (1+ (apply #'max
-                              (mapcar (lambda (w)
-                                        (or (window-parameter w 'window-slot) 0))
-                                      top-windows)))
-                 0)))
-    (when (and (numberp limit) (>= (length top-windows) limit))
-      (user-error "No free top side-window slot for the AI Code menu"))
-    (let ((configuration (current-window-configuration))
-          (old-windows (window-list nil 'nomini))
-          (window-sides-vertical nil)
-          panel success)
-      (unwind-protect
-          (progn
-            (setq panel
-                  (display-buffer-in-side-window
-                   buffer (append `((side . top) (slot . ,slot)) alist)))
-            (unless (and (window-live-p panel)
-                         (eq (window-buffer panel) buffer)
-                         (not (memq panel old-windows)))
-              (user-error "No space for the AI Code menu above the dashboard"))
-            (setq success t)
-            panel)
-        (unless success (set-window-configuration configuration))))))
-
 (transient-define-prefix ai-code-menu-default ()
   "Default transient menu for AI Code Interface interactive functions."
-  :display-action '(ai-code--display-menu-above-dashboard
-                    (dedicated . t) (inhibit-same-window . t))
   ["AI Code Commands"
    ["AI CLI session" ai-code--menu-ai-cli-session]
    ["AI Code Actions With Context" ai-code--menu-actions-with-context]
@@ -825,8 +790,6 @@ Use an unused top slot; do not replace an existing top side window."
 
 (transient-define-prefix ai-code-menu-2-columns ()
   "Narrower two-column transient menu for AI Code Interface interactive functions."
-  :display-action '(ai-code--display-menu-above-dashboard
-                    (dedicated . t) (inhibit-same-window . t))
   ["AI Code Commands"
    ["AI CLI session" ai-code--menu-ai-cli-session]
    ["AI Code Actions With Context" ai-code--menu-actions-with-context]]

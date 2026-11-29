@@ -789,6 +789,58 @@ another frame's tab first."
            (kill-buffer ai-code-session-dashboard-buffer-name))
          (kill-buffer session))))))
 
+(ert-deftest ai-code-test-session-dashboard-shares-bottom-with-transient ()
+  "The menu stays at the bottom; closing it restores full dashboard width."
+  (save-window-excursion
+    (delete-other-windows)
+    (let ((menu (generate-new-buffer " *dashboard-transient-test*"))
+          (panel (generate-new-buffer " *dashboard-transient-panel*"))
+          (anchor (selected-window))
+          (window-sides-vertical nil)
+          (window-sides-slots '(nil nil nil nil))
+          (transient--window nil)
+          (transient-display-buffer-action
+           '(display-buffer-in-side-window (side . bottom) (slot . 0))))
+      (unwind-protect
+          (progn
+            (setq transient--window
+                  (display-buffer-in-side-window menu '((side . bottom) (slot . 0))))
+            (let ((dashboard (ai-code-session-dashboard--display-full-width
+                              panel anchor)))
+              (should (eq (window-parameter dashboard 'window-side) 'bottom))
+              (should (eq (window-parameter transient--window 'window-side) 'bottom))
+              (should (eq (window-buffer transient--window) menu))
+              (should (eq (window-buffer dashboard) panel))
+              (delete-window transient--window)
+              (should (ai-code-session-dashboard--full-width-p dashboard))))
+        (kill-buffer panel)
+        (kill-buffer menu)))))
+
+(ert-deftest ai-code-test-session-dashboard-transient-can-open-after-panel ()
+  "Opening the normal bottom menu must not replace an existing dashboard."
+  (save-window-excursion
+    (delete-other-windows)
+    (let ((menu (generate-new-buffer " *dashboard-transient-later*"))
+          (panel (generate-new-buffer " *dashboard-panel-first*"))
+          (anchor (selected-window))
+          (window-sides-vertical nil)
+          (window-sides-slots '(nil nil nil nil))
+          (transient--window nil)
+          (transient-display-buffer-action
+           '(display-buffer-in-side-window (side . bottom))))
+      (unwind-protect
+          (let ((dashboard (ai-code-session-dashboard--display-full-width
+                            panel anchor)))
+            (should (ai-code-session-dashboard--full-width-p dashboard))
+            (setq transient--window
+                  (display-buffer menu transient-display-buffer-action))
+            (should (eq (window-buffer dashboard) panel))
+            (should (eq (window-parameter transient--window 'window-side) 'bottom))
+            (delete-window transient--window)
+            (should (ai-code-session-dashboard--full-width-p dashboard)))
+        (kill-buffer panel)
+        (kill-buffer menu)))))
+
 (ert-deftest ai-code-test-session-dashboard-keeps-existing-bottom-window ()
   "Do not overwrite an unrelated bottom side window."
   (save-window-excursion
