@@ -541,9 +541,7 @@ Existing tabs retain their window layouts."
 (defconst ai-code-session-dashboard--display-action
   '((display-buffer-reuse-window display-buffer-in-side-window)
     (side . bottom)
-    ;; Transient uses bottom slot 0.  Keep the dashboard above its menu.
-    (slot . -1)
-    (inhibit-same-window . t)
+    (slot . 0)
     (window-height . fit-window-to-buffer)
     (preserve-size . (nil . t)))
   "Show the dashboard in a window across the bottom of the frame.")
@@ -619,6 +617,16 @@ Existing tabs retain their window layouts."
                                'ai-code-session-dashboard--scope buffer)))
               "Hidden"))))
 
+(defconst ai-code-session-dashboard--cycle-display-action
+  '((display-buffer-reuse-window display-buffer-in-direction)
+    (direction . bottom)
+    (inhibit-same-window . t)
+    (dedicated . t)
+    (window-height . fit-window-to-buffer))
+  "Place the cycle panel below the main editing area, above Transient.
+Bottom side-window slots are arranged horizontally, so using a second
+bottom side window would put the dashboard next to the menu instead.")
+
 ;;;###autoload
 (defun ai-code-cycle-session-dashboard ()
   "Cycle the bottom session dashboard: project, task, global, hidden.
@@ -651,7 +659,7 @@ window, including when invoked as a non-exiting Transient suffix."
         (ai-code-session-dashboard--set-scope next root task))
       (save-selected-window
         (let ((panel (display-buffer buffer
-                                     ai-code-session-dashboard--display-action)))
+                                     ai-code-session-dashboard--cycle-display-action)))
           (when (window-live-p panel)
             (fit-window-to-buffer panel)))))))
 
