@@ -600,6 +600,60 @@ another frame's tab first."
        (when (buffer-live-p dashboard-buffer)
          (kill-buffer dashboard-buffer))))))
 
+
+(ert-deftest ai-code-test-session-dashboard-scope-cycle ()
+  (should (eq 'project (ai-code-session-dashboard--next-scope 'hidden "/tmp/" nil)))
+  (should (eq 'task (ai-code-session-dashboard--next-scope 'project "/tmp/" "task.org")))
+  (should (eq 'global (ai-code-session-dashboard--next-scope 'project "/tmp/" nil)))
+  (should (eq 'global (ai-code-session-dashboard--next-scope 'task "/tmp/" "task.org")))
+  (should (eq 'hidden (ai-code-session-dashboard--next-scope 'global nil nil)))
+  (should (eq 'global (ai-code-session-dashboard--next-scope 'hidden nil nil))))
+
+(ert-deftest ai-code-test-session-dashboard-scope-filter-and-columns ()
+  (let* ((root "/tmp/project/")
+         (task "/tmp/project/.ai.code.files/task.org")
+         (a (make-ai-code-session :repo-root root :task-file task))
+         (b (make-ai-code-session :repo-root root))
+         (c (make-ai-code-session :repo-root "/tmp/other/" :task-file task)))
+    (should (ai-code-session-dashboard--matches-p a 'task root task))
+    (should-not (ai-code-session-dashboard--matches-p b 'task root task))
+    (should-not (ai-code-session-dashboard--matches-p c 'task root task))
+    (should (ai-code-session-dashboard--matches-p b 'project root task))
+    (should-not (ai-code-session-dashboard--matches-p c 'project root task))
+    (should (ai-code-session-dashboard--matches-p c 'global nil nil))
+    (should (equal (ai-code-session-dashboard--column-indices 'project)
+                   '(0 3 9 2 5 6)))
+    (should (equal (ai-code-session-dashboard--column-indices 'task)
+                   '(0 3 9 5 6)))
+    (should (equal (ai-code-session-dashboard--select-columns
+                    ai-code-session-dashboard--columns 'global)
+                   ai-code-session-dashboard--columns))))
+
+(ert-deftest ai-code-test-session-dashboard-cycle-keeps-editor-focus ()
+  (ai-code-test-session--with-clean-registry
+   (save-window-excursion
+     (delete-other-windows)
+     (let ((editor (selected-window))
+           (root "/tmp/project/")
+           (task "/tmp/project/.ai.code.files/task.org"))
+       (unwind-protect
+           (cl-letf (((symbol-function 'ai-code-session-dashboard--context)
+                      (lambda (_buffer) (list root task)))
+                     ((symbol-function 'ai-code-session-refresh)
+                      (lambda () nil)))
+             (dolist (scope '(project task global))
+               (ai-code-cycle-session-dashboard)
+               (let ((window (get-buffer-window ai-code-session-dashboard-buffer-name)))
+                 (should window)
+                 (should (eq editor (selected-window)))
+                 (should (eq scope
+                             (buffer-local-value 'ai-code-session-dashboard--scope
+                                                 (window-buffer window))))))
+             (ai-code-cycle-session-dashboard)
+             (should-not (get-buffer-window ai-code-session-dashboard-buffer-name)))
+         (when (get-buffer ai-code-session-dashboard-buffer-name)
+           (kill-buffer ai-code-session-dashboard-buffer-name)))))))
+
 (provide 'test_ai-code-session)
 
 ;;; test_ai-code-session.el ends here

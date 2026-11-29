@@ -1518,9 +1518,9 @@ DEFAULT-INSTANCE-NAME seeds the minibuffer when prompting."
                                               proposed-name)
                                          default-instance-name)))
                   (read-string (if existing-instance-names
-                                   (format "Instance name (existing: %s): "
+                                   (format "Instance name (e.g. feature_review; existing: %s): "
                                            (mapconcat #'identity existing-instance-names ", "))
-                                  "Instance name: ")
+                                  "Instance name (e.g. feature_impl, feature_review): ")
                                default-input nil default-input)))
           (cond
            ((string= proposed-name "")
