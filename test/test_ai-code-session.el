@@ -150,7 +150,7 @@
                      (let ((session (ai-code-session-register
                                      :buffer buffer :backend "codex"
                                      :metadata metadata)))
-                       (aref (cadr (ai-code-session-dashboard--entry session)) 5))))
+                       (aref (cadr (ai-code-session-dashboard--entry session)) 6))))
            (should (equal (status '(:status "running")) "idle"))
            (should (equal (status '(:working t)) "working"))
            (should (equal (status '(:attention done)) "done unseen"))
@@ -218,9 +218,9 @@
                                           :dirty-count 3 :insertions 120 :deletions 34
                                           :last-prompt prompt)))
                 (row (cadr (ai-code-session-dashboard--entry session)))
-                (prompt-cell (aref row 8)))
-           (should (equal (aref row 6) "3m"))
-           (should (equal (aref row 7) "3 files +120 −34"))
+                (prompt-cell (aref row 9)))
+           (should (equal (aref row 7) "3m"))
+           (should (equal (aref row 8) "3 files +120 −34"))
            (should (= (string-width prompt-cell) ai-code-session-dashboard--prompt-width))
            (should (string-suffix-p "…" prompt-cell))
            (should (string-match-p "Scope:" (get-text-property 0 'help-echo prompt-cell))))
@@ -305,9 +305,9 @@
                                 (directory-file-name repo-root))))
                (should (equal (aref entry 2) "task_x.org"))
                (should (equal (aref entry 3) "Codex"))
-               (should (equal (aref entry 4) "feature/x"))
-               (should (equal (aref entry 5) "idle"))
-               (should (equal (aref entry 7) "3 files")))))
+               (should (equal (aref entry 5) "feature/x"))
+               (should (equal (aref entry 6) "idle"))
+               (should (equal (aref entry 8) "3 files")))))
        (when (buffer-live-p session-buffer)
          (kill-buffer session-buffer))
        (when (file-directory-p repo-root)
@@ -704,10 +704,13 @@ another frame's tab first."
     (should (ai-code-session-dashboard--matches-p b 'project root task))
     (should-not (ai-code-session-dashboard--matches-p c 'project root task))
     (should (ai-code-session-dashboard--matches-p c 'global nil nil))
+    (should (equal (mapcar #'car (append ai-code-session-dashboard--columns nil))
+                   '("Session" "Repo" "Task file" "Backend" "Label"
+                     "Branch" "Status" "Since" "Changes" "Last prompt")))
     (should (equal (ai-code-session-dashboard--column-indices 'project)
-                   '(0 3 9 2 5 6)))
+                   '(0 3 4 2 6 7)))
     (should (equal (ai-code-session-dashboard--column-indices 'task)
-                   '(0 3 9 5 6)))
+                   '(0 3 4 6 7)))
     (should (equal (ai-code-session-dashboard--select-columns
                     ai-code-session-dashboard--columns 'global)
                    ai-code-session-dashboard--columns))))
@@ -963,16 +966,15 @@ another frame's tab first."
             (list
              ["S1" "a-very-long-repository-name-for-testing"
               "任务文件非常长而且包含中文字符和路径.org"
-              "Claude Code" "feature/a-very-long-branch-with-测试"
+              "Claude Code" "very-long-review-label-for-this-session"
+              "feature/a-very-long-branch-with-测试"
               "needs input" "12s" "125 files +123456 −789012"
-              "Fix the alignment for long prompts. 请检查这个问题，并且确保没有回归。"
-              "very-long-review-label-for-this-session"]
-             ["S2" "repo" "task.org" "Codex" "main"
-              "idle" "1m" "clean" "short prompt" "review"]
-             ["S3" "repo-with-a-tab\tinside" "task\nname.org" "Gemini"
+              "Fix the alignment for long prompts. 请检查这个问题，并且确保没有回归。"]
+             ["S2" "repo" "task.org" "Codex" "review" "main"
+              "idle" "1m" "clean" "short prompt"]
+             ["S3" "repo-with-a-tab\tinside" "task\nname.org" "Gemini" "测试"
               "feature/修复问题" "working" "3m" "1 file"
-              "中文测试中文测试中文测试中文测试中文测试中文测试中文测试中文测试中文测试"
-              "测试"])))
+              "中文测试中文测试中文测试中文测试中文测试中文测试中文测试中文测试中文测试"])))
       (dolist (scope '(project task global))
         (let* ((tabulated-list-format (ai-code-session-dashboard--select-columns
                                        ai-code-session-dashboard--columns scope))
@@ -1012,12 +1014,12 @@ another frame's tab first."
     (let* ((prompt "Full prompt\nsecond line")
            (cells (make-vector (length tabulated-list-format) "x"))
            (cell (propertize (make-string 90 ?a) 'help-echo prompt)))
-      (aset cells 8 cell)
+      (aset cells 9 cell)
       (let* ((line (ai-code-session-dashboard--format-line cells))
              (pos (string-match "aaaa" line)))
         (should pos)
         (should (equal (get-text-property pos 'help-echo line) prompt))
-        (should (equal (aref cells 8) cell))))))
+        (should (equal (aref cells 9) cell))))))
 
 (ert-deftest ai-code-test-session-dashboard-visible-only-cycle ()
   (should (eq 'project (ai-code-session-dashboard--next-scope

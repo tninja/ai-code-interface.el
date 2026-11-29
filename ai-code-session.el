@@ -390,12 +390,12 @@ It uses the same states as the tab-bar badge."
    ("Repo" 18 t)
    ("Task file" 24 t)
    ("Backend" 14 t)
+   ("Label" 24 t)
    ("Branch" 20 t)
    ("Status" 12 t)
    ("Since" 6 t)
    ("Changes" 18 t)
-   ("Last prompt" 60 nil)
-   ("Label" 24 t)]
+   ("Last prompt" 60 nil)]
   "Full dashboard columns; compact scopes select from these columns.")
 
 (defvar-local ai-code-session-dashboard--scope 'global)
@@ -405,8 +405,8 @@ It uses the same states as the tab-bar badge."
 (defun ai-code-session-dashboard--column-indices (scope)
   "Return the ordered column indices for SCOPE."
   (pcase scope
-    ('project '(0 3 9 2 5 6))
-    ('task '(0 3 9 5 6))
+    ('project '(0 3 4 2 6 7))
+    ('task '(0 3 4 6 7))
     (_ (number-sequence 0 (1- (length ai-code-session-dashboard--columns))))))
 
 (defun ai-code-session-dashboard--select-columns (row scope)
@@ -426,13 +426,13 @@ It uses the same states as the tab-bar badge."
            (or (ai-code-session-dashboard--task-name session) "")
            (ai-code-session-dashboard--backend-label
             (ai-code-session-backend session))
+           (ai-code-session-dashboard--instance-label session)
            branch
            status
            (ai-code-session-dashboard--since metadata)
            (ai-code-session-dashboard--changes metadata)
            (ai-code-session-dashboard--prompt-cell
-            (plist-get metadata :last-prompt))
-           (ai-code-session-dashboard--instance-label session)))))
+            (plist-get metadata :last-prompt))))))
 
 (defun ai-code-session-dashboard--same-task-p (left right)
   "Return non-nil if LEFT and RIGHT identify the same task file."
