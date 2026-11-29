@@ -469,27 +469,114 @@ It uses the same states as the tab-bar badge."
   (setq tabulated-list-entries (ai-code-session-dashboard--entries))
   (tabulated-list-print t))
 
+(declare-function ai-code-backends-infra--sync-terminal-dimensions
+                  "ai-code-backends-infra" (buffer window))
+(defvar ai-code-backends-infra--last-accessed-buffer)
+
+(defun ai-code-session-dashboard--visit-window (dashboard)
+  "Return the existing AI session window to reuse for DASHBOARD."
+  (let ((above (and (window-live-p dashboard)
+                    (window-in-direction 'above dashboard))))
+    (cond
+     ((and (window-live-p above)
+           (ai-code-session-get (window-buffer above))
+           (ai-code-session-dashboard--below-p dashboard above))
+      above)
+     ((and (window-live-p dashboard)
+           (window-parameter dashboard 'ai-code-session-dashboard-panel))
+      nil)
+     (t (ai-code-session-dashboard--session-window
+         nil ai-code-session-dashboard--root)))))
+
+(defun ai-code-session-dashboard--replace-session-window (window buffer)
+  "Display BUFFER in existing session WINDOW without changing its geometry."
+  (let ((dedicated (window-dedicated-p window)))
+    (unwind-protect
+        (progn
+          (set-window-dedicated-p window nil)
+          (set-window-buffer window buffer))
+      (set-window-dedicated-p window dedicated)))
+  ;; Synchronize the terminal without invoking the general display/resize
+  ;; action, which could reconfigure neighboring windows.
+  (when (and (fboundp 'ai-code-backends-infra--sync-terminal-dimensions)
+             (let ((process (get-buffer-process buffer)))
+               (and process (process-live-p process))))
+    (ai-code-backends-infra--sync-terminal-dimensions buffer window))
+  window)
+
+(defun ai-code-session-dashboard--visit-existing-tab (buffer)
+  "Select an existing tab displaying BUFFER and return its window, or nil.
+Prefer the selected frame over other visible frames.  Never create a tab."
+  (when (bound-and-true-p tab-bar-mode)
+    (when-let ((tab (or (tab-bar-get-buffer-tab buffer (selected-frame))
+                        (tab-bar-get-buffer-tab buffer 'visible))))
+      (let ((frame (alist-get 'frame tab))
+            (index (alist-get 'index tab)))
+        (when (and frame (not (eq frame (selected-frame))))
+          (select-frame-set-input-focus frame))
+        (when index
+          (tab-bar-select-tab (1+ index)))
+        (get-buffer-window buffer frame)))))
+
+(defun ai-code-session-dashboard--task-editor-window ()
+  "Find a non-dedicated editor window without disturbing agent panels.
+Prefer an existing task-file window, then another ordinary editing window."
+  (let ((editors
+         (cl-remove-if-not
+          (lambda (window)
+            (let ((buffer (window-buffer window)))
+              (and (not (window-dedicated-p window))
+                   (not (window-parameter window 'window-side))
+                   (not (ai-code-session-get buffer))
+                   (not (with-current-buffer buffer
+                          (derived-mode-p 'ai-code-session-dashboard-mode))))))
+          (window-list nil 'nomini))))
+    (or (cl-find-if
+         (lambda (window)
+           (and (fboundp 'ai-code-backends-infra--source-task-file)
+                (ai-code-backends-infra--source-task-file
+                 (window-buffer window))))
+         editors)
+        (car editors))))
+
+(defun ai-code-session-dashboard--show-task (task)
+  "Display associated TASK in an existing editor window, if possible.
+Do not split windows or create a missing task file."
+  (when task
+    (let ((buffer (find-buffer-visiting task)))
+      (unless (and buffer (get-buffer-window buffer))
+        (if-let ((editor (ai-code-session-dashboard--task-editor-window)))
+            (if (or buffer (and (file-regular-p task) (file-readable-p task)))
+                (set-window-buffer editor (or buffer (find-file-noselect task)))
+              (message "Associated task file is unavailable: %s" task))
+          (message "No existing editor window for associated task: %s" task))))))
+
 (defun ai-code-session-dashboard-visit ()
-  "Visit the session buffer on the current line.
-With `tab-bar-mode' enabled, select a tab already showing the session,
-preferring the current tab.  Create a new tab if none shows it.
-Existing tabs retain their window layouts."
+  "Visit the selected session and its associated task, preserving layout.
+Prefer a visible session in the current tab.  If another tab already
+shows the session, switch to that tab.  Otherwise reuse the current AI
+session window.  Never create a tab or split a window."
   (interactive)
-  (if-let* ((session (ai-code-session-dashboard--session-at-point))
-            (buffer (ai-code-session-buffer session))
-            ((buffer-live-p buffer)))
-      (if (bound-and-true-p tab-bar-mode)
-          ;; Give tab navigation priority over general buffer display rules.
-          ;; Search the selected frame first: `frame-list' order is unspecified.
-          (let ((display-buffer-overriding-action
-                 `((display-buffer-in-tab)
-                   (reusable-frames
-                    . ,(if (tab-bar-get-buffer-tab buffer (selected-frame))
-                           (selected-frame)
-                         'visible)))))
-            (pop-to-buffer buffer))
-        (pop-to-buffer buffer))
-    (user-error "No live AI session on this line")))
+  (let* ((session (or (ai-code-session-dashboard--session-at-point)
+                      (user-error "No live AI session on this line")))
+         (buffer (ai-code-session-buffer session))
+         (dashboard (get-buffer-window (current-buffer)))
+         window)
+    (unless (buffer-live-p buffer)
+      (user-error "No live AI session on this line"))
+    (setq window
+          (or (get-buffer-window buffer)
+              (ai-code-session-dashboard--visit-existing-tab buffer)
+              (when-let ((anchor (ai-code-session-dashboard--visit-window
+                                  dashboard)))
+                (ai-code-session-dashboard--replace-session-window
+                 anchor buffer))))
+    (unless (window-live-p window)
+      (user-error "No existing AI session window; open one before visiting this session"))
+    (when (boundp 'ai-code-backends-infra--last-accessed-buffer)
+      (setq ai-code-backends-infra--last-accessed-buffer buffer))
+    (select-window window)
+    (ai-code-session-dashboard--show-task (ai-code-session-task-file session))))
 
 (defun ai-code-session-dashboard-kill-session ()
   "Kill the session on the current line, after confirmation when needed."

@@ -292,41 +292,26 @@
          (kill-buffer dashboard-buffer))))))
 
 (ert-deftest ai-code-test-session-dashboard-visit-switches-to-session-buffer ()
-  "RET should jump to the selected session buffer."
+  "RET selects a visible session window without redisplaying it."
   (ai-code-test-session--with-clean-registry
-   (let ((tab-bar-mode nil)
-         (session-buffer (get-buffer-create "*codex[visit]*"))
-         (repo-root (make-temp-file "ai-code-dashboard-visit-" t))
-         dashboard-buffer
-         visited-buffer)
-     (unwind-protect
-         (progn
-           (ai-code-session-register
-            :buffer session-buffer
-            :backend "codex"
-            :repo-root repo-root
-            :metadata '(:status "running" :dirty-count 0))
-           (cl-letf (((symbol-function 'get-buffer-process)
-                      (lambda (_buffer) 'mock-process))
-                     ((symbol-function 'process-live-p)
-                      (lambda (_process) t))
-                     ((symbol-function 'pop-to-buffer)
-                      (lambda (buffer &rest _args)
-                        (if (eq buffer session-buffer)
-                            (setq visited-buffer buffer)
-                          (setq dashboard-buffer buffer))
-                        (get-buffer-window buffer))))
+   (save-window-excursion
+     (delete-other-windows)
+     (let ((tab-bar-mode nil)
+           (session-buffer (generate-new-buffer " *dashboard-visit*")))
+       (unwind-protect
+           (let ((session-window (split-window-right)))
+             (set-window-buffer session-window session-buffer)
+             (ai-code-session-register :buffer session-buffer :backend "codex")
              (ai-code-session-dashboard)
-             (with-current-buffer dashboard-buffer
-               (ai-code-test-session-dashboard-goto-first-entry)
+             (ai-code-test-session-dashboard-goto-first-entry)
+             (cl-letf (((symbol-function 'pop-to-buffer)
+                        (lambda (&rest _) (ert-fail "RET must not redisplay"))))
                (ai-code-session-dashboard-visit))
-             (should (eq visited-buffer session-buffer))))
-       (when (buffer-live-p session-buffer)
-         (kill-buffer session-buffer))
-       (when (file-directory-p repo-root)
-         (delete-directory repo-root t))
-       (when (buffer-live-p dashboard-buffer)
-         (kill-buffer dashboard-buffer))))))
+             (should (eq (selected-window) session-window))
+             (should (eq (current-buffer) session-buffer)))
+         (when (get-buffer ai-code-session-dashboard-buffer-name)
+           (kill-buffer ai-code-session-dashboard-buffer-name))
+         (kill-buffer session-buffer))))))
 
 (defmacro ai-code-test-session--with-tabs (&rest body)
   "Run BODY with isolated tabs and a registered session buffer."
@@ -421,22 +406,94 @@ another frame's tab first."
                    (apply original buffer all-frames args))))
         (ai-code-session-dashboard-visit))
       (should (eq (current-buffer) session-buffer))
-      (should scopes)
-      (should (cl-every (lambda (scope) (eq scope (selected-frame))) scopes)))))
+      ;; A visible target is selected directly, without looking up tabs.
+      (should-not scopes))))
 
-(ert-deftest ai-code-test-session-dashboard-visit-creates-missing-tab ()
-  "A session without a tab opens in a new tab, preserving the source layout."
+(ert-deftest ai-code-test-session-dashboard-visit-does-not-create-missing-tab ()
+  "With no existing AI window, RET must not create a full-screen tab."
   (ai-code-test-session--with-tabs
     (set-window-buffer (split-window-right) editor-buffer)
     (ai-code-session-dashboard)
     (ai-code-test-session-dashboard-goto-first-entry)
-    (let ((layout (ai-code-test-session--window-layout)))
-      (ai-code-session-dashboard-visit)
-      (should (eq (current-buffer) session-buffer))
-      (should (= (length (tab-bar-tabs)) 2))
-      (should (= (length (window-list)) 1))
-      (tab-bar-select-tab 1)
+    (let ((layout (ai-code-test-session--window-layout))
+          (count (length (tab-bar-tabs))))
+      (should-error (ai-code-session-dashboard-visit) :type 'user-error)
+      (should (= (length (tab-bar-tabs)) count))
       (should (equal (ai-code-test-session--window-layout) layout)))))
+
+(ert-deftest ai-code-test-session-dashboard-visit-reuses-anchor-and-opens-task ()
+  "A hidden session reuses its agent window and opens its task in the editor."
+  (ai-code-test-session--with-tabs
+    (let ((target (generate-new-buffer " *dashboard-hidden-target*"))
+          (task (make-temp-file "ai-code-dashboard-task-" nil ".org"))
+          (root (ai-code-session--normalize-directory temporary-file-directory))
+          (window-sides-slots '(nil nil nil nil)))
+      (unwind-protect
+          (let* ((editor (selected-window))
+                 (anchor (display-buffer-in-side-window
+                          session-buffer '((side . right) (slot . 0))))
+                 (target-session (ai-code-session-register
+                                  :buffer target :backend "claude" :repo-root root
+                                  :task-file task)))
+            (ai-code-session-register :buffer session-buffer :repo-root root)
+            (with-selected-window anchor
+              (ai-code-cycle-session-dashboard))
+            (let ((panel (get-buffer-window ai-code-session-dashboard-buffer-name))
+                  (count (length (tab-bar-tabs))))
+              (select-window panel)
+              (let ((layout (ai-code-test-session--window-layout)))
+                (cl-letf (((symbol-function 'ai-code-session-dashboard--session-at-point)
+                           (lambda () target-session))
+                          ((symbol-function 'pop-to-buffer)
+                           (lambda (&rest _) (ert-fail "RET must not redisplay"))))
+                  (ai-code-session-dashboard-visit))
+                (should (eq (selected-window) anchor))
+                (should (eq (window-buffer anchor) target))
+                (should (equal (buffer-file-name (window-buffer editor)) task))
+                (should (window-live-p panel))
+                (should (= count (length (tab-bar-tabs))))
+                (should (equal (mapcar #'cdr (ai-code-test-session--window-layout))
+                               (mapcar #'cdr layout))))))
+        (when-let ((buffer (find-buffer-visiting task)))
+          (kill-buffer buffer))
+        (delete-file task)
+        (kill-buffer target)))))
+
+(ert-deftest ai-code-test-session-dashboard-visit-prefers-existing-other-tab-and-task ()
+  "A session in another tab wins over reusing the current agent window."
+  (ai-code-test-session--with-tabs
+    (let ((other (generate-new-buffer " *dashboard-current-agent*"))
+          (task (make-temp-file "ai-code-dashboard-tab-task-" nil ".org")))
+      (unwind-protect
+          (progn
+            (switch-to-buffer editor-buffer)
+            (let ((target-window (split-window-right))
+                  (target-session (ai-code-session-register
+                                   :buffer session-buffer :task-file task)))
+              (set-window-buffer target-window session-buffer)
+              (let ((geometry (mapcar #'cdr (ai-code-test-session--window-layout))))
+                (tab-bar-new-tab)
+                (switch-to-buffer source-buffer)
+                (let ((anchor (split-window-right)))
+                  (set-window-buffer anchor other)
+                  (ai-code-session-register :buffer other :backend "claude")
+                  (ai-code-session-dashboard)
+                  (let ((source-layout (ai-code-test-session--window-layout)))
+                    (cl-letf (((symbol-function 'ai-code-session-dashboard--session-at-point)
+                               (lambda () target-session)))
+                      (ai-code-session-dashboard-visit))
+                    (should (eq (current-buffer) session-buffer))
+                    (should (= 2 (length (tab-bar-tabs))))
+                    (should (get-buffer-window (find-buffer-visiting task)))
+                    (should (equal geometry
+                                   (mapcar #'cdr (ai-code-test-session--window-layout))))
+                    (tab-bar-select-tab 2)
+                    (should (equal source-layout
+                                   (ai-code-test-session--window-layout))))))))
+        (when-let ((buffer (find-buffer-visiting task)))
+          (kill-buffer buffer))
+        (delete-file task)
+        (kill-buffer other)))))
 
 (ert-deftest ai-code-test-session-dashboard-refresh-preserves-selected-entry ()
   "Refreshing should keep point on the selected dashboard entry."
