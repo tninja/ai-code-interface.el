@@ -116,8 +116,9 @@
 (defun ai-code-test-session-dashboard-goto-first-entry ()
   "Move point to the first dashboard entry."
   (goto-char (point-min))
-  (re-search-forward "^S[0-9]+" nil t)
-  (beginning-of-line))
+  (while (and (not (eobp)) (not (tabulated-list-get-id)))
+    (forward-line 1))
+  (should (tabulated-list-get-id)))
 
 (ert-deftest ai-code-test-session-dashboard-entry-shows-attention ()
   "The Status column shows the same states as the tab badge."
@@ -739,6 +740,8 @@ another frame's tab first."
    (save-window-excursion
      (delete-other-windows)
      (let ((session (generate-new-buffer " *dashboard-anchor*"))
+           (stale-origin (generate-new-buffer " *dashboard-stale-transient*"))
+           (transient-current-prefix nil)
            (root "/tmp/project/")
            (task "/tmp/project/task.org"))
        (unwind-protect
@@ -747,9 +750,11 @@ another frame's tab first."
              (ai-code-session-register :buffer session :repo-root root :task-file task)
              (cl-letf (((symbol-function 'ai-code-session-refresh)
                         (lambda () nil)))
-               (ai-code-cycle-session-dashboard)
-               (select-window (get-buffer-window ai-code-session-dashboard-buffer-name))
-               (call-interactively (lookup-key (current-local-map) (kbd "Z")))
+               (let ((transient--original-buffer stale-origin))
+                 (ai-code-cycle-session-dashboard)
+                 (select-window (get-buffer-window ai-code-session-dashboard-buffer-name))
+                 (should (eq ai-code-session-dashboard--scope 'project))
+                 (call-interactively (lookup-key (current-local-map) (kbd "Z"))))
                (should (eq ai-code-session-dashboard--scope 'task))
                (call-interactively (lookup-key (current-local-map) (kbd "Z")))
                (should (eq ai-code-session-dashboard--scope 'global))
@@ -761,6 +766,7 @@ another frame's tab first."
                (should-not (get-buffer-window ai-code-session-dashboard-buffer-name))))
          (when (get-buffer ai-code-session-dashboard-buffer-name)
            (kill-buffer ai-code-session-dashboard-buffer-name))
+         (kill-buffer stale-origin)
          (kill-buffer session))))))
 
 (ert-deftest ai-code-test-session-dashboard-full-width-below-right-side-session ()

@@ -416,9 +416,10 @@
   (let ((suffix (transient-get-suffix 'ai-code--menu-ai-cli-session "Z")))
     (should suffix)
     (should (eq (plist-get (cdr suffix) :command)
-                'ai-code-session-dashboard))
-    (should (equal (plist-get (cdr suffix) :description)
-                   "Session dashboard"))))
+                'ai-code-cycle-session-dashboard))
+    (should (eq (plist-get (cdr suffix) :description)
+                'ai-code-session-dashboard-description))
+    (should (eq (plist-get (cdr suffix) :transient) t))))
 
 (ert-deftest ai-code-test-menu-ai-cli-session-resume-uses-checkpoint-wrapper ()
   "Test that Resume AI CLI routes through the checkpoint-aware wrapper."

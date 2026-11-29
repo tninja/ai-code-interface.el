@@ -19,6 +19,7 @@
 (declare-function ai-code-backends-infra--source-task-file "ai-code-backends-infra" (source-buffer))
 (declare-function ai-code-backends-infra--session-instance-name "ai-code-backends-infra" (buffer-name prefix))
 (defvar transient--original-buffer)
+(defvar transient-current-prefix)
 (defvar transient--window)
 (defvar transient-display-buffer-action)
 (defvar transient-post-exit-hook)
@@ -912,10 +913,15 @@ including when invoked as a non-exiting Transient suffix."
   (interactive)
   (let* ((buffer (get-buffer-create ai-code-session-dashboard-buffer-name))
          (window (get-buffer-window buffer))
-         (source (if (and (boundp 'transient--original-buffer)
-                          (buffer-live-p transient--original-buffer))
-                     transient--original-buffer
-                   (current-buffer)))
+         ;; Direct dashboard/session keys must use the current buffer,
+         ;; not a leftover origin from a previously active transient.
+         (source (cond
+                  ((eq (current-buffer) buffer) buffer)
+                  ((and (bound-and-true-p transient-current-prefix)
+                        (boundp 'transient--original-buffer)
+                        (buffer-live-p transient--original-buffer))
+                   transient--original-buffer)
+                  (t (current-buffer))))
          (context (if (eq source buffer)
                       (list (buffer-local-value
                              'ai-code-session-dashboard--root buffer)
