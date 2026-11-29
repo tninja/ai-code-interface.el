@@ -44,6 +44,9 @@
 (defvar ai-code-session--next-id 0
   "Counter used to generate lightweight AI session ids.")
 
+(defvar ai-code-session--in-refresh nil
+  "Non-nil while refreshing sessions or the session dashboard.")
+
 (defun ai-code-session--generate-id ()
   "Return a new AI session id."
   (format "S%s" (cl-incf ai-code-session--next-id)))
@@ -90,20 +93,30 @@ describe the session.  ID is optional and mainly useful when restoring state."
     (user-error "Cannot register session without a live buffer"))
   (let* ((now (current-time))
          (session (or (and id (gethash id ai-code-session--sessions))
-                      (ai-code-session--find-by-buffer buffer))))
+                      (ai-code-session--find-by-buffer buffer)))
+         (normalized-backend (and backend (ai-code-session--normalize-backend backend)))
+         (normalized-root (and repo-root (ai-code-session--normalize-directory repo-root)))
+         (normalized-task (and task-file (ai-code-session--normalize-file task-file)))
+         (changed (or (null session)
+                      (and normalized-backend
+                           (not (equal normalized-backend
+                                       (ai-code-session-backend session))))
+                      (and normalized-root
+                           (not (equal normalized-root
+                                       (ai-code-session-repo-root session))))
+                      (and normalized-task
+                           (not (equal normalized-task
+                                       (ai-code-session-task-file session)))))))
     (if session
         (progn
           (setf (ai-code-session-buffer session) buffer
                 (ai-code-session-updated-at session) now)
-          (when backend
-            (setf (ai-code-session-backend session)
-                  (ai-code-session--normalize-backend backend)))
-          (when repo-root
-            (setf (ai-code-session-repo-root session)
-                  (ai-code-session--normalize-directory repo-root)))
-          (when task-file
-            (setf (ai-code-session-task-file session)
-                  (ai-code-session--normalize-file task-file)))
+          (when normalized-backend
+            (setf (ai-code-session-backend session) normalized-backend))
+          (when normalized-root
+            (setf (ai-code-session-repo-root session) normalized-root))
+          (when normalized-task
+            (setf (ai-code-session-task-file session) normalized-task))
           (when metadata
             (setf (ai-code-session-metadata session)
                   (ai-code-session--merge-plists
@@ -120,12 +133,15 @@ describe the session.  ID is optional and mainly useful when restoring state."
              :updated-at now
              :metadata (copy-sequence metadata)))
       (puthash (ai-code-session-id session) session ai-code-session--sessions))
+    (when changed
+      (ai-code-session-dashboard--refresh-visible))
     session))
 
 (defun ai-code-session-unregister (id-or-buffer)
   "Remove the session identified by ID-OR-BUFFER from the registry."
   (when-let* ((session (ai-code-session-get id-or-buffer)))
-    (remhash (ai-code-session-id session) ai-code-session--sessions)))
+    (remhash (ai-code-session-id session) ai-code-session--sessions)
+    (ai-code-session-dashboard--refresh-visible)))
 
 (defun ai-code-session-get (id-or-buffer)
   "Return the registered session identified by ID-OR-BUFFER."
@@ -211,13 +227,14 @@ describe the session.  ID is optional and mainly useful when restoring state."
 
 (defun ai-code-session-refresh ()
   "Refresh session state and return the live session list."
-  (dolist (session (copy-sequence (hash-table-values ai-code-session--sessions)))
-    (let ((buffer (ai-code-session-buffer session)))
-      (if (not (buffer-live-p buffer))
-          (ai-code-session-unregister (ai-code-session-id session))
-        (ai-code-session-update-metadata
-         (ai-code-session-id session)
-         (ai-code-session--default-metadata session)))))
+  (let ((ai-code-session--in-refresh t))
+    (dolist (session (copy-sequence (hash-table-values ai-code-session--sessions)))
+      (let ((buffer (ai-code-session-buffer session)))
+        (if (not (buffer-live-p buffer))
+            (ai-code-session-unregister (ai-code-session-id session))
+          (ai-code-session-update-metadata
+           (ai-code-session-id session)
+           (ai-code-session--default-metadata session))))))
   (ai-code-session-list))
 
 ;;; Prompts
@@ -466,14 +483,32 @@ It uses the same states as the tab-bar badge."
   "Return the dashboard session at point."
   (ai-code-session-get (tabulated-list-get-id)))
 
+(defun ai-code-session-dashboard--sync-columns (&optional force)
+  "Sync `tabulated-list-format' for `ai-code-session-dashboard--scope'.
+When FORCE is nil, preserve custom column widths if column names match."
+  (let ((expected (ai-code-session-dashboard--select-columns
+                   ai-code-session-dashboard--columns
+                   ai-code-session-dashboard--scope)))
+    (when (or force
+              (not (equal (mapcar #'car (append tabulated-list-format nil))
+                          (mapcar #'car (append expected nil)))))
+      (setq tabulated-list-format expected)
+      (unless (assoc (car tabulated-list-sort-key)
+                     (append tabulated-list-format nil))
+        (setq tabulated-list-sort-key nil))
+      (setq-local header-line-format nil)
+      (tabulated-list-init-header))))
+
 (defun ai-code-session-dashboard-refresh ()
   "Refresh the AI session dashboard."
   (interactive)
-  (setq tabulated-list-entries (ai-code-session-dashboard--entries))
-  (tabulated-list-print t)
-  (when (and (not (tabulated-list-get-id))
-             (save-excursion (forward-line 1) (tabulated-list-get-id)))
-    (forward-line 1)))
+  (let ((ai-code-session--in-refresh t))
+    (ai-code-session-dashboard--sync-columns)
+    (setq tabulated-list-entries (ai-code-session-dashboard--entries))
+    (tabulated-list-print t)
+    (when (and (not (tabulated-list-get-id))
+               (save-excursion (forward-line 1) (tabulated-list-get-id)))
+      (forward-line 1))))
 
 (declare-function ai-code-backends-infra--display-buffer-in-side-window
                   "ai-code-backends-infra" (buffer))
@@ -603,9 +638,10 @@ without creating a full-screen tab."
       (user-error "Session kill canceled"))
     (when (and process (process-live-p process))
       (delete-process process))
-    (ai-code-session-unregister (ai-code-session-id session))
-    (when (buffer-live-p buffer)
-      (kill-buffer buffer))
+    (let ((ai-code-session--in-refresh t))
+      (ai-code-session-unregister (ai-code-session-id session))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))
     (ai-code-session-dashboard-refresh)))
 
 (defun ai-code-session-dashboard-open-diff ()
@@ -828,19 +864,25 @@ instead of hiding the dashboard."
     ('global (if visible-only (if root 'project 'global) 'hidden))
     (_ (if root 'project 'global))))
 
+(defun ai-code-session-dashboard--refresh-visible ()
+  "Refresh and refit any visible session dashboard windows."
+  (when-let* (((not ai-code-session--in-refresh))
+              (buffer (get-buffer ai-code-session-dashboard-buffer-name))
+              (windows (get-buffer-window-list buffer nil t)))
+    (when (with-current-buffer buffer
+            (derived-mode-p 'ai-code-session-dashboard-mode))
+      (with-current-buffer buffer
+        (ai-code-session-dashboard-refresh))
+      (dolist (window windows)
+        (when (window-parameter window 'ai-code-session-dashboard-panel)
+          (ai-code-session-dashboard--fit-panel window))))))
+
 (defun ai-code-session-dashboard--set-scope (scope root task)
   "Render the dashboard for SCOPE, ROOT and TASK."
   (setq ai-code-session-dashboard--scope scope
         ai-code-session-dashboard--root root
-        ai-code-session-dashboard--task task
-        tabulated-list-format
-        (ai-code-session-dashboard--select-columns
-         ai-code-session-dashboard--columns scope))
-  (unless (assoc (car tabulated-list-sort-key)
-                 (append tabulated-list-format nil))
-    (setq tabulated-list-sort-key nil))
-  (setq-local header-line-format nil)
-  (tabulated-list-init-header)
+        ai-code-session-dashboard--task task)
+  (ai-code-session-dashboard--sync-columns t)
   (setq-local mode-line-buffer-identification
               (list (format " Sessions [%s] "
                             (pcase scope

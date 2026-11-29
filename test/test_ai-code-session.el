@@ -1130,6 +1130,56 @@ another frame's tab first."
            (kill-buffer ai-code-session-dashboard-buffer-name))
          (mapc #'kill-buffer (list ed-b sess-a sess-b)))))))
 
+(ert-deftest ai-code-test-session-dashboard-auto-updates-on-session-lifecycle ()
+  "Visible dashboard updates automatically when sessions start or exit."
+  (ai-code-test-session--with-clean-registry
+   (save-window-excursion
+     (delete-other-windows)
+     (let* ((root (ai-code-session--normalize-directory "/tmp/auto-refresh/"))
+            (first (generate-new-buffer "*codex[auto:impl]*"))
+            (second (generate-new-buffer "*claude[auto:review]*")))
+       (unwind-protect
+           (cl-letf (((symbol-function 'ai-code-session-refresh)
+                      #'ai-code-session-list)
+                     ((symbol-function 'ai-code-session-dashboard--context)
+                      (lambda (_buf) (list root nil))))
+             (ai-code-session-register :buffer first :backend "codex" :repo-root root)
+             (ai-code-cycle-session-dashboard)
+             (let ((dashboard (get-buffer ai-code-session-dashboard-buffer-name)))
+               (with-current-buffer dashboard
+                 (should (= 1 (length tabulated-list-entries))))
+               ;; Starting a new session refreshes the visible dashboard automatically.
+               (ai-code-session-register :buffer second :backend "claude" :repo-root root)
+               (with-current-buffer dashboard
+                 (should (= 2 (length tabulated-list-entries)))
+                 (should (string-match-p "Claude" (buffer-string))))
+               ;; Unregistering a session updates the visible dashboard automatically.
+               (ai-code-session-unregister second)
+               (with-current-buffer dashboard
+                 (should (= 1 (length tabulated-list-entries)))
+                 (should-not (string-match-p "Claude" (buffer-string))))))
+         (when (get-buffer ai-code-session-dashboard-buffer-name)
+           (kill-buffer ai-code-session-dashboard-buffer-name))
+         (kill-buffer first)
+         (kill-buffer second))))))
+
+(ert-deftest ai-code-test-session-dashboard-refresh-syncs-reloaded-columns ()
+  "Manual refresh updates stale column headers in an already-open dashboard."
+  (ai-code-test-session--with-clean-registry
+   (with-temp-buffer
+     (ai-code-session-dashboard-mode)
+     (setq tabulated-list-format [("Session" 10 t) ("Old" 10 t)]
+           tabulated-list-sort-key '("Old" . nil))
+     (tabulated-list-init-header)
+     (cl-letf (((symbol-function 'ai-code-session-refresh) (lambda () nil)))
+       (ai-code-session-dashboard-refresh))
+     (should (equal tabulated-list-format ai-code-session-dashboard--columns))
+     (should-not tabulated-list-sort-key)
+     (goto-char (point-min))
+     (should (string-match-p "Backend[[:space:]]+Label[[:space:]]+Branch"
+                             (buffer-substring (line-beginning-position)
+                                               (line-end-position)))))))
+
 (provide 'test_ai-code-session)
 
 ;;; test_ai-code-session.el ends here
