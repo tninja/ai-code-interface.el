@@ -21,7 +21,6 @@
 (defvar transient--original-buffer)
 (defvar transient-current-prefix)
 (defvar transient--window)
-(defvar transient-display-buffer-action)
 (defvar transient-post-exit-hook)
 
 (declare-function evil-define-key* "evil-core" (state keymap key def &rest bindings))
@@ -719,13 +718,94 @@ overlay and sorting behavior.  Leave all other modes unchanged."
   (add-hook 'tabulated-list-revert-hook #'ai-code-session-dashboard-refresh nil t)
   (tabulated-list-init-header))
 
+(defun ai-code-session-dashboard--full-width-p (window)
+  "Return non-nil when WINDOW spans the entire frame width."
+  (and (window-live-p window)
+       (let ((edges (window-edges window))
+             (root (window-edges (frame-root-window (window-frame window)))))
+         (and (= (nth 0 edges) (nth 0 root))
+              (= (nth 2 edges) (nth 2 root))))))
+
+(defun ai-code-session-dashboard--bottom-window-p (window &optional menu)
+  "Return non-nil when WINDOW sits at the bottom edge or directly above MENU."
+  (and (window-live-p window)
+       (let ((edges (window-edges window))
+             (root (window-edges (frame-root-window (window-frame window)))))
+         (if (window-live-p menu)
+             (<= (nth 3 edges) (nth 1 (window-edges menu)))
+           (= (nth 3 edges) (nth 3 root))))))
+
+(defun ai-code-session-dashboard--transient-bottom-window ()
+  "Return the active Transient window if it occupies a bottom slot here."
+  (when (and (boundp 'transient--window)
+             (window-live-p transient--window)
+             (eq (window-frame transient--window) (selected-frame))
+             (eq (window-parameter transient--window 'window-side) 'bottom))
+    transient--window))
+
+(defun ai-code-session-dashboard--split-target (&optional bottom-side)
+  "Return the window to split below for the dashboard.
+When BOTTOM-SIDE is a bottom side window, return the window directly
+above the bottom side-window container so the dashboard stacks above
+BOTTOM-SIDE instead of sharing a horizontal bottom row with it."
+  (if (window-live-p bottom-side)
+      (let ((bottom-root bottom-side))
+        (while (and (window-parent bottom-root)
+                    (window-combined-p bottom-root t))
+          (setq bottom-root (window-parent bottom-root)))
+        (or (window-prev-sibling bottom-root)
+            (frame-root-window)))
+    (frame-root-window)))
+
+(defun ai-code-session-dashboard--fit-panel (panel)
+  "Fit PANEL height to its contents and preserve it across Transient display."
+  (when (window-live-p panel)
+    (ignore-errors
+      (fit-window-to-buffer panel 8 3)
+      (window-preserve-size panel nil t))))
+
+(defun ai-code-session-dashboard--split-bottom (buffer &optional bottom-side)
+  "Split below the frame root or above BOTTOM-SIDE to show BUFFER."
+  (let* ((target (ai-code-session-dashboard--split-target bottom-side))
+         (available (window-total-height target))
+         (desired (min 5 (max window-min-height (/ available 3))))
+         (size (when (>= (- available desired) window-min-height)
+                 (- desired)))
+         (panel (split-window target size 'below)))
+    (set-window-buffer panel buffer)
+    (set-window-dedicated-p panel t)
+    (set-window-parameter panel 'ai-code-session-dashboard-panel t)
+    (ai-code-session-dashboard--fit-panel panel)
+    panel))
+
+(defun ai-code-session-dashboard--display-buffer (buffer _alist)
+  "Display BUFFER in a full-width bottom window above any bottom side window."
+  (let ((bottom-side
+         (or (ai-code-session-dashboard--transient-bottom-window)
+             (cl-find-if
+              (lambda (w) (eq (window-parameter w 'window-side) 'bottom))
+              (window-list nil 'nomini)))))
+    (condition-case nil
+        (ai-code-session-dashboard--split-bottom buffer bottom-side)
+      (error nil))))
+
 (defconst ai-code-session-dashboard--display-action
-  '((display-buffer-reuse-window display-buffer-in-side-window)
-    (side . bottom)
-    (slot . -1)
+  '((display-buffer-reuse-window
+     ai-code-session-dashboard--display-buffer
+     display-buffer-at-bottom)
     (window-height . fit-window-to-buffer)
     (preserve-size . (nil . t)))
-  "Show the dashboard in a window across the bottom of the frame.")
+  "Show the dashboard in a full-width non-side bottom window.")
+
+(defun ai-code-session-dashboard--after-transient ()
+  "Restore compact dashboard height after the Transient menu closes."
+  (when-let ((panel (get-buffer-window ai-code-session-dashboard-buffer-name)))
+    (when (window-parameter panel 'ai-code-session-dashboard-panel)
+      (ai-code-session-dashboard--fit-panel panel))))
+
+(with-eval-after-load 'transient
+  (add-hook 'transient-post-exit-hook
+            #'ai-code-session-dashboard--after-transient))
 
 ;;;###autoload
 (defun ai-code-session-dashboard ()
@@ -816,78 +896,35 @@ Prefer the source session, then a session in the same workspace."
                     windows)
         (car windows))))
 
-(defun ai-code-session-dashboard--full-width-p (window)
-  "Return non-nil when WINDOW spans the entire frame width."
-  (and (window-live-p window)
-       (let ((edges (window-edges window))
-             (root (window-edges (frame-root-window (window-frame window)))))
-         (and (= (nth 0 edges) (nth 0 root))
-              (= (nth 2 edges) (nth 2 root))))))
-
-(defun ai-code-session-dashboard--transient-bottom-window ()
-  "Return the active Transient window if it occupies a bottom slot here."
-  (when (and (boundp 'transient--window)
-             (window-live-p transient--window)
-             (eq (window-frame transient--window) (selected-frame))
-             (eq (window-parameter transient--window 'window-side) 'bottom))
-    transient--window))
-
-(defun ai-code-session-dashboard--fit-panel (panel)
-  "Fit PANEL when it is not sharing the bottom area with Transient."
-  (unless (ai-code-session-dashboard--transient-bottom-window)
-    (ignore-errors (fit-window-to-buffer panel 8 3))))
-
-(defun ai-code-session-dashboard--after-transient ()
-  "Restore compact dashboard height after the Transient menu closes."
-  (when-let ((panel (get-buffer-window ai-code-session-dashboard-buffer-name)))
-    (when (window-parameter panel 'ai-code-session-dashboard-panel)
-      (ai-code-session-dashboard--fit-panel panel))))
-
-(with-eval-after-load 'transient
-  (add-hook 'transient-post-exit-hook
-            #'ai-code-session-dashboard--after-transient))
-
 (defun ai-code-session-dashboard--display-full-width (buffer anchor)
-  "Display BUFFER at the bottom of the frame, remembering ANCHOR.
-Temporarily share the bottom area with Transient when its menu is open.
-Once Transient closes, the remaining side window spans the frame.
+  "Display BUFFER in a full-width bottom window, remembering ANCHOR.
+Use a non-side bottom window so Transient keeps its full-width bottom
+side-window placement below the dashboard instead of appearing beside it.
 Never overwrite an unrelated bottom panel."
   (let* ((menu (ai-code-session-dashboard--transient-bottom-window))
          (bottom (cl-remove-if-not
                   (lambda (w) (eq (window-parameter w 'window-side) 'bottom))
-                  (window-list nil 'nomini)))
-         (menu-slot (if menu
-                        (or (window-parameter menu 'window-slot) 0)
-                      (or (and (boundp 'transient-display-buffer-action)
-                               (alist-get 'slot (cdr transient-display-buffer-action)))
-                          0)))
-         (limit (nth 3 window-sides-slots)))
+                  (window-list nil 'nomini))))
     (when (cl-some (lambda (w) (not (eq w menu))) bottom)
       (user-error "Close the existing bottom side window before opening the dashboard"))
-    (when (and (numberp limit) (< limit 2))
-      (user-error "The dashboard and Transient require two available bottom side-window slots"))
     (let ((configuration (current-window-configuration))
           (old-windows (window-list nil 'nomini))
-          (window-sides-vertical nil)
-          (display-buffer-overriding-action
-           `((display-buffer-in-side-window)
-             (side . bottom)
-             (slot . ,(1- menu-slot))
-             (dedicated . t)
-             ,@(unless menu '((window-height . 5)))))
           panel success)
       (unwind-protect
           (progn
-            (setq panel (display-buffer buffer))
+            (setq panel
+                  (condition-case nil
+                      (ai-code-session-dashboard--split-bottom buffer menu)
+                    (error
+                     (user-error "Cannot open dashboard in the current bottom layout"))))
             (unless (and (window-live-p panel)
-                         (or menu (ai-code-session-dashboard--full-width-p panel))
-                         (eq (window-parameter panel 'window-side) 'bottom)
+                         (or (and menu window-sides-vertical)
+                             (ai-code-session-dashboard--full-width-p panel))
+                         (ai-code-session-dashboard--bottom-window-p panel menu)
                          (eq (window-buffer panel) buffer)
                          (not (memq panel old-windows)))
               (user-error "Cannot open dashboard in the current bottom layout"))
-            (set-window-parameter panel 'ai-code-session-dashboard-panel t)
             (set-window-parameter panel 'ai-code-session-dashboard-anchor anchor)
-            (ai-code-session-dashboard--fit-panel panel)
             (setq success t)
             panel)
         (unless success

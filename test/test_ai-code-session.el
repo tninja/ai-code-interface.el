@@ -223,7 +223,7 @@
     (should (equal (ai-code-session-dashboard--changes (list :dirty-count 2)) "2 files"))))
 
 (ert-deftest ai-code-test-session-dashboard-toggles-bottom-window ()
-  "The dashboard opens in a bottom side window and the same command closes it."
+  "The dashboard opens in a full-width bottom window and toggles closed."
   (ai-code-test-session--with-clean-registry
    (save-window-excursion
      (delete-other-windows)
@@ -232,7 +232,9 @@
            (ai-code-session-dashboard)
            (let ((window (get-buffer-window ai-code-session-dashboard-buffer-name)))
              (should window)
-             (should (eq (window-parameter window 'window-side) 'bottom))
+             (should (ai-code-session-dashboard--full-width-p window))
+             (should (ai-code-session-dashboard--bottom-window-p window))
+             (should-not (window-parameter window 'window-side))
              (should (eq (selected-window) window))
              ;; The key hint lives in the mode line only.
              (should-not (string-match-p
@@ -715,7 +717,8 @@ another frame's tab first."
                  (should window)
                  (should (eq editor (selected-window)))
                  (should (ai-code-session-dashboard--full-width-p window))
-                 (should (eq (window-parameter window 'window-side) 'bottom))
+                 (should (ai-code-session-dashboard--bottom-window-p window))
+                 (should-not (window-parameter window 'window-side))
                  (should (window-live-p session-window))
                  (should (eq scope
                              (buffer-local-value 'ai-code-session-dashboard--scope
@@ -797,8 +800,11 @@ another frame's tab first."
                  (ai-code-cycle-session-dashboard)
                  (let ((panel (get-buffer-window ai-code-session-dashboard-buffer-name)))
                    (should (ai-code-session-dashboard--full-width-p panel))
+                   (should (ai-code-session-dashboard--bottom-window-p panel))
+                   (should-not (window-parameter panel 'window-side))
+                   (should (<= (nth 3 (window-edges anchor))
+                               (nth 1 (window-edges panel))))
                    (should (eq (window-buffer anchor) session))
-                   (should (eq (window-parameter panel 'window-side) 'bottom))
                    (should (eq (window-parameter panel 'ai-code-session-dashboard-anchor) anchor))
                    (should (eq (selected-window) anchor))
                    (ai-code-session-dashboard--hide panel)
@@ -808,7 +814,7 @@ another frame's tab first."
          (kill-buffer session))))))
 
 (ert-deftest ai-code-test-session-dashboard-shares-bottom-with-transient ()
-  "The menu stays at the bottom; closing it restores full dashboard width."
+  "The dashboard stacks full-width above an open bottom Transient menu."
   (save-window-excursion
     (delete-other-windows)
     (let ((menu (generate-new-buffer " *dashboard-transient-test*"))
@@ -825,37 +831,51 @@ another frame's tab first."
                   (display-buffer-in-side-window menu '((side . bottom) (slot . 0))))
             (let ((dashboard (ai-code-session-dashboard--display-full-width
                               panel anchor)))
-              (should (eq (window-parameter dashboard 'window-side) 'bottom))
+              (should-not (window-parameter dashboard 'window-side))
+              (should (ai-code-session-dashboard--full-width-p dashboard))
+              (should (ai-code-session-dashboard--full-width-p transient--window))
+              (should (<= (nth 3 (window-edges dashboard))
+                          (nth 1 (window-edges transient--window))))
               (should (eq (window-parameter transient--window 'window-side) 'bottom))
               (should (eq (window-buffer transient--window) menu))
               (should (eq (window-buffer dashboard) panel))
               (delete-window transient--window)
-              (should (ai-code-session-dashboard--full-width-p dashboard))))
+              (should (ai-code-session-dashboard--full-width-p dashboard))
+              (should (ai-code-session-dashboard--bottom-window-p dashboard))))
         (kill-buffer panel)
         (kill-buffer menu)))))
 
 (ert-deftest ai-code-test-session-dashboard-transient-can-open-after-panel ()
-  "Opening the normal bottom menu must not replace an existing dashboard."
+  "Opening the bottom Transient menu stacks it full-width below the dashboard."
   (save-window-excursion
     (delete-other-windows)
     (let ((menu (generate-new-buffer " *dashboard-transient-later*"))
           (panel (generate-new-buffer " *dashboard-panel-first*"))
-          (anchor (selected-window))
+          (session (generate-new-buffer " *dashboard-right-session*"))
           (window-sides-vertical nil)
           (window-sides-slots '(nil nil nil nil))
           (transient--window nil)
           (transient-display-buffer-action
            '(display-buffer-in-side-window (side . bottom))))
       (unwind-protect
-          (let ((dashboard (ai-code-session-dashboard--display-full-width
-                            panel anchor)))
+          (let* ((anchor (display-buffer-in-side-window
+                          session '((side . right) (slot . 0))))
+                 (dashboard (ai-code-session-dashboard--display-full-width
+                             panel anchor)))
             (should (ai-code-session-dashboard--full-width-p dashboard))
             (setq transient--window
                   (display-buffer menu transient-display-buffer-action))
             (should (eq (window-buffer dashboard) panel))
+            (should (eq (window-buffer transient--window) menu))
             (should (eq (window-parameter transient--window 'window-side) 'bottom))
+            (should (ai-code-session-dashboard--full-width-p dashboard))
+            (should (ai-code-session-dashboard--full-width-p transient--window))
+            (should (<= (nth 3 (window-edges dashboard))
+                        (nth 1 (window-edges transient--window))))
             (delete-window transient--window)
-            (should (ai-code-session-dashboard--full-width-p dashboard)))
+            (should (ai-code-session-dashboard--full-width-p dashboard))
+            (should (ai-code-session-dashboard--bottom-window-p dashboard)))
+        (kill-buffer session)
         (kill-buffer panel)
         (kill-buffer menu)))))
 
