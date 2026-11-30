@@ -19,6 +19,7 @@
 (defmacro ai-code-test-session--with-clean-registry (&rest body)
   "Run BODY with a fresh session registry."
   `(let ((ai-code-session--sessions (make-hash-table :test 'equal))
+         (ai-code-session--project-root-cache (make-hash-table :test 'equal))
          (ai-code-session--next-id 0))
      ,@body))
 
@@ -951,6 +952,59 @@ another frame's tab first."
             (should-not (get-buffer-window panel)))
         (kill-buffer panel)
         (kill-buffer other)))))
+
+(ert-deftest ai-code-test-session-dashboard-stacks-above-bottom-session-window ()
+  "A bottom AI session side window is not unrelated: stack above it."
+  (ai-code-test-session--with-clean-registry
+   (save-window-excursion
+     (delete-other-windows)
+     (let ((session (generate-new-buffer " *claude[bottom-side]*"))
+           (panel (generate-new-buffer " *dashboard-bottom-session*")))
+       (unwind-protect
+           (progn
+             (ai-code-session-register :buffer session :backend "claude"
+                                       :repo-root temporary-file-directory)
+             (let* ((side (display-buffer-in-side-window
+                           session '((side . bottom) (slot . 0))))
+                    (dashboard (display-buffer
+                                panel ai-code-session-dashboard--display-action)))
+               (should-not (window-parameter dashboard 'window-side))
+               (should (ai-code-test-session--full-width-p dashboard))
+               (should (ai-code-test-session--bottom-window-p dashboard side))
+               (should (eq (window-buffer side) session))
+               (should (eq (window-buffer dashboard) panel))))
+         (kill-buffer panel)
+         (kill-buffer session))))))
+
+(ert-deftest ai-code-test-session-dashboard-lightweight-redraw-caches-project-root ()
+  "Lightweight redraws reuse cached project roots; full refresh re-resolves."
+  (ai-code-test-session--with-clean-registry
+   (save-window-excursion
+     (delete-other-windows)
+     (let ((buffers (list (generate-new-buffer " *claude[cache:a]*")
+                          (generate-new-buffer " *codex[cache:b]*")))
+           (root (ai-code-session--normalize-directory temporary-file-directory))
+           (lookups 0))
+       (unwind-protect
+           (cl-letf (((symbol-function 'ai-code--worktree-main-repo-root)
+                      (lambda (&optional _dir) (cl-incf lookups) nil)))
+             (ai-code-session-register :buffer (nth 0 buffers)
+                                       :backend "claude" :repo-root root)
+             (ai-code-session-register :buffer (nth 1 buffers)
+                                       :backend "codex" :repo-root root)
+             (ai-code-session-dashboard)
+             (should (> lookups 0))
+             (setq lookups 0)
+             (ai-code-session-note-prompt (nth 0 buffers) "Check the cache")
+             (should (zerop lookups))
+             (with-current-buffer ai-code-session-dashboard-buffer-name
+               (should (string-match-p "Check the cache" (buffer-string)))
+               (ai-code-session-dashboard-refresh))
+             (should (> lookups 0)))
+         (when-let* ((window (get-buffer-window
+                              ai-code-session-dashboard-buffer-name)))
+           (delete-window window))
+         (mapc #'kill-buffer buffers))))))
 
 (ert-deftest ai-code-test-session-dashboard-task-rows-exclude-other-tasks ()
   (ai-code-test-session--with-clean-registry

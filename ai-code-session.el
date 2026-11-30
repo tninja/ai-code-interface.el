@@ -48,6 +48,11 @@
 (defvar ai-code-session--in-refresh nil
   "Non-nil while refreshing sessions or the session dashboard.")
 
+(defvar ai-code-session--project-root-cache (make-hash-table :test 'equal)
+  "Map normalized workspace directories to their main repository roots.
+Resolving a linked worktree runs Git, so lightweight dashboard redraws
+reuse this cache.  `ai-code-session-refresh' clears it.")
+
 (defun ai-code-session--generate-id ()
   "Return a new AI session id."
   (format "S%s" (cl-incf ai-code-session--next-id)))
@@ -69,31 +74,33 @@
 (defun ai-code-session--project-root (directory)
   "Return the main Git repository root for DIRECTORY, or normalized DIRECTORY.
 Linked Git worktrees resolve to their shared main repository so `project'
-scope groups all branches and worktrees of the same repository together."
+scope groups all branches and worktrees of the same repository together.
+Results are cached in `ai-code-session--project-root-cache'."
   (when-let* ((norm (ai-code-session--normalize-directory directory)))
-    (ai-code-session--normalize-directory
-     (or (and (fboundp 'ai-code--worktree-main-repo-root)
-              (ai-code--worktree-main-repo-root norm))
-         (when-let* ((dot-git (locate-dominating-file norm ".git"))
-                     (git-file (expand-file-name ".git" dot-git))
-                     ((file-regular-p git-file))
-                     (gitdir
-                      (with-temp-buffer
-                        (insert-file-contents git-file)
-                        (and (looking-at "gitdir:[ \t]*\\(.+\\)")
-                             (expand-file-name (string-trim (match-string 1))
-                                               dot-git))))
-                     (commondir-file (expand-file-name "commondir" gitdir))
-                     ((file-readable-p commondir-file))
-                     (common
-                      (with-temp-buffer
-                        (insert-file-contents commondir-file)
-                        (file-truename (expand-file-name (string-trim (buffer-string))
-                                                         gitdir)))))
-           (if (equal (file-name-nondirectory (directory-file-name common)) ".git")
-               (expand-file-name ".." common)
-             common))
-         norm))))
+    (with-memoization (gethash norm ai-code-session--project-root-cache)
+      (ai-code-session--normalize-directory
+       (or (and (fboundp 'ai-code--worktree-main-repo-root)
+                (ai-code--worktree-main-repo-root norm))
+           (when-let* ((dot-git (locate-dominating-file norm ".git"))
+                       (git-file (expand-file-name ".git" dot-git))
+                       ((file-regular-p git-file))
+                       (gitdir
+                        (with-temp-buffer
+                          (insert-file-contents git-file)
+                          (and (looking-at "gitdir:[ \t]*\\(.+\\)")
+                               (expand-file-name (string-trim (match-string 1))
+                                                 dot-git))))
+                       (commondir-file (expand-file-name "commondir" gitdir))
+                       ((file-readable-p commondir-file))
+                       (common
+                        (with-temp-buffer
+                          (insert-file-contents commondir-file)
+                          (file-truename (expand-file-name (string-trim (buffer-string))
+                                                           gitdir)))))
+             (if (equal (file-name-nondirectory (directory-file-name common)) ".git")
+                 (expand-file-name ".." common)
+               common))
+           norm)))))
 
 (defun ai-code-session--normalize-file (file)
   "Return FILE normalized as an absolute file path."
@@ -260,6 +267,7 @@ describe the session.  ID is optional and mainly useful when restoring state."
 
 (defun ai-code-session-refresh ()
   "Refresh session state and return the live session list."
+  (clrhash ai-code-session--project-root-cache)
   (let ((ai-code-session--in-refresh t))
     (dolist (session (copy-sequence (hash-table-values ai-code-session--sessions)))
       (let ((buffer (ai-code-session-buffer session)))
@@ -872,15 +880,19 @@ BOTTOM-SIDE instead of sharing a horizontal bottom row with it."
 
 (defun ai-code-session-dashboard--display-buffer (buffer _alist)
   "Display BUFFER in a full-width non-side bottom window.
-Stack above an active bottom Transient menu so both stay full-width, and
-never overwrite an unrelated bottom side window."
-  (let ((menu (ai-code-session-dashboard--transient-bottom-window)))
+Stack above an active bottom Transient menu or bottom AI session side
+window so both stay full-width, and never overwrite an unrelated bottom
+side window."
+  (let* ((menu (ai-code-session-dashboard--transient-bottom-window))
+         (bottom (cl-remove-if-not
+                  (lambda (w) (eq (window-parameter w 'window-side) 'bottom))
+                  (window-list nil 'nomini))))
     (when (cl-some (lambda (w)
-                     (and (eq (window-parameter w 'window-side) 'bottom)
-                          (not (eq w menu))))
-                   (window-list nil 'nomini))
+                     (not (or (eq w menu)
+                              (ai-code-session-get (window-buffer w)))))
+                   bottom)
       (user-error "Close the existing bottom side window before opening the dashboard"))
-    (ai-code-session-dashboard--split-bottom buffer menu)))
+    (ai-code-session-dashboard--split-bottom buffer (car bottom))))
 
 (defconst ai-code-session-dashboard--display-action
   '((display-buffer-reuse-window ai-code-session-dashboard--display-buffer)
