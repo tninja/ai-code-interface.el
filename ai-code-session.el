@@ -785,8 +785,9 @@ anchors for both header and rows to compensate for font glyph widths."
 
 (defun ai-code-session-dashboard--print-fake-header (original &rest args)
   "Render dashboard column names with the same formatter as rows.
-Let ORIGINAL insert the header and retain the normal Tabulated List
-overlay and sorting behavior.  Leave all other modes unchanged."
+Let ORIGINAL, called with ARGS, insert the header and retain the normal
+Tabulated List overlay and sorting behavior.  Leave all other modes
+unchanged."
   (if (derived-mode-p 'ai-code-session-dashboard-mode)
       (let ((tabulated-list--header-string
              (ai-code-session-dashboard--format-line
