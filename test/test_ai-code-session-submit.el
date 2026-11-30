@@ -163,12 +163,18 @@ optional originating task file.  Return observed effects."
     (dolist (route '(visible cli))
       (let ((success (ai-code-submit-test--exercise route "Task" "codex" nil nil task))
             (failure (ai-code-submit-test--exercise route "Task" "codex" nil 'return task))
-            (no-task (ai-code-submit-test--exercise route "Follow up" "codex" nil)))
+            (no-task (ai-code-submit-test--exercise route "Follow up" "codex" nil))
+            ;; The prompt history file is not a task: keep the old association.
+            (history (ai-code-submit-test--exercise
+                      route "History" "codex" nil nil
+                      (concat "/tmp/.ai.code.files/" ai-code-prompt-file-name))))
         (should-not (plist-get success :error))
         (should (equal (plist-get success :task-file) task))
         (should (plist-get failure :error))
         (should (equal (plist-get failure :task-file) old))
-        (should (equal (plist-get no-task :task-file) old))))))
+        (should (equal (plist-get no-task :task-file) old))
+        (should-not (plist-get history :error))
+        (should (equal (plist-get history :task-file) old))))))
 
 (provide 'test_ai-code-session-submit)
 ;;; test_ai-code-session-submit.el ends here

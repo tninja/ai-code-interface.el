@@ -1317,12 +1317,17 @@ SOURCE-BUFFER unless FORCE-PROMPT is non-nil."
           default-directory))
         (t nil)))))
 
+(defvar ai-code-prompt-file-name)
+
 (defun ai-code-backends-infra--source-task-file (source-buffer)
-  "Return the AI task file associated with SOURCE-BUFFER, or nil."
+  "Return the AI task file associated with SOURCE-BUFFER, or nil.
+The prompt history file (`ai-code-prompt-file-name') is not a task."
   (when (buffer-live-p source-buffer)
     (with-current-buffer source-buffer
       (when (and (stringp buffer-file-name)
                  (string-suffix-p ".org" buffer-file-name)
+                 (not (equal (file-name-nondirectory buffer-file-name)
+                             (bound-and-true-p ai-code-prompt-file-name)))
                  (or (derived-mode-p 'ai-code-prompt-mode)
                      (string-match-p "/\\.ai\\.code\\.files/" buffer-file-name)))
         (expand-file-name buffer-file-name)))))
