@@ -212,7 +212,7 @@ This validates the textual shape, but not UUID version or variant bits.")
              candidate)
         candidate))))
 
-(defcustom ai-code-backends-infra-idle-delay 5.0
+(defcustom ai-code-backends-infra-idle-delay 15.0
   "Delay in seconds of inactivity before considering response complete.
 After this period of terminal inactivity, a notification may be sent
 if the AI session buffer is not currently visible."
@@ -731,6 +731,16 @@ If PASTE is non-nil, send it as a pasted string."
 
 (defvar-local ai-code-backends-infra--session-keys-active nil
   "Non-nil activates this buffer's entry in `minor-mode-overriding-map-alist'.")
+
+(declare-function evil-define-minor-mode-key "evil-core"
+                  (state mode key def &rest bindings))
+
+;; Bind the existing session-local activation flag, not a terminal major
+;; mode or global Evil map.  Insert/emacs states continue sending Z to the CLI.
+(with-eval-after-load 'evil
+  (evil-define-minor-mode-key
+   'normal 'ai-code-backends-infra--session-keys-active
+   (kbd "Z") #'ai-code-cycle-session-dashboard))
 
 (defun ai-code-backends-infra--session-keymap ()
   "Return the current buffer's session keymap, installing it when needed.
@@ -1307,12 +1317,17 @@ SOURCE-BUFFER unless FORCE-PROMPT is non-nil."
           default-directory))
         (t nil)))))
 
+(defvar ai-code-prompt-file-name)
+
 (defun ai-code-backends-infra--source-task-file (source-buffer)
-  "Return the AI task file associated with SOURCE-BUFFER, or nil."
+  "Return the AI task file associated with SOURCE-BUFFER, or nil.
+The prompt history file (`ai-code-prompt-file-name') is not a task."
   (when (buffer-live-p source-buffer)
     (with-current-buffer source-buffer
       (when (and (stringp buffer-file-name)
                  (string-suffix-p ".org" buffer-file-name)
+                 (not (equal (file-name-nondirectory buffer-file-name)
+                             (bound-and-true-p ai-code-prompt-file-name)))
                  (or (derived-mode-p 'ai-code-prompt-mode)
                      (string-match-p "/\\.ai\\.code\\.files/" buffer-file-name)))
         (expand-file-name buffer-file-name)))))
@@ -1501,34 +1516,69 @@ Returns the selected buffer or nil if none exist."
               (ai-code-backends-infra--remember-session-buffer prefix directory buffer)
               buffer))))))))
 
+(defun ai-code-backends-infra--other-backend-labels (prefix directory)
+  "Return (LABEL . BACKEND) pairs for live sessions in DIRECTORY.
+Exclude PREFIX: its existing instance names already have their own
+collision handling.  Match canonical workspace paths, not repo basenames."
+  (let ((root (ai-code-backends-infra--normalize-session-directory directory)))
+    (cl-loop for session in (ai-code-session-list)
+             for buffer = (ai-code-session-buffer session)
+             for backend = (ai-code-session-backend session)
+             for proc = (and (buffer-live-p buffer) (get-buffer-process buffer))
+             when (and backend (not (equal backend prefix))
+                       (equal root (ai-code-session-repo-root session))
+                       proc (process-live-p proc))
+             collect (cons (or (ai-code-backends-infra--session-instance-name
+                                (buffer-name buffer) backend)
+                               "default")
+                           backend))))
+
 (defun ai-code-backends-infra--prompt-for-instance-name (existing-instance-names
                                                          &optional force-prompt
-                                                         default-instance-name)
+                                                         default-instance-name
+                                                         other-backend-labels)
   "Prompt for a new instance name.
-EXISTING-INSTANCE-NAMES is a list of existing instance names.
-If FORCE-PROMPT is nil and there are no existing instances, return the current
-branch name when available; otherwise return \"default\".
+EXISTING-INSTANCE-NAMES are reserved by the same backend.
+OTHER-BACKEND-LABELS are (LABEL . BACKEND) pairs in this workspace.
+If no sessions exist and FORCE-PROMPT is nil, use the branch or default.
 DEFAULT-INSTANCE-NAME seeds the minibuffer when prompting."
-  (if (or existing-instance-names force-prompt)
-      (let ((proposed-name ""))
-        (while (or (string= proposed-name "")
-                   (member proposed-name existing-instance-names))
+  (if (or existing-instance-names force-prompt other-backend-labels)
+      (let ((proposed-name "")
+            accepted
+            (prompt
+             (concat
+              "Instance name (e.g. feature_impl, feature_review"
+              (when existing-instance-names
+                (format "; existing: %s"
+                        (mapconcat #'identity existing-instance-names ", ")))
+              (when other-backend-labels
+                (format "; other agents: %s"
+                        (mapconcat (lambda (entry)
+                                     (format "%s:%s" (cdr entry) (car entry)))
+                                   other-backend-labels ", ")))
+              "): ")))
+        (while (not accepted)
           (setq proposed-name
                 (let ((default-input (or (and (> (length proposed-name) 0)
                                               proposed-name)
                                          default-instance-name)))
-                  (read-string (if existing-instance-names
-                                   (format "Instance name (existing: %s): "
-                                           (mapconcat #'identity existing-instance-names ", "))
-                                  "Instance name: ")
-                               default-input nil default-input)))
+                  (read-string prompt default-input nil default-input)))
           (cond
            ((string= proposed-name "")
             (message "Instance name cannot be empty. Please enter a name.")
             (sit-for 1))
            ((member proposed-name existing-instance-names)
             (message "Instance name '%s' already exists. Please choose a different name." proposed-name)
-            (sit-for 1))))
+            (sit-for 1))
+           (t
+            (let ((matches (cl-loop for (label . backend) in other-backend-labels
+                                    when (equal label proposed-name)
+                                    collect backend)))
+              (setq accepted
+                    (or (null matches)
+                        (y-or-n-p
+                         (format "Label '%s' is already used by %s. Reuse it for this agent? "
+                                 proposed-name (mapconcat #'identity matches ", ")))))))))
         proposed-name)
     (or (ai-code-backends-infra--branch-instance-name existing-instance-names)
         "default")))
@@ -1600,8 +1650,10 @@ any error output left behind by the CLI."
         (kill-buffer buffer)))))
 
 (defun ai-code-backends-infra--resolve-instance-name (prefix existing-buffers
-                                                             instance-name force-prompt)
+                                                             instance-name force-prompt
+                                                             &optional other-backend-labels)
   "Resolve session instance name for PREFIX from EXISTING-BUFFERS.
+OTHER-BACKEND-LABELS lists labels already in use by other agents.
 INSTANCE-NAME overrides interactive selection when non-nil.
 FORCE-PROMPT forces prompting when PREFIX is non-nil."
   (cond
@@ -1617,7 +1669,10 @@ FORCE-PROMPT forces prompting when PREFIX is non-nil."
       (ai-code-backends-infra--prompt-for-instance-name
        existing-names
        force-prompt
-       (ai-code-backends-infra--default-instance-name existing-names))))
+       (or (ai-code-backends-infra--default-instance-name existing-names)
+           (and other-backend-labels (not (member "default" existing-names))
+                "default"))
+       other-backend-labels)))
    (t "default")))
 
 (defun ai-code-backends-infra--resolve-session-buffer-name (working-dir buffer-name prefix
@@ -1668,7 +1723,9 @@ Return a plist with :instance-name, :buffer-name, and :session-key."
                                  working-dir)))
          (resolved-instance
           (ai-code-backends-infra--resolve-instance-name
-           prefix existing-buffers instance-name force-prompt))
+           prefix existing-buffers instance-name force-prompt
+           (and prefix (not instance-name)
+                (ai-code-backends-infra--other-backend-labels prefix working-dir))))
          (resolved-buffer-name
           (ai-code-backends-infra--resolve-session-buffer-name
            working-dir buffer-name prefix existing-buffers resolved-instance)))
@@ -1706,8 +1763,9 @@ Return a plist with target information plus the current buffer and process."
                                                             prefix multiline-input-sequence
                                                             &optional task-file)
   "Toggle visibility for an existing session BUFFER.
-WORKING-DIR, PREFIX, MULTILINE-INPUT-SEQUENCE, and TASK-FILE refresh session
-state.
+WORKING-DIR, PREFIX and MULTILINE-INPUT-SEQUENCE refresh session state.
+TASK-FILE is a fallback for an unregistered session; displaying an existing
+session must not reassign its task.
 When BUFFER is already visible, close its window.
 Otherwise refresh session-local state and display it."
   (if (get-buffer-window buffer)
@@ -1717,7 +1775,10 @@ Otherwise refresh session-local state and display it."
      buffer nil multiline-input-sequence)
     (ai-code-backends-infra--remember-session-buffer prefix working-dir buffer)
     (ai-code-backends-infra--sync-session-registry
-     buffer working-dir prefix task-file)
+     buffer working-dir prefix
+     (if-let* ((session (ai-code-session-get buffer)))
+         (ai-code-session-task-file session)
+       task-file))
     (ai-code-backends-infra--display-buffer-in-side-window buffer)))
 
 (defun ai-code-backends-infra--install-session-sentinel (process working-dir buffer-name
@@ -2200,6 +2261,14 @@ Return result.  This does not select a target or change window display."
         (sit-for 0.5)
         (funcall (or ai-code-backends-infra--submit-return-function
                      #'ai-code-backends-infra--terminal-send-return)))
+    ;; Merely selecting or displaying a session must not reassign its task.
+    ;; Associate the actual recipient only after a successful submission.
+    (when-let* ((task (ai-code-backends-infra--source-task-file
+                       (or source-buffer (current-buffer))))
+                (session (ai-code-session-get buffer)))
+      (ai-code-backends-infra--sync-session-registry
+       buffer (ai-code-session-repo-root session)
+       (ai-code-session-backend session) task))
     (ai-code-session-note-prompt buffer prompt)
     (setq ai-code-backends-infra--last-accessed-buffer buffer)))
 

@@ -12,9 +12,10 @@
 (require 'ai-code-prompt-mode)
 (require 'ai-code-backends-infra)
 
-(defun ai-code-submit-test--exercise (route text prefix paste-backends &optional failure)
+(defun ai-code-submit-test--exercise (route text prefix paste-backends &optional failure task-file)
   "Exercise ROUTE with TEXT, PREFIX and PASTE-BACKENDS.
-FAILURE selects an optional failing transport stage.  Return observed effects."
+FAILURE selects an optional failing transport stage.  TASK-FILE is the
+optional originating task file.  Return observed effects."
   (let* ((source (generate-new-buffer " *submit-source*"))
          (target (generate-new-buffer "*codex[submit-target]*"))
          (other (generate-new-buffer "*codex[submit-other]*"))
@@ -26,12 +27,16 @@ FAILURE selects an optional failing transport stage.  Return observed effects."
          (note-function (symbol-function 'ai-code-session-note-prompt))
          (session (ai-code-session-register
                    :buffer target :backend "codex" :repo-root "/tmp/"
+                   :task-file "/tmp/.ai.code.files/old.org"
                    :metadata '(:last-prompt "OLD TASK" :last-prompt-at 1.0)))
          events caught result
          (choices 0)
          (resolutions 0))
     (unwind-protect
         (progn
+          (when task-file
+            (with-current-buffer source
+              (setq-local buffer-file-name task-file)))
           (with-current-buffer target
             (setq-local ai-code-backends-infra--session-prefix prefix))
           (cl-letf (((symbol-function 'ai-code--prompt-choose-target-session)
@@ -73,6 +78,7 @@ FAILURE selects an optional failing transport stage.  Return observed effects."
                 (error (setq caught err)))))
           (list :events (nreverse events) :error caught :result result
                 :metadata (copy-sequence (ai-code-session-metadata session))
+                :task-file (ai-code-session-task-file session)
                 :source source :target target :other other
                 :last-accessed ai-code-backends-infra--last-accessed-buffer
                 :choices choices :resolutions resolutions))
@@ -150,6 +156,25 @@ FAILURE selects an optional failing transport stage.  Return observed effects."
                  (lambda (_) (ert-fail "Must reuse the existing window"))))
         (ai-code--send-prompt-to-session-buffer "Inspect" target)
         (should (eq selected 'existing-window))))))
+
+(ert-deftest ai-code-test-submit-task-association-only-after-success ()
+  (let ((task "/tmp/.ai.code.files/new.org")
+        (old "/tmp/.ai.code.files/old.org"))
+    (dolist (route '(visible cli))
+      (let ((success (ai-code-submit-test--exercise route "Task" "codex" nil nil task))
+            (failure (ai-code-submit-test--exercise route "Task" "codex" nil 'return task))
+            (no-task (ai-code-submit-test--exercise route "Follow up" "codex" nil))
+            ;; The prompt history file is not a task: keep the old association.
+            (history (ai-code-submit-test--exercise
+                      route "History" "codex" nil nil
+                      (concat "/tmp/.ai.code.files/" ai-code-prompt-file-name))))
+        (should-not (plist-get success :error))
+        (should (equal (plist-get success :task-file) task))
+        (should (plist-get failure :error))
+        (should (equal (plist-get failure :task-file) old))
+        (should (equal (plist-get no-task :task-file) old))
+        (should-not (plist-get history :error))
+        (should (equal (plist-get history :task-file) old))))))
 
 (provide 'test_ai-code-session-submit)
 ;;; test_ai-code-session-submit.el ends here

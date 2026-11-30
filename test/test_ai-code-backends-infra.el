@@ -2920,6 +2920,27 @@ BEL and ST both end a report; a repeated state is noted once."
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
 
+(ert-deftest test-ai-code-backends-infra-reopening-session-preserves-task ()
+  "Opening an existing session from a different task is not a reassignment."
+  (let* ((root temporary-file-directory)
+         (old (expand-file-name ".ai.code.files/old.org" root))
+         (new (expand-file-name ".ai.code.files/new.org" root))
+         (buffer (generate-new-buffer " *reopen-session-task*"))
+         (ai-code-session--sessions (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (ai-code-backends-infra--sync-session-registry buffer root "codex" old)
+          (cl-letf (((symbol-function 'get-buffer-window) (lambda (&rest _) nil))
+                    ((symbol-function 'ai-code-backends-infra--set-session-directory) #'ignore)
+                    ((symbol-function 'ai-code-backends-infra--configure-session-buffer) #'ignore)
+                    ((symbol-function 'ai-code-backends-infra--remember-session-buffer) #'ignore)
+                    ((symbol-function 'ai-code-backends-infra--display-buffer-in-side-window) #'ignore))
+            (ai-code-backends-infra--reuse-session-window buffer root "codex" nil new)
+            (should (equal (ai-code-session-task-file (ai-code-session-get buffer)) old))
+            (with-current-buffer buffer
+              (should (equal ai-code-backends-infra--session-task-file old)))))
+      (kill-buffer buffer))))
+
 (ert-deftest test-ai-code-backends-infra-resolve-session-target-prefers-explicit-instance ()
   "Explicit INSTANCE-NAME should bypass prompting and produce stable target info."
   (let* ((working-dir "/tmp/ai-code-session-target/")
@@ -3140,7 +3161,7 @@ BEL and ST both end a report; a repeated state is noted once."
                    nil))))
       (when (buffer-live-p existing-buffer)
         (kill-buffer existing-buffer)))
-    (should (equal seen-prompt "Instance name (existing: default): "))
+    (should (string-match-p "existing: default" seen-prompt))
     (should-not seen-initial-input)
     (should-not seen-default)
     (should (equal (plist-get context :instance-name) "manual-session"))
@@ -3186,6 +3207,79 @@ BEL and ST both end a report; a repeated state is noted once."
     (should (equal (plist-get context :instance-name) "feat/source-session"))
     (should (equal (plist-get context :buffer-name)
                    "*codex[ai-code-session-target:feat/source-session]*"))))
+
+(ert-deftest test-ai-code-backends-infra-new-backend-confirms-workspace-label ()
+  "The first instance of a different backend must explicitly confirm its name."
+  (let* ((root (test-ai-code-backends-infra--session-dir "/tmp/ai-code-cross-label/"))
+         (other (generate-new-buffer "*claude[ai-code-cross-label:review]*"))
+         (ai-code-session--sessions (make-hash-table :test 'equal))
+         (prompts nil)
+         (confirmations nil))
+    (unwind-protect
+        (progn
+          (ai-code-session-register :buffer other :backend "claude" :repo-root root)
+          (cl-letf (((symbol-function 'get-buffer-process)
+                     (lambda (buffer) (and (eq buffer other) 'mock-process)))
+                    ((symbol-function 'process-live-p) (lambda (proc) (eq proc 'mock-process)))
+                    ((symbol-function 'magit-get-current-branch) (lambda () "review"))
+                    ((symbol-function 'read-string)
+                     (lambda (prompt &rest _)
+                       (push prompt prompts) "review"))
+                    ((symbol-function 'y-or-n-p)
+                     (lambda (prompt) (push prompt confirmations) t)))
+            (let ((target (ai-code-backends-infra--resolve-session-target
+                           root nil "codex" nil nil)))
+              (should (equal (plist-get target :instance-name) "review"))
+              (should (= 1 (length prompts)))
+              (should (string-match-p "claude:review" (car prompts)))
+              (should (= 1 (length confirmations)))
+              (should (string-match-p "claude" (car confirmations))))
+            ;; Explicit labels are already supplied by the caller, including
+            ;; calls that restore a particular existing session.
+            (ai-code-backends-infra--resolve-session-target
+             root nil "codex" "review" nil)
+            (should (= 1 (length prompts)))
+            (should (= 1 (length confirmations)))))
+      (kill-buffer other))))
+
+(ert-deftest test-ai-code-backends-infra-cross-label-decline-and-same-backend-conflict ()
+  "Declining cross-backend reuse and same-backend conflicts reprompt."
+  (let ((inputs '("review" "taken" "implementation"))
+        (confirmations 0))
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (&rest _) (pop inputs)))
+              ((symbol-function 'y-or-n-p)
+               (lambda (&rest _) (cl-incf confirmations) nil))
+              ((symbol-function 'sit-for) #'ignore))
+      (should (equal (ai-code-backends-infra--prompt-for-instance-name
+                      '("taken") nil "review" '(("review" . "claude")))
+                     "implementation"))
+      (should (= 1 confirmations))
+      (should-not inputs))))
+
+(ert-deftest test-ai-code-backends-infra-other-labels-ignore-other-workspaces-and-stopped ()
+  "Only active registered sessions in the same canonical workspace count."
+  (let* ((root (test-ai-code-backends-infra--session-dir "/tmp/ai-code-label-scope/"))
+         (buffers (mapcar #'generate-new-buffer
+                          '("*claude[ai-code-label-scope:active]*"
+                            "*claude[ai-code-label-other:foreign]*"
+                            "*gemini[ai-code-label-scope:stopped]*"
+                            "*codex[ai-code-label-scope:own]*")))
+         (ai-code-session--sessions (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (cl-loop for buffer in buffers
+                   for backend in '("claude" "claude" "gemini" "codex")
+                   for directory in (list root "/tmp/ai-code-label-other/" root root)
+                   do (ai-code-session-register :buffer buffer :backend backend
+                                                :repo-root directory))
+          (cl-letf (((symbol-function 'get-buffer-process)
+                     (lambda (buffer) (unless (eq buffer (nth 2 buffers)) 'live)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (proc) (eq proc 'live))))
+            (should (equal (ai-code-backends-infra--other-backend-labels "codex" root)
+                           '(("active" . "claude"))))))
+      (mapc #'kill-buffer buffers))))
 
 (ert-deftest test-ai-code-backends-infra-resolve-session-target-first-session-uses-branch ()
   "First session should use the current branch as its instance name."
@@ -5379,6 +5473,23 @@ exits with an error must still be reported as abnormal to keep its buffer."
       (when (buffer-live-p buffer) (kill-buffer buffer))
       (when-let* ((b2 (get-buffer buf-name)))
         (kill-buffer b2)))))
+
+(ert-deftest test-ai-code-backends-infra-evil-normal-dashboard-cycle ()
+  "Z is scoped to configured sessions in Evil normal state only."
+  (skip-unless (require 'evil nil t))
+  (with-temp-buffer
+    (evil-local-mode 1)
+    (evil-normal-state)
+    (should-not (eq (key-binding (kbd "Z")) #'ai-code-cycle-session-dashboard))
+    (ai-code-backends-infra--session-keymap)
+    (evil-normal-state)
+    (should (eq (key-binding (kbd "Z")) #'ai-code-cycle-session-dashboard))
+    (evil-insert-state)
+    (should-not (eq (key-binding (kbd "Z")) #'ai-code-cycle-session-dashboard)))
+  (with-temp-buffer
+    (evil-local-mode 1)
+    (evil-normal-state)
+    (should-not (eq (key-binding (kbd "Z")) #'ai-code-cycle-session-dashboard))))
 
 (ert-deftest test-ai-code-backends-infra-evil-spc-handles-prefix-keymap ()
   "Evil SPC command should activate prefix keymaps without signaling commandp error."
