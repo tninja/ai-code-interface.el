@@ -3,6 +3,24 @@
 
 ** Main branch change
 
+** 2.01
+- Feat: Cycle scoped session dashboard (task, branch, project, all) from the Transient menu and session buffers (#618)
+- Feat: Default Pi Emacs MCP exposure to codemode and add compose and follow-up controls (#612)
+- Fix: Preserve manual AI session side window resizes, by luismbo (#617)
+- Feat: Isolate concurrent Antigravity MCP sessions via per-launch =--add-dir= directories and enable modern MCP protocol (#616)
+- Feat: Add native Goose CLI backend (#615)
+- Fix: Prevent Ghostel sessions from jumping to the top on non-identical full buffer rebuilds (#613)
+- Fix: Reset Eat program status on buffer reuse and harden OSC 7501 parser (#611)
+- Fix: Use OSC 7501 program status so switching sessions no longer triggers spurious "Response ready" notifications, by Silex (#610)
+- Fix: Sync stale file buffers with disk before MCP diagnostics and symbol queries (#591)
+- Feat: Optionally include task and editor context in PR reviews (#598, #608)
+- Fix: Allow Grill-me and follow-up suggestions to work together (#599, #607)
+- Feat: Add Open main repository (Dired) to worktree actions (=C-c a w=) (#605, #606)
+- Fix: Align optional Verify Org writeback with verdict-first result summary guidance (#592)
+- Fix: Fix prompt-suffix dynamic binding, terminal infra edge cases, and Ghostel/test compatibility (#597)
+- Refactor: Make the prompt suffix pipeline explicit before history persistence and dispatch (#601)
+- Feat: Preserve Analysis in Org read-only summaries and prompt to pick the summary section for nested prompts (#603)
+
 ** 2.00
 - Feat: Migrate MCPs and plugins from another coding agent (#594, #596)
 - Fix: Renew idle MCP tokens on session interactions for long-running sessions (#595)
