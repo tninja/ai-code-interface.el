@@ -74,6 +74,8 @@ enabled by default because it widens the terminal's local resource access."
 (defvar ghostel-plain-link-detection-delay)
 (defvar ghostel-kitty-graphics-mediums)
 (defvar ghostel-glyph-scale-floor)
+(defvar ghostel-readonly-default-mode)
+(defvar ghostel-mark-activation-input-mode)
 (defvar ghostel-point-leave-input-mode)
 (defvar ghostel--term)
 (defvar ghostel-use-native-pty)
@@ -164,6 +166,33 @@ This is disabled by default because it can make interactive echo feel laggy."
 (defcustom ai-code-backends-infra-ghostel-input-redraw-inhibit-delay 0.8
   "Seconds to keep Ghostel redraws deferred after recent user input."
   :type 'number
+  :group 'ai-code-backends-infra)
+
+(defcustom ai-code-backends-infra-ghostel-readonly-mode 'emacs
+  "Buffer-local `ghostel-readonly-default-mode' for AI Code Ghostel sessions.
+
+Ghostel's default `copy' mode pauses terminal redraws whenever a mouse click,
+drag selection, or mark activation enters read-only mode, hiding final AI CLI
+output until the next keystroke.  `emacs' enters `ghostel-emacs-mode' instead:
+the buffer still becomes read-only so mouse drag, `M-w', system copy, and Evil
+yank copy text normally, while terminal output continues rendering live.
+Explicit `ghostel-copy-mode' (`C-c C-t') still freezes output on demand.
+nil leaves Ghostel's own setting untouched."
+  :type '(choice (const :tag "Use Ghostel's setting" nil)
+                 (const :tag "Live read-only (Emacs mode)" emacs)
+                 (const :tag "Frozen read-only (Copy mode)" copy))
+  :group 'ai-code-backends-infra)
+
+(defcustom ai-code-backends-infra-ghostel-inhibit-evil-mark-readonly t
+  "Keep Ghostel in `semi-char' mode when Evil visual state activates mark.
+
+When Evil is active without `evil-ghostel-mode', pressing `v' or `V' activates
+the region and triggers Ghostel's `activate-mark-hook' read-only switch,
+leaving the session out of `semi-char' after `evil-yank' (`y') finishes.
+Non-nil sets `ghostel-mark-activation-input-mode' to nil when Evil is active;
+the active region still pauses Ghostel auto-scroll during selection and `y'
+copies cleanly."
+  :type 'boolean
   :group 'ai-code-backends-infra)
 
 (defcustom ai-code-backends-infra-ghostel-glyph-scale-floor 1.0
@@ -270,9 +299,9 @@ Ordered by ascending buffer position, oldest output first.")
     (user-error "The package ghostel is not installed")))
 
 (defun ai-code-backends-infra-ghostel-navigation-mode-p ()
-  "Return non-nil when the current Ghostel buffer is in copy mode."
+  "Return non-nil when the current Ghostel buffer is in a read-only mode."
   (or (bound-and-true-p ghostel--copy-mode-active)
-      (eq ghostel--input-mode 'copy)))
+      (memq ghostel--input-mode '(copy emacs))))
 
 (defun ai-code-backends-infra-ghostel-install-navigation-cursor-sync ()
   "Install cursor synchronization for Ghostel navigation mode."
@@ -836,6 +865,16 @@ plain-link detection asynchronous so restoration runs first."
            (and (boundp 'ghostel-kitty-graphics-mediums)
                 ghostel-kitty-graphics-mediums))))
 
+(defun ai-code-backends-infra-ghostel--configure-readonly-mode ()
+  "Keep read-only selections from freezing live Ghostel output."
+  (when ai-code-backends-infra-ghostel-readonly-mode
+    (setq-local ghostel-readonly-default-mode
+                ai-code-backends-infra-ghostel-readonly-mode))
+  (when (and ai-code-backends-infra-ghostel-inhibit-evil-mark-readonly
+             (or (bound-and-true-p evil-local-mode)
+                 (bound-and-true-p evil-mode)))
+    (setq-local ghostel-mark-activation-input-mode nil)))
+
 (defun ai-code-backends-infra-ghostel--configure-image-support ()
   "Configure Ghostel image support for the current AI Code session."
   (when (boundp 'ghostel-kitty-graphics-mediums)
@@ -1236,6 +1275,7 @@ Ghostel owns terminal-model resizing through its mode-local window hooks."
     (with-no-warnings
       (setq-local ghostel-set-title-function nil)))
   (setq-local ghostel-kill-buffer-on-exit nil)
+  (ai-code-backends-infra-ghostel--configure-readonly-mode)
   (ai-code-backends-infra-ghostel--configure-image-support)
   (ai-code-backends-infra-ghostel--configure-glyph-scale)
   (ai-code-backends-infra-ghostel--configure-point-leave)
