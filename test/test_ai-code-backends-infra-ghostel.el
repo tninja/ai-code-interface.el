@@ -1808,5 +1808,98 @@ in `before-string' were misidentified as IME preedit overlays."
       (when stubbed
         (fmakunbound 'ghostel--redraw-now)))))
 
+(ert-deftest test-ai-code-backends-infra-ghostel-scopes-link-restoration-to-repainted-region ()
+  "Post-redraw link restoration should bound work to the repainted region."
+  (let ((link-keymap (make-sparse-keymap))
+        substring-ranges)
+    (with-temp-buffer
+      (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+      (insert "Old src/old.el:1\nmiddle row\nNew src/new.el:2\n")
+      (goto-char (point-min))
+      (search-forward "src/old.el:1")
+      (let ((old-start (match-beginning 0))
+            (old-end (match-end 0))
+            new-row-start new-start new-end)
+        (add-text-properties
+         old-start old-end
+         (list 'help-echo "fileref:/tmp/src/old.el:1"
+               'keymap link-keymap))
+        (goto-char (point-min))
+        (search-forward "New ")
+        (setq new-row-start (line-beginning-position))
+        (search-forward "src/new.el:2")
+        (setq new-start (match-beginning 0)
+              new-end (match-end 0))
+        (add-text-properties
+         new-start new-end
+         (list 'help-echo "fileref:/tmp/src/new.el:2"
+               'keymap link-keymap))
+        (ai-code-backends-infra-ghostel--cache-preserved-link-spans
+         (point-min) (point-max))
+        ;; A tracked redraw that painted nothing skips span inspection entirely.
+        (setq-local ai-code-backends-infra-ghostel--redraw-repainted-region
+                    'none)
+        (cl-letf (((symbol-function 'buffer-substring-no-properties)
+                   (let ((orig (symbol-function 'buffer-substring-no-properties)))
+                     (lambda (start end)
+                       (push (cons start end) substring-ranges)
+                       (funcall orig start end)))))
+          (ai-code-backends-infra-ghostel--restore-links-after-redraw-now
+           (current-buffer))
+          (should-not substring-ranges)
+          ;; Repainting only the tail row restores its link without probing
+          ;; scrollback spans before `new-row-start'.
+          (remove-text-properties new-start new-end '(help-echo nil keymap nil))
+          (let ((ghostel--repainted-region (cons new-row-start (point-max))))
+            (ai-code-backends-infra-ghostel--capture-native-repainted-region))
+          (ai-code-backends-infra-ghostel--restore-links-after-redraw-now
+           (current-buffer))
+          (should (equal substring-ranges (list (cons new-start new-end))))
+          (should (equal (get-text-property new-start 'help-echo)
+                         "fileref:/tmp/src/new.el:2")))))))
+
+(ert-deftest test-ai-code-backends-infra-ghostel-configures-display-performance ()
+  "Ghostel sessions should disable bidi scanning and line-number gutters."
+  (let (line-numbers-arg)
+    (with-temp-buffer
+      (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+      (setq-local bidi-display-reordering t)
+      (setq-local bidi-paragraph-direction nil)
+      (setq-local display-line-numbers t)
+      (setq-local display-line-numbers-mode t)
+      (cl-letf (((symbol-function
+                  'ai-code-backends-infra--configure-session-input-shortcuts)
+                 #'ignore)
+                ((symbol-function
+                  'ai-code-backends-infra--install-navigation-cursor-sync)
+                 #'ignore)
+                ((symbol-function 'display-line-numbers-mode)
+                 (lambda (&optional arg)
+                   (setq line-numbers-arg arg)
+                   (setq-local display-line-numbers-mode nil))))
+        (ai-code-backends-infra--configure-ghostel-buffer))
+      (should-not bidi-display-reordering)
+      (should (eq bidi-paragraph-direction 'left-to-right))
+      (when (boundp 'bidi-inhibit-bpa)
+        (should bidi-inhibit-bpa))
+      (should-not display-line-numbers)
+      (should (equal line-numbers-arg -1)))
+    ;; Opting out leaves the user's buffer settings untouched.
+    (let ((ai-code-backends-infra-ghostel-inhibit-bidi nil)
+          (ai-code-backends-infra-ghostel-disable-line-numbers nil))
+      (with-temp-buffer
+        (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+        (setq-local bidi-display-reordering t)
+        (setq-local display-line-numbers 'relative)
+        (cl-letf (((symbol-function
+                    'ai-code-backends-infra--configure-session-input-shortcuts)
+                   #'ignore)
+                  ((symbol-function
+                    'ai-code-backends-infra--install-navigation-cursor-sync)
+                   #'ignore))
+          (ai-code-backends-infra--configure-ghostel-buffer))
+        (should bidi-display-reordering)
+        (should (eq display-line-numbers 'relative))))))
+
 (provide 'test_ai-code-backends-infra-ghostel)
 ;;; test_ai-code-backends-infra-ghostel.el ends here
