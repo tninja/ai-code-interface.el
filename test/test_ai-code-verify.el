@@ -720,7 +720,7 @@
                       :unstaged unstaged :status "")))
     (should (string-match-p "unchanged within recorded scope"
                             (ai-code-verify--persisted-freshness record state)))
-    (should (string-match-p "changed"
+    (should (string-match-p ": changed;"
                             (ai-code-verify--persisted-freshness
                              record (plist-put (copy-sequence state) :head
                                                (make-string 40 ?d)))))
@@ -735,6 +735,18 @@
     (should (string-match-p "unknown"
                             (ai-code-verify--persisted-freshness
                              "- Verification identity v1: not-json" state)))))
+
+(ert-deftest ai-code-verify-test-resume-skips-git-without-identity ()
+  "Legacy notes do not cause extra Git work; records trigger observation."
+  (let ((calls 0))
+    (cl-letf (((symbol-function 'ai-code-verify--capture-code-state)
+               (lambda (_root) (cl-incf calls) '(:error "unavailable"))))
+      (should-not (ai-code-verify--resume-freshness "Legacy notes" "/tmp/"))
+      (should (= calls 0))
+      (should (string-match-p "unknown"
+                              (ai-code-verify--resume-freshness
+                               "- Verification identity v1: {}" "/tmp/")))
+      (should (= calls 1)))))
 
 (provide 'test_ai-code-verify)
 
