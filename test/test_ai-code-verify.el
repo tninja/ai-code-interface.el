@@ -708,6 +708,34 @@
     (should-not (string-match-p "Target environment" sent))
     (should-not (string-match-p "User-provided documents" sent))))
 
+(ert-deftest ai-code-verify-test-persisted-identity-freshness ()
+  "Compare recorded identity, not a claimed test verdict."
+  (let* ((head (make-string 40 ?a))
+         (staged (make-string 64 ?b))
+         (unstaged (make-string 64 ?c))
+         (status (secure-hash 'sha256 ""))
+         (record (format "- Verification identity v1: {\"checkout\":\"/tmp/repo/\",\"head\":\"%s\",\"staged\":\"%s\",\"unstaged\":\"%s\",\"status\":\"%s\"}"
+                         head staged unstaged status))
+         (state (list :root "/tmp/repo/" :head head :staged staged
+                      :unstaged unstaged :status "")))
+    (should (string-match-p "unchanged within recorded scope"
+                            (ai-code-verify--persisted-freshness record state)))
+    (should (string-match-p "changed"
+                            (ai-code-verify--persisted-freshness
+                             record (plist-put (copy-sequence state) :head
+                                               (make-string 40 ?d)))))
+    (should (string-match-p "unknown"
+                            (ai-code-verify--persisted-freshness
+                             record (plist-put (copy-sequence state) :unsaved
+                                               '(("/tmp/repo/a" . 1))))))
+    (should (string-match-p "unknown"
+                            (ai-code-verify--persisted-freshness
+                             record (list :root "/tmp/other/" :error "missing"))))
+    (should-not (ai-code-verify--persisted-freshness "Old task without records" state))
+    (should (string-match-p "unknown"
+                            (ai-code-verify--persisted-freshness
+                             "- Verification identity v1: not-json" state)))))
+
 (provide 'test_ai-code-verify)
 
 ;;; test_ai-code-verify.el ends here
