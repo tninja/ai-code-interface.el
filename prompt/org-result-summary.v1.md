@@ -105,7 +105,13 @@ worktree/branch and HEAD commit SHA, plus task-specific commits or PR URLs only 
 verified, distinguishing committed code from current staged/unstaged edits; for a remote
 PR, record its fetched head SHA, not local HEAD; (3) verification commands, actual
 results, CI or deployment evidence, and date/environment when known; (4) missing tests,
-uncertainties or unfinished work. If this task changed code, read Git and existing
+uncertainties or unfinished work. Associate each material check with the source state
+actually examined (checkout, base/head and staged/unstaged fingerprints when
+established), requirement scope and artifact reference. If the source state changed
+since a check, mark its result historical unless applicability is established.
+Do not substitute the prompt-send observation or current HEAD for the state actually
+tested; identify missing identity or evidence explicitly. Keep this in ordinary
+concise Org notes, not a separate record format. If this task changed code, read Git and existing
 records after the work is complete to establish these facts. Do not invent hashes, PR
 links, test results, or claim passing checks that were not run. Do not attribute
 repository-wide changes from other tasks or sessions to this task. If there are no
@@ -115,24 +121,3 @@ issues child headings); do not create another catalog or
 change human-authored requirements. This is a writeback formatting instruction only: it
 does not authorize extra tests, code edits, Git mutations, or early notes in a read-only
 Verify discussion.
-
-
-## Local Verify identity for later comparison
-
-When the completed local Verify discussion actually established the examined
-checkout and final source state, append one machine-readable list item within
-its Verification child heading (one line, no code fence):
-
-- Verification identity v1: {"checkout":"/absolute/canonical/checkout/","head":"full Git object ID","staged":"64 hex SHA-256","unstaged":"64 hex SHA-256","status":"64 hex SHA-256"}
-
-The example values above are placeholders, never actual evidence. Use the
-canonical checkout path (including its trailing directory separator) and exact
-raw Git output fingerprint procedure supplied by Verify; hash the full raw Git
-status output as specified by Verify as well. Record the identity of the state
-actually examined, rechecked at completion, not the initial Compose observation.
-If the state changed without re-verification, any identity field is unavailable,
-or relevant unsaved content exists, omit the item and describe the limitation
-in prose. Do not emit this local marker for remote PR verification. Keep
-base/head, actual checks, results and coverage in normal prose; the identity is
-not an attestation of correctness. This item is part of the existing opt-in
-summary, not a separate write.
