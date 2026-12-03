@@ -222,7 +222,8 @@
                         "original linked issues" "AI summaries"
                         "end-to-end tests" "integration or unit"
                         "test-only fixtures" "original requirement/reference"
-                        "exact commands"))
+                        "exact commands" "reuse existing tests"
+                        "rerun stale checks" "missing behavior"))
           (should (string-match-p (regexp-quote part) prompt)))))))
 
 (ert-deftest ai-code-test-acceptance-prompt-no-input-uses-org-context ()
@@ -796,19 +797,6 @@
          nil)
         (should (string-match-p "easy to understand"
                                 captured-read-string-initial-input))))))
-
-(ert-deftest ai-code-test-acceptance-test-prioritizes-evidence-gap ()
-  "Acceptance tests target missing evidence rather than duplicate coverage."
-  (with-temp-buffer
-    (cl-letf (((symbol-function 'ai-code--session-project-root)
-               (lambda () "/tmp/"))
-              ((symbol-function 'ai-code--get-context-files-string)
-               (lambda () nil))
-              ((symbol-function 'ai-code--acceptance-test-task-references)
-               (lambda () nil)))
-      (let ((prompt (ai-code--acceptance-test-prompt "Required behavior" nil nil nil)))
-        (should (string-match-p "highest-value evidence gap" prompt))
-        (should (string-match-p "Do not duplicate a current, relevant test" prompt))))))
 
 (provide 'test_ai-code-agile)
 ;;; test_ai-code-agile.el ends here
