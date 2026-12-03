@@ -115,3 +115,24 @@ issues child headings); do not create another catalog or
 change human-authored requirements. This is a writeback formatting instruction only: it
 does not authorize extra tests, code edits, Git mutations, or early notes in a read-only
 Verify discussion.
+
+
+## Local Verify identity for later comparison
+
+When the completed local Verify discussion actually established the examined
+checkout and final source state, append one machine-readable list item within
+its Verification child heading (one line, no code fence):
+
+- Verification identity v1: {"checkout":"/absolute/canonical/checkout/","head":"full Git object ID","staged":"64 hex SHA-256","unstaged":"64 hex SHA-256","status":"64 hex SHA-256"}
+
+The example values above are placeholders, never actual evidence. Use the
+canonical checkout path (including its trailing directory separator) and exact
+raw Git output fingerprint procedure supplied by Verify; hash the full raw Git
+status output as specified by Verify as well. Record the identity of the state
+actually examined, rechecked at completion, not the initial Compose observation.
+If the state changed without re-verification, any identity field is unavailable,
+or relevant unsaved content exists, omit the item and describe the limitation
+in prose. Do not emit this local marker for remote PR verification. Keep
+base/head, actual checks, results and coverage in normal prose; the identity is
+not an attestation of correctness. This item is part of the existing opt-in
+summary, not a separate write.
