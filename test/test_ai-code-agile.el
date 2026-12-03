@@ -222,7 +222,8 @@
                         "original linked issues" "AI summaries"
                         "end-to-end tests" "integration or unit"
                         "test-only fixtures" "original requirement/reference"
-                        "exact commands"))
+                        "exact commands" "reuse existing tests"
+                        "rerun stale checks" "missing behavior"))
           (should (string-match-p (regexp-quote part) prompt)))))))
 
 (ert-deftest ai-code-test-acceptance-prompt-no-input-uses-org-context ()
