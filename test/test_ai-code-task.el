@@ -569,7 +569,9 @@
                           "why/when to revisit" "including but not limited"
                           "Do not replace source references"
                           "Splunk log" "SPL/query" "absolute time range"
-                          "cannot be accessed" "not independent proof"))
+                          "cannot be accessed" "not independent proof"
+                          "recorded source state" "potentially stale"
+                          "applicability is unknown"))
       (should (string-match-p (regexp-quote instruction) prompt)))
     (should (< (string-match (regexp-quote "** References\n") prompt)
                (string-match (regexp-quote "** Goal and Acceptance Criteria\n") prompt)))
