@@ -713,10 +713,10 @@
   (with-temp-buffer
     (let ((verify (ai-code-verify--prompt "Current branch: feature" "Fix bug" nil))
           (deploy (ai-code-verify--document-prompt "/tmp/verify.org" nil nil nil)))
-      (should (string-match-p "highest-value next check" verify))
-      (should (string-match-p "stale or indirect evidence" verify))
-      (should (string-match-p "highest-value deployment gap" deploy))
-      (should (string-match-p "do not repeat a current, relevant check" deploy)))))
+      (should (string-match-p "most important evidence gap" verify))
+      (should (string-match-p "reuse current relevant evidence" verify))
+      (should (string-match-p "environment-specific evidence gaps" deploy))
+      (should (string-match-p "reuse current evidence" deploy)))))
 
 (provide 'test_ai-code-verify)
 
