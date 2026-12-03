@@ -87,7 +87,9 @@ Return (CAPTURED-PROMPT DIFF-CALLED)."
                           "confidence"
                           "Pre-existing"
                           "needs confirmation"
-                          "no actionable findings"))
+                          "no actionable findings"
+                          "prior findings" "same PR" "old and current base/head"
+                          "affected paths" "full review" "historical evidence"))
         (should (string-match-p (regexp-quote required) prompt)))
       (should (string-match-p
                (regexp-quote "https://github.com/acme/demo/pull/123")
@@ -1000,16 +1002,6 @@ branch as the PR base."
         (ai-code-pull-or-review-diff-file)
         (should-not (string-match-p "Local Context:" captured-prompt))
         (should (string-suffix-p "\n\n**Requirement**: " captured-prompt))))))
-
-(ert-deftest ai-code-test-review-pr-incremental-evidence ()
-  "Review can reuse exact prior evidence without assuming it is current."
-  (let ((prompt (ai-code--build-pr-review-init-prompt
-                 'gh-cli "https://github.com/acme/demo/pull/123")))
-    (dolist (phrase '("Incremental re-review" "same PR"
-                      "previous reviewed head" "full review"
-                      "affected callers" "historical"
-                      "resolved, open, or unconfirmed"))
-      (should (string-match-p (regexp-quote phrase) prompt)))))
 
 (provide 'test_ai-code-github)
 
