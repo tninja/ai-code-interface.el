@@ -711,17 +711,15 @@ previewed."
         (ai-code-ghostel-image-preview--linkify-region
          (car region) (cdr region))))))
 
-(defun ai-code-ghostel-image-preview--tail-has-image-p (window)
-  "Return non-nil when WINDOW's tail to `point-max' contains an image."
-  (let ((start (max (point-min) (window-start window)))
-        (end (point-max)))
-    (or (cl-some
-         (lambda (overlay)
-           (or (overlay-get overlay 'ai-code-session-image-preview)
-               (overlay-get overlay 'ghostel-kitty)))
-         (overlays-in start end))
-        (and (< start end)
-             (text-property-not-all start end 'ghostel-kitty nil)))))
+(defun ai-code-ghostel-image-preview--region-has-image-p (start end)
+  "Return non-nil when START..END contains a preview or Kitty image."
+  (or (cl-some
+       (lambda (overlay)
+         (or (overlay-get overlay 'ai-code-session-image-preview)
+             (overlay-get overlay 'ghostel-kitty)))
+       (overlays-in start end))
+      (and (< start end)
+           (text-property-not-all start end 'ghostel-kitty nil))))
 
 (defun ai-code-ghostel-image-preview--window-pixel-anchor-state (window)
   "Return WINDOW's pixel follow state as `following' or `preserve'."
@@ -730,12 +728,24 @@ previewed."
          (vscroll (max 0 (or (window-vscroll window t) 0)))
          (limit (and (> body-height 0) (> line-height 0)
                      (+ body-height line-height vscroll)))
+         (start (max (point-min) (window-start window)))
+         ;; Rows past SCAN-END cannot change the verdict: the first
+         ;; `limit'/`line-height' + 1 image-free rows already exceed `limit'.
+         ;; Bounding the scan keeps far-scrolled windows from walking the
+         ;; whole scrollback tail on every redraw.
+         (scan-end
+          (and limit
+               (save-excursion
+                 (goto-char start)
+                 (forward-line (1+ (/ limit line-height)))
+                 (point))))
          (pure-text-tail
           (and limit
-               (not (ai-code-ghostel-image-preview--tail-has-image-p window))))
+               (not (ai-code-ghostel-image-preview--region-has-image-p
+                     start scan-end))))
          (lines
           (and pure-text-tail
-               (count-lines (window-start window) (point-max)))))
+               (count-lines start scan-end))))
     (cond
      ((not limit) 'preserve)
      ;; Every buffer row takes at least `line-height' pixels, so a tail with

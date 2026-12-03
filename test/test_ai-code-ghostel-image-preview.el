@@ -1514,5 +1514,34 @@ pull point back into the old view, undoing the jump."
                'preserve))
           (should-not pixel-called))))))
 
+(ert-deftest test-ai-code-ghostel-image-preview--pixel-anchor-state-bounds-scrollback-scan ()
+  "Far-scrolled tails should scan only enough rows to exceed `limit'."
+  (save-window-excursion
+    (with-temp-buffer
+      (let ((window (selected-window))
+            (original-count-lines (symbol-function 'count-lines))
+            pixel-called
+            max-count-end)
+        (dotimes (index 2000)
+          (insert (format "row %04d\n" index)))
+        ;; A Kitty image far below the viewport must not force a pixel pass.
+        (put-text-property (- (point-max) 20) (- (point-max) 10)
+                           'ghostel-kitty t)
+        (set-window-buffer window (current-buffer))
+        (set-window-start window (point-min))
+        (cl-letf (((symbol-function 'window-text-pixel-size)
+                   (lambda (&rest _args)
+                     (setq pixel-called t)
+                     '(100 . 100)))
+                  ((symbol-function 'count-lines)
+                   (lambda (start end &rest args)
+                     (setq max-count-end (max (or max-count-end 0) end))
+                     (apply original-count-lines start end args))))
+          (should
+           (eq (ai-code-ghostel-image-preview--window-pixel-anchor-state window)
+               'preserve))
+          (should-not pixel-called)
+          (should (< max-count-end (/ (point-max) 2))))))))
+
 (provide 'test-ai-code-ghostel-image-preview)
 ;;; test_ai-code-ghostel-image-preview.el ends here
