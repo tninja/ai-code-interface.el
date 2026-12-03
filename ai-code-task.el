@@ -27,6 +27,7 @@
 (declare-function ai-code--confirm-and-send "ai-code-input")
 (declare-function ai-code-current-backend-label "ai-code-backends" ())
 (declare-function ai-code--set-session-project-root "ai-code-utils" (root))
+(declare-function ai-code-verify--resume-freshness "ai-code-verify" (text root))
 
 ;;;###autoload
 (defcustom ai-code-task-use-gptel-filename nil
@@ -482,7 +483,12 @@ development.  No previous checkpoint or old AI session is required."
          (content (ai-code--agent-handoff-read-file-or-buffer task-file))
          (metadata (ai-code--task-resume-metadata content))
          (root (ai-code--task-resume-root metadata))
-         (snapshot (ai-code--task-git-snapshot root metadata)))
+         (snapshot (ai-code--task-git-snapshot root metadata))
+         (freshness (when (string-search "- Verification identity v1: " content)
+                      (require 'ai-code-verify)
+                      (ai-code-verify--resume-freshness content root))))
+    (when freshness
+      (setq snapshot (concat snapshot "\n\n" freshness)))
     (with-current-buffer (find-file-noselect task-file)
       (ai-code--set-session-project-root root)
       (let ((default-directory (file-name-as-directory root))
