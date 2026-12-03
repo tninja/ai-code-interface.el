@@ -797,5 +797,18 @@
         (should (string-match-p "easy to understand"
                                 captured-read-string-initial-input))))))
 
+(ert-deftest ai-code-test-acceptance-test-prioritizes-evidence-gap ()
+  "Acceptance tests target missing evidence rather than duplicate coverage."
+  (with-temp-buffer
+    (cl-letf (((symbol-function 'ai-code--session-project-root)
+               (lambda () "/tmp/"))
+              ((symbol-function 'ai-code--get-context-files-string)
+               (lambda () nil))
+              ((symbol-function 'ai-code--acceptance-test-task-references)
+               (lambda () nil)))
+      (let ((prompt (ai-code--acceptance-test-prompt "Required behavior" nil nil nil)))
+        (should (string-match-p "highest-value evidence gap" prompt))
+        (should (string-match-p "Do not duplicate a current, relevant test" prompt))))))
+
 (provide 'test_ai-code-agile)
 ;;; test_ai-code-agile.el ends here
