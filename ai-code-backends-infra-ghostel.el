@@ -75,7 +75,6 @@ enabled by default because it widens the terminal's local resource access."
 (defvar ghostel-kitty-graphics-mediums)
 (defvar ghostel-glyph-scale-floor)
 (defvar ghostel-readonly-default-mode)
-(defvar ghostel-mark-activation-input-mode)
 (defvar ghostel-point-leave-input-mode)
 (defvar ghostel--term)
 (defvar ghostel-use-native-pty)
@@ -174,25 +173,19 @@ This is disabled by default because it can make interactive echo feel laggy."
 Ghostel's default `copy' mode pauses terminal redraws whenever a mouse click,
 drag selection, or mark activation enters read-only mode, hiding final AI CLI
 output until the next keystroke.  `emacs' enters `ghostel-emacs-mode' instead:
-the buffer still becomes read-only so mouse drag, `M-w', system copy, and Evil
-yank copy text normally, while terminal output continues rendering live.
-Explicit `ghostel-copy-mode' (`C-c C-t') still freezes output on demand.
-nil leaves Ghostel's own setting untouched."
+the buffer still becomes read-only so `M-w' and system copy work, while
+terminal output continues rendering live.  Trade-off: output that repaints
+the selected rows deactivates the selection, so a selection inside the live
+viewport may vanish while the AI is still writing; selections in scrollback
+are unaffected.  For a stable selection during output, use the explicit
+`ghostel-copy-mode' command, which still freezes output on demand.
+nil leaves Ghostel's own setting untouched.
+
+Evil users who want visual state to own selection should enable
+`evil-ghostel-mode'."
   :type '(choice (const :tag "Use Ghostel's setting" nil)
                  (const :tag "Live read-only (Emacs mode)" emacs)
                  (const :tag "Frozen read-only (Copy mode)" copy))
-  :group 'ai-code-backends-infra)
-
-(defcustom ai-code-backends-infra-ghostel-inhibit-evil-mark-readonly t
-  "Keep Ghostel in `semi-char' mode when Evil visual state activates mark.
-
-When Evil is active without `evil-ghostel-mode', pressing `v' or `V' activates
-the region and triggers Ghostel's `activate-mark-hook' read-only switch,
-leaving the session out of `semi-char' after `evil-yank' (`y') finishes.
-Non-nil sets `ghostel-mark-activation-input-mode' to nil when Evil is active;
-the active region still pauses Ghostel auto-scroll during selection and `y'
-copies cleanly."
-  :type 'boolean
   :group 'ai-code-backends-infra)
 
 (defcustom ai-code-backends-infra-ghostel-glyph-scale-floor 1.0
@@ -869,11 +862,7 @@ plain-link detection asynchronous so restoration runs first."
   "Keep read-only selections from freezing live Ghostel output."
   (when ai-code-backends-infra-ghostel-readonly-mode
     (setq-local ghostel-readonly-default-mode
-                ai-code-backends-infra-ghostel-readonly-mode))
-  (when (and ai-code-backends-infra-ghostel-inhibit-evil-mark-readonly
-             (or (bound-and-true-p evil-local-mode)
-                 (bound-and-true-p evil-mode)))
-    (setq-local ghostel-mark-activation-input-mode nil)))
+                ai-code-backends-infra-ghostel-readonly-mode)))
 
 (defun ai-code-backends-infra-ghostel--configure-image-support ()
   "Configure Ghostel image support for the current AI Code session."

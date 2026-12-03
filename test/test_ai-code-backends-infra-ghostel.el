@@ -327,10 +327,11 @@
         (ai-code-backends-infra--configure-ghostel-buffer))
       (should-not (local-variable-p 'ghostel-readonly-default-mode)))))
 
-(ert-deftest test-ai-code-backends-infra-ghostel-inhibits-evil-mark-readonly ()
-  "Evil visual mark activation should keep Ghostel sessions in `semi-char'."
-  (let ((ai-code-backends-infra-ghostel-inhibit-evil-mark-readonly t)
-        (ghostel-mark-activation-input-mode 'default))
+(ert-deftest test-ai-code-backends-infra-ghostel-keeps-mark-activation-under-evil ()
+  "Evil sessions should keep Ghostel's mark-activation read-only switch.
+Evil users in Emacs state rely on it: `C-x h' then `M-w' must copy instead of
+sending ESC-w to the terminal.  `evil-ghostel-mode' owns the Evil opt-out."
+  (let ((ghostel-mark-activation-input-mode 'default))
     (with-temp-buffer
       (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
       (setq-local evil-local-mode t)
@@ -339,19 +340,8 @@
                 ((symbol-function 'ai-code-backends-infra--install-navigation-cursor-sync)
                  #'ignore))
         (ai-code-backends-infra--configure-ghostel-buffer))
-      (should (local-variable-p 'ghostel-mark-activation-input-mode))
-      (should-not ghostel-mark-activation-input-mode))
-    ;; Non-Evil buffers keep Ghostel's mark-activation trigger so `C-SPC' + `M-w'
-    ;; enters live `emacs' read-only mode.
-    (with-temp-buffer
-      (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
-      (setq-local evil-local-mode nil)
-      (cl-letf (((symbol-function 'ai-code-backends-infra--configure-session-input-shortcuts)
-                 #'ignore)
-                ((symbol-function 'ai-code-backends-infra--install-navigation-cursor-sync)
-                 #'ignore))
-        (ai-code-backends-infra--configure-ghostel-buffer))
-      (should-not (local-variable-p 'ghostel-mark-activation-input-mode)))))
+      (should-not (local-variable-p 'ghostel-mark-activation-input-mode))
+      (should (eq ghostel-mark-activation-input-mode 'default)))))
 
 (ert-deftest test-ai-code-backends-infra-ghostel-navigation-mode-p-recognizes-emacs-mode ()
   "Navigation-mode checks should cover both `copy' and live `emacs' modes."
