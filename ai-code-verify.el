@@ -9,8 +9,6 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'json)
-(require 'seq)
 (require 'org)
 (require 'subr-x)
 (require 'magit)
@@ -52,7 +50,11 @@ This rule is not a filesystem or backend permission boundary.")
    "test ran. Before final conclusions or the optional Org result summary, "
    "recheck the examined source state; for a PR re-fetch its base/head metadata. "
    "If it changed, label earlier evidence historical and investigate the "
-   "new delta before extending conclusions. Record the actual reviewed "
+   "new delta before extending conclusions. For prior verification evidence "
+   "in the supplied context, compare its recorded source state, requirements "
+   "and environment with the actual target using read-only inspection. Reuse "
+   "only demonstrably applicable evidence; if applicability is unknown, "
+   "state what needs rechecking. Record the actual reviewed "
    "identifiers and evidence scope in the optional Org result summary. If identity or "
    "freshness cannot be established, label it unverified. Never substitute "
    "local HEAD for a remote PR head.")
@@ -126,85 +128,6 @@ must recheck their actual source state before concluding a review."
        (cl-every (lambda (key) (equal (plist-get before key) (plist-get after key)))
                  '(:root :head :staged :unstaged :status :unsaved))))
 
-
-(defconst ai-code-verify--identity-record-prefix "- Verification identity v1: "
-  "Prefix of an agent-recorded local verification identity in Org notes.")
-
-(defun ai-code-verify--identity-records (text)
-  "Extract up to five recent identity records from TEXT without evaluating it.
-Malformed records are retained as nil, so they cannot look current."
-  (let (records)
-    (dolist (line (split-string (or text "") "\n"))
-      (when (string-prefix-p ai-code-verify--identity-record-prefix
-                             (string-trim-left line))
-        (let ((payload (substring (string-trim-left line)
-                                  (length ai-code-verify--identity-record-prefix))))
-          (push (when (< (length payload) 8192)
-                  (condition-case nil
-                      (json-parse-string payload :object-type 'alist)
-                    (error nil)))
-                records))))
-    (seq-take records 5)))
-
-(defun ai-code-verify--identity-hash-p (value &optional git-head)
-  "Return non-nil for a hexadecimal VALUE of the expected length.
-When GIT-HEAD is non-nil, also accept a SHA-1 Git object identifier."
-  (and (stringp value)
-       (or (= (length value) 64)
-           (and git-head (= (length value) 40)))
-       (not (string-match-p "[^[:xdigit:]]" value))))
-
-(defun ai-code-verify--persisted-identity-status (record state)
-  "Compare agent-recorded RECORD against local STATE, never a test verdict."
-  (if (not (and (listp record) (consp (car record))
-                (stringp (alist-get 'checkout record))
-                (ai-code-verify--identity-hash-p (alist-get 'head record) t)
-                (cl-every (lambda (key)
-                            (ai-code-verify--identity-hash-p (alist-get key record)))
-                          '(staged unstaged status))
-                (not (plist-get state :error))
-                (stringp (plist-get state :root))
-                (string-equal (alist-get 'checkout record) (plist-get state :root))
-                (ai-code-verify--identity-hash-p (plist-get state :head) t)
-                (ai-code-verify--identity-hash-p (plist-get state :staged))
-                (ai-code-verify--identity-hash-p (plist-get state :unstaged))
-                (stringp (plist-get state :status))
-                (not (plist-get state :unsaved))))
-      "unknown (invalid identity, different checkout, or unavailable/unsaved state)"
-    (if (and (equal (alist-get 'head record) (plist-get state :head))
-             (equal (alist-get 'staged record) (plist-get state :staged))
-             (equal (alist-get 'unstaged record) (plist-get state :unstaged))
-             (equal (alist-get 'status record)
-                    (secure-hash 'sha256 (plist-get state :status))))
-        "unchanged within recorded scope"
-      "changed; earlier evidence may be stale")))
-
-(defun ai-code-verify--persisted-freshness (text state)
-  "Describe recent recorded identities in TEXT compared with STATE.
-Return nil when no records exist.  This compares agent-reported identities,
-not test results, and excludes untracked, ignored and unsaved contents."
-  (when-let ((records (ai-code-verify--identity-records text)))
-    (concat
-     "Historical verification identities (agent-recorded; not proof of a check):\n"
-     (mapconcat
-      (lambda (record)
-        (format "- %s: %s"
-                (if (and (listp record) (consp (car record))
-                         (ai-code-verify--identity-hash-p (alist-get 'head record) t))
-                    (substring (alist-get 'head record) 0 12)
-                  "unusable record")
-                (ai-code-verify--persisted-identity-status record state)))
-      records "\n")
-     "\nScope: tracked Git patches and status only; excludes untracked, ignored, "
-     "unsaved and submodule contents. Recheck actual requirements, base and "
-     "test/environment evidence; identity equality is not verification.\n")))
-
-(defun ai-code-verify--resume-freshness (text root)
-  "Compare recorded identities in TEXT to ROOT only when records exist."
-  (when (ai-code-verify--identity-records text)
-    (ai-code-verify--persisted-freshness
-     text (ai-code-verify--capture-code-state root))))
-
 (defun ai-code-verify--code-state-text (state)
   "Format code observation STATE with its explicit coverage limits."
   (concat
@@ -229,8 +152,6 @@ not test results, and excludes untracked, ignored and unsaved contents."
    (format "git --no-optional-locks -c core.fsmonitor=false diff [--cached] %s -- "
            (mapconcat #'identity ai-code-verify--diff-arguments " "))
    "(include --cached for staged; omit it for unstaged). "
-   "For status, hash raw stdout of git --no-optional-locks -c core.fsmonitor=false "
-   "status --porcelain=v1 --untracked-files=normal --ignore-submodules=none. "
    "Use M-x ai-code-verify-check-code-state in the invoking buffer to "
    "compare with this observation; preserve these identifiers and scope "
    "alongside the actual comparison base/head in the optional Org result summary."))
@@ -438,13 +359,12 @@ description, and CONTEXT is selected editor text or an Org subtree."
     "implementation as separate actions. If requested, provide a final "
     "assessment that distinguishes demonstrated behavior from uncertainty.")))
 
-(defun ai-code-verify--confirm-and-send (prompt &optional code-state context)
+(defun ai-code-verify--confirm-and-send (prompt &optional code-state)
   "Let the user edit the complete Verify PROMPT, then send if accepted.
 Always append mandatory read-only and original-source rules after editing.
 Cancellation does not send anything or update task or repository state.
 When CODE-STATE is supplied, reobserve that checkout after Compose and
-remember it in the invoking buffer only after the prompt is actually sent.
-CONTEXT may contain earlier agent-recorded verification identities."
+remember it in the invoking buffer only after the prompt is actually sent."
   (let* ((origin (current-buffer))
          current
          (sent
@@ -464,8 +384,7 @@ CONTEXT may contain earlier agent-recorded verification identities."
                        (concat "\n\nCurrent code observation after Compose (supersedes the initial observation):\n"
                                (unless (ai-code-verify--same-code-state-p code-state current)
                                  "Code changed while Compose was open, or its identity is unavailable.\n")
-                               (ai-code-verify--code-state-text current)
-                               (ai-code-verify--persisted-freshness context current)))
+                               (ai-code-verify--code-state-text current)))
                      ai-code-verify--mandatory-read-only-suffix
                      ai-code-verify--mandatory-source-rule)))))
     ;; Sending selects the session window, so store in the invoking buffer.
@@ -513,8 +432,7 @@ without changing code, PR metadata, or Org task state."
       (ai-code-verify--confirm-and-send
        (ai-code-verify--prompt target-scope requirements context)
        (when (eq target 'branch)
-         (ai-code-verify--capture-code-state (ai-code--git-root)))
-       context))))
+         (ai-code-verify--capture-code-state (ai-code--git-root)))))))
 
 (defun ai-code-verify--document-prompt (file environment context documents)
   "Build a prompt asking the AI to write and run a deployment verification doc.
