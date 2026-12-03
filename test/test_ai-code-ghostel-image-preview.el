@@ -1362,5 +1362,186 @@ pull point back into the old view, undoing the jump."
         (when (buffer-live-p buffer)
           (kill-buffer buffer))))))
 
+(ert-deftest test-ai-code-ghostel-image-preview--capture-preview-state-skips-layout-without-previews ()
+  "Preview state capture should not compute layout regions without previews."
+  (with-temp-buffer
+    (insert "plain prompt row\n")
+    (let (layout-called)
+      (cl-letf (((symbol-function
+                  'ai-code-ghostel-image-preview--layout-regions)
+                 (lambda ()
+                   (setq layout-called t)
+                   (list (cons (point-min) (point-max))))))
+        (should (equal (ai-code-ghostel-image-preview--capture-preview-state)
+                       '(:signatures nil :snapshots nil)))
+        (should-not layout-called)))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--layout-regions-skips-visible-region-inside-render ()
+  "Windows starting inside `render-region' should skip `visible-region'."
+  (let ((buffer (generate-new-buffer " *ghostel layout subset test*"))
+        visible-calls)
+    (unwind-protect
+        (save-window-excursion
+          (set-window-buffer (selected-window) buffer)
+          (with-current-buffer buffer
+            (dotimes (index 80)
+              (insert (format "row %02d\n" index)))
+            (goto-char (point-min))
+            (forward-line 40)
+            (let ((render-start (point)))
+              (set-window-start (selected-window)
+                                (save-excursion
+                                  (forward-line 5)
+                                  (point)))
+              (cl-letf (((symbol-function
+                          'ai-code-ghostel-image-preview--render-region)
+                         (lambda () (cons render-start (point-max))))
+                        ((symbol-function
+                          'ai-code-ghostel-image-preview--visible-region)
+                         (lambda (window)
+                           (push window visible-calls)
+                           (cons (window-start window) (point-max)))))
+                (should (equal (ai-code-ghostel-image-preview--layout-regions)
+                               (list (cons render-start (point-max)))))
+                (should-not visible-calls)
+                ;; Scrolled above `render-start', `visible-region' is consulted.
+                (set-window-start (selected-window) (point-min))
+                (should (equal (ai-code-ghostel-image-preview--layout-regions)
+                               (list (cons (point-min) (point-max)))))
+                (should (equal visible-calls (list (selected-window))))))))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--unchanged-redraw-skips-refresh-scan ()
+  "Declined redraws that leave text and previews untouched should skip refresh."
+  (let ((buffer (generate-new-buffer " *ghostel declined redraw test*"))
+        refresh-called)
+    (unwind-protect
+        (with-current-buffer buffer
+          (insert "❯ typing\n")
+          (setq-local ai-code-ghostel-image-preview-mode t)
+          (cl-letf (((symbol-function
+                      'ai-code-ghostel-image-preview--refresh-render-region)
+                     (lambda () (setq refresh-called t))))
+            (ai-code-ghostel-image-preview--redraw-now-around
+             (lambda (_target &rest _args) nil)
+             buffer))
+          (should-not refresh-called))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--plain-text-redraw-skips-strict-linkify ()
+  "Plain-text keystroke redraws without image clues should skip strict scans."
+  (let ((buffer (generate-new-buffer " *ghostel plain typing test*"))
+        strict-called)
+    (unwind-protect
+        (with-current-buffer buffer
+          (insert "❯ hello")
+          (setq-local ai-code-ghostel-image-preview-mode t)
+          (cl-letf (((symbol-function 'ghostel--viewport-start)
+                     (lambda () (point-min)))
+                    ((symbol-function
+                      'ai-code-session-link--linkify-inhibited-p)
+                     (lambda (&optional _buffer) nil))
+                    ((symbol-function
+                      'ai-code-session-link--linkify-strict-image-preview-region)
+                     (lambda (_start _end) (setq strict-called t))))
+            (ai-code-ghostel-image-preview--redraw-now-around
+             (lambda (target &rest _args)
+               (with-current-buffer target
+                 (goto-char (point-max))
+                 (insert " world\n")))
+             buffer))
+          (should-not strict-called))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--reconcile-removes-collapsed-scrollback-overlays ()
+  "Zero-width preview overlays collapsed at `point-min' should be cleaned up."
+  (with-temp-buffer
+    (insert "row 1\nrow 2\n")
+    (let ((collapsed (make-overlay (point-min) (point-min)))
+          (live (make-overlay 1 6)))
+      (overlay-put collapsed 'ai-code-session-image-preview t)
+      (overlay-put live 'ai-code-session-image-preview t)
+      (ai-code-ghostel-image-preview--reconcile-preview-state
+       (list :signatures nil
+             :snapshots (list (list :overlay live :start 1 :end 6))))
+      (should-not (overlay-buffer collapsed))
+      (should (eq (overlay-buffer live) (current-buffer))))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--capture-window-state-skips-pos-visible-when-following ()
+  "Windows already following by pixel state should skip `pos-visible-in-window-p'."
+  (save-window-excursion
+    (with-temp-buffer
+      (let ((window (selected-window))
+            pos-visible-called)
+        (insert "output\n❯ ")
+        (set-window-buffer window (current-buffer))
+        (set-window-point window (point-max))
+        (setq-local ghostel--cursor-char-pos (point-max))
+        (cl-letf (((symbol-function
+                    'ai-code-ghostel-image-preview--window-pixel-anchor-state)
+                   (lambda (_window) 'following))
+                  ((symbol-function 'pos-visible-in-window-p)
+                   (lambda (&rest _args)
+                     (setq pos-visible-called t)
+                     t)))
+          (let ((state
+                 (ai-code-ghostel-image-preview--capture-window-state window)))
+            (unwind-protect
+                (progn
+                  (should (eq (plist-get state :intent) 'following))
+                  (should-not pos-visible-called))
+              (ai-code-ghostel-image-preview--release-window-state state))))))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--pixel-anchor-state-fast-paths-scrolled-text ()
+  "Pure-text scrollback tails exceeding `limit' should skip pixel measurement."
+  (save-window-excursion
+    (with-temp-buffer
+      (let ((window (selected-window))
+            pixel-called)
+        (dotimes (index 200)
+          (insert (format "row %03d\n" index)))
+        (set-window-buffer window (current-buffer))
+        (set-window-start window (point-min))
+        (cl-letf (((symbol-function 'window-text-pixel-size)
+                   (lambda (&rest _args)
+                     (setq pixel-called t)
+                     '(100 . 100))))
+          (should
+           (eq (ai-code-ghostel-image-preview--window-pixel-anchor-state window)
+               'preserve))
+          (should-not pixel-called))))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--pixel-anchor-state-bounds-scrollback-scan ()
+  "Far-scrolled tails should scan only enough rows to exceed `limit'."
+  (save-window-excursion
+    (with-temp-buffer
+      (let ((window (selected-window))
+            (original-count-lines (symbol-function 'count-lines))
+            pixel-called
+            max-count-end)
+        (dotimes (index 2000)
+          (insert (format "row %04d\n" index)))
+        ;; A Kitty image far below the viewport must not force a pixel pass.
+        (put-text-property (- (point-max) 20) (- (point-max) 10)
+                           'ghostel-kitty t)
+        (set-window-buffer window (current-buffer))
+        (set-window-start window (point-min))
+        (cl-letf (((symbol-function 'window-text-pixel-size)
+                   (lambda (&rest _args)
+                     (setq pixel-called t)
+                     '(100 . 100)))
+                  ((symbol-function 'count-lines)
+                   (lambda (start end &rest args)
+                     (setq max-count-end (max (or max-count-end 0) end))
+                     (apply original-count-lines start end args))))
+          (should
+           (eq (ai-code-ghostel-image-preview--window-pixel-anchor-state window)
+               'preserve))
+          (should-not pixel-called)
+          (should (< max-count-end (/ (point-max) 2))))))))
+
 (provide 'test-ai-code-ghostel-image-preview)
 ;;; test_ai-code-ghostel-image-preview.el ends here

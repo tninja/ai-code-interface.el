@@ -54,6 +54,7 @@
 (defvar ai-code-backends-infra--session-terminal-backend)
 (defvar ghostel-inhibit-anchor-functions)
 (defvar ghostel--cursor-char-pos)
+(defvar ghostel--term-cols)
 
 (defconst ai-code-ghostel-image-preview--captured-source-limit 8
   "Maximum number of temporary image sources retained per session.")
@@ -410,16 +411,35 @@ previewed."
       (setq start (line-beginning-position))
       (cons start end))))
 
+(defun ai-code-ghostel-image-preview--buffer-has-preview-p ()
+  "Return non-nil when the current buffer has any local preview overlay."
+  (cl-some
+   (lambda (overlay)
+     (overlay-get overlay 'ai-code-session-image-preview))
+   (overlays-in (point-min) (point-max))))
+
 (defun ai-code-ghostel-image-preview--layout-regions ()
   "Return merged terminal and Emacs-visible image-layout regions."
-  (let ((regions
-         (cons
-          (ai-code-ghostel-image-preview--render-region)
-          (delq nil
-                (mapcar
-                 #'ai-code-ghostel-image-preview--visible-region
-                 (get-buffer-window-list (current-buffer) nil t)))))
-        merged)
+  (let* ((render-region (ai-code-ghostel-image-preview--render-region))
+         (render-start (car render-region))
+         (regions
+          (cons
+           render-region
+           (delq nil
+                 (mapcar
+                  (lambda (window)
+                    ;; `render-region' already spans from `render-start' to
+                    ;; `point-max'.  Skip `visible-region' and its `window-end'
+                    ;; layout walk when WINDOW starts inside that range.
+                    (when (< (save-excursion
+                               (goto-char (max (point-min)
+                                               (window-start window)))
+                               (forward-line -1)
+                               (line-beginning-position))
+                             render-start)
+                      (ai-code-ghostel-image-preview--visible-region window)))
+                  (get-buffer-window-list (current-buffer) nil t)))))
+         merged)
     (dolist (region (sort regions (lambda (left right)
                                     (< (car left) (car right)))))
       (if (and merged (<= (car region) (cdr (car merged))))
@@ -429,39 +449,41 @@ previewed."
 
 (defun ai-code-ghostel-image-preview--capture-preview-state ()
   "Capture semantic preview anchors before Ghostel rewrites terminal rows."
-  (let ((previews
-         (delete-dups
-          (apply
-           #'append
-           (mapcar
-            (lambda (region)
-              (ai-code-ghostel-image-preview--overlays-in-region
-               (car region) (cdr region)))
-            (ai-code-ghostel-image-preview--layout-regions))))))
-    (list
-     :signatures
-     (sort
-      (mapcar
-       (lambda (overlay)
-         (list (overlay-start overlay)
-               (overlay-end overlay)
-               (overlay-get overlay 'ai-code-session-image-display-end)
-               (overlay-get overlay 'ai-code-session-image-file)
-               (overlay-get overlay 'ai-code-session-image-file-signature)
-               (overlay-get overlay 'ai-code-session-image-display-text)
-               (overlay-get overlay 'before-string)
-               (overlay-get overlay 'ai-code-session-image-vertical-margin)
-               (overlay-get overlay 'ai-code-session-image-render-context)))
-       previews)
-      (lambda (left right)
-        (< (car left) (car right))))
-     :snapshots
-     (mapcar
-      (lambda (overlay)
-        (list :overlay overlay
-              :start (overlay-start overlay)
-              :end (overlay-end overlay)))
-      previews))))
+  (if (not (ai-code-ghostel-image-preview--buffer-has-preview-p))
+      '(:signatures nil :snapshots nil)
+    (let ((previews
+           (delete-dups
+            (apply
+             #'append
+             (mapcar
+              (lambda (region)
+                (ai-code-ghostel-image-preview--overlays-in-region
+                 (car region) (cdr region)))
+              (ai-code-ghostel-image-preview--layout-regions))))))
+      (list
+       :signatures
+       (sort
+        (mapcar
+         (lambda (overlay)
+           (list (overlay-start overlay)
+                 (overlay-end overlay)
+                 (overlay-get overlay 'ai-code-session-image-display-end)
+                 (overlay-get overlay 'ai-code-session-image-file)
+                 (overlay-get overlay 'ai-code-session-image-file-signature)
+                 (overlay-get overlay 'ai-code-session-image-display-text)
+                 (overlay-get overlay 'before-string)
+                 (overlay-get overlay 'ai-code-session-image-vertical-margin)
+                 (overlay-get overlay 'ai-code-session-image-render-context)))
+         previews)
+        (lambda (left right)
+          (< (car left) (car right))))
+       :snapshots
+       (mapcar
+        (lambda (overlay)
+          (list :overlay overlay
+                :start (overlay-start overlay)
+                :end (overlay-end overlay)))
+        previews)))))
 
 (defun ai-code-ghostel-image-preview--preview-layout-changed-p (state)
   "Return non-nil when final preview layout differs from captured STATE."
@@ -479,12 +501,24 @@ previewed."
         (/= (overlay-start overlay) (plist-get snapshot :start))
         (/= (overlay-end overlay) (plist-get snapshot :end)))))
 
+(defun ai-code-ghostel-image-preview--any-preview-changed-p (state)
+  "Return non-nil when any preview overlay in STATE changed its anchor."
+  (cl-some #'ai-code-ghostel-image-preview--preview-changed-p
+           (plist-get state :snapshots)))
+
 (defun ai-code-ghostel-image-preview--reconcile-preview-state (state)
   "Reconcile previews from pre-render STATE against final terminal text."
   (dolist (snapshot (plist-get state :snapshots))
     (when (ai-code-ghostel-image-preview--preview-changed-p snapshot)
       (ai-code-session-link--delete-image-preview-overlay
-       (plist-get snapshot :overlay)))))
+       (plist-get snapshot :overlay))))
+  ;; Clean up scrollback preview overlays collapsed to zero width by a full
+  ;; Ghostel buffer erase and rebuild.
+  (dolist (overlay (overlays-in (point-min) (point-max)))
+    (when (and (overlay-get overlay 'ai-code-session-image-preview)
+               (or (not (overlay-buffer overlay))
+                   (>= (overlay-start overlay) (overlay-end overlay))))
+      (ai-code-session-link--delete-image-preview-overlay overlay))))
 
 (defun ai-code-ghostel-image-preview--linkify-region (start end)
   "Rebuild strict local image previews between START and END."
@@ -655,11 +689,37 @@ previewed."
         (ai-code-ghostel-image-preview-schedule-buffer
          (current-buffer))))))
 
+(defun ai-code-ghostel-image-preview--region-needs-refresh-p (start end)
+  "Return non-nil when START..END has previews or image-extension clues."
+  (and (< start end)
+       (or (ai-code-ghostel-image-preview--overlays-in-region start end)
+           (save-excursion
+             (let ((case-fold-search t)
+                   (extension-regexp
+                    (concat "\\.\\(?:"
+                            ai-code-session-link--image-extension-regexp
+                            "\\)")))
+               (goto-char start)
+               (re-search-forward extension-regexp end t))))))
+
 (defun ai-code-ghostel-image-preview--refresh-render-region ()
   "Rebuild image layout in final terminal and Emacs-visible regions."
-  (dolist (region (ai-code-ghostel-image-preview--layout-regions))
-    (ai-code-ghostel-image-preview--linkify-region
-     (car region) (cdr region))))
+  (unless (ai-code-session-link--linkify-inhibited-p)
+    (dolist (region (ai-code-ghostel-image-preview--layout-regions))
+      (when (ai-code-ghostel-image-preview--region-needs-refresh-p
+             (car region) (cdr region))
+        (ai-code-ghostel-image-preview--linkify-region
+         (car region) (cdr region))))))
+
+(defun ai-code-ghostel-image-preview--region-has-image-p (start end)
+  "Return non-nil when START..END contains a preview or Kitty image."
+  (or (cl-some
+       (lambda (overlay)
+         (or (overlay-get overlay 'ai-code-session-image-preview)
+             (overlay-get overlay 'ghostel-kitty)))
+       (overlays-in start end))
+      (and (< start end)
+           (text-property-not-all start end 'ghostel-kitty nil))))
 
 (defun ai-code-ghostel-image-preview--window-pixel-anchor-state (window)
   "Return WINDOW's pixel follow state as `following' or `preserve'."
@@ -668,16 +728,49 @@ previewed."
          (vscroll (max 0 (or (window-vscroll window t) 0)))
          (limit (and (> body-height 0) (> line-height 0)
                      (+ body-height line-height vscroll)))
-         (size
+         (start (max (point-min) (window-start window)))
+         ;; Rows past SCAN-END cannot change the verdict: the first
+         ;; `limit'/`line-height' + 1 image-free rows already exceed `limit'.
+         ;; Bounding the scan keeps far-scrolled windows from walking the
+         ;; whole scrollback tail on every redraw.
+         (scan-end
           (and limit
-               (ignore-errors
-                 (window-text-pixel-size
-                  window (window-start window) (point-max) nil (1+ limit))))))
-    (if (and (consp size)
-             (numberp (cdr size))
-             (<= (cdr size) limit))
-        'following
-      'preserve)))
+               (save-excursion
+                 (goto-char start)
+                 (forward-line (1+ (/ limit line-height)))
+                 (point))))
+         (pure-text-tail
+          (and limit
+               (not (ai-code-ghostel-image-preview--region-has-image-p
+                     start scan-end))))
+         (lines
+          (and pure-text-tail
+               (count-lines start scan-end))))
+    (cond
+     ((not limit) 'preserve)
+     ;; Every buffer row takes at least `line-height' pixels, so a tail with
+     ;; more rows than `limit' can hold is unambiguously scrolled back.
+     ((and pure-text-tail (> (* lines line-height) limit))
+      'preserve)
+     ;; When Ghostel's hard-wrapped columns fit WINDOW without soft-wrapping
+     ;; and no images are in the tail, rows fitting inside `body-height'
+     ;; follow live output without a full pixel-layout pass.
+     ((and pure-text-tail
+           (display-graphic-p (window-frame window))
+           (integerp (bound-and-true-p ghostel--term-cols))
+           (<= ghostel--term-cols (window-body-width window))
+           (<= (* lines line-height) body-height))
+      'following)
+     (t
+      (let ((size
+             (ignore-errors
+               (window-text-pixel-size
+                window (window-start window) (point-max) nil (1+ limit)))))
+        (if (and (consp size)
+                 (numberp (cdr size))
+                 (<= (cdr size) limit))
+            'following
+          'preserve))))))
 
 (defun ai-code-ghostel-image-preview--window-at-live-cursor-p (window)
   "Return non-nil when WINDOW point tracks Ghostel's live cursor.
@@ -794,10 +887,13 @@ non-blank row, and never match blank separator rows against `point-min'."
          (cond
           ((memq window ai-code-ghostel-image-preview--user-scrolled-windows)
            'user-scroll)
+          ((eq (ai-code-ghostel-image-preview--window-pixel-anchor-state window)
+               'following)
+           'following)
           ((ai-code-ghostel-image-preview--window-at-live-cursor-p window)
            'following)
           (t
-           (ai-code-ghostel-image-preview--window-pixel-anchor-state window))))
+           'preserve)))
         (start (window-start window))
         (point (window-point window)))
     (list :window window
@@ -925,6 +1021,7 @@ FUNCTION instead of restoring their pre-transaction positions."
       (if ai-code-ghostel-image-preview--transaction-active
           (funcall function)
         (let* ((ai-code-ghostel-image-preview--transaction-active t)
+               (tick-before (buffer-chars-modified-tick))
                (preview-state
                 (ai-code-ghostel-image-preview--capture-preview-state))
                (window-states
@@ -941,14 +1038,18 @@ FUNCTION instead of restoring their pre-transaction positions."
                 (setq completed t))
             (when completed
               (with-demoted-errors "AI Code image reconciliation error: %S"
-                (when preview-state
-                  (ai-code-ghostel-image-preview--reconcile-preview-state
-                   preview-state))
-                (when refresh
-                  (ai-code-ghostel-image-preview--refresh-render-region))
-                (setq layout-changed
-                      (ai-code-ghostel-image-preview--preview-layout-changed-p
-                       preview-state))))
+                (when (or (not refresh)
+                          (/= tick-before (buffer-chars-modified-tick))
+                          (ai-code-ghostel-image-preview--any-preview-changed-p
+                           preview-state))
+                  (when preview-state
+                    (ai-code-ghostel-image-preview--reconcile-preview-state
+                     preview-state))
+                  (when refresh
+                    (ai-code-ghostel-image-preview--refresh-render-region))
+                  (setq layout-changed
+                        (ai-code-ghostel-image-preview--preview-layout-changed-p
+                         preview-state)))))
             (dolist (state window-states)
               (unwind-protect
                   (with-demoted-errors "AI Code image window restore error: %S"

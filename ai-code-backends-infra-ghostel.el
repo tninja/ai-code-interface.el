@@ -60,6 +60,7 @@ enabled by default because it widens the terminal's local resource access."
 (declare-function ghostel--mode-enabled "ghostel-module" (term mode))
 (declare-function ghostel-cursor-point "ghostel" ())
 (declare-function ghostel-ime-mode "ghostel-ime" (&optional arg))
+(declare-function display-line-numbers-mode "display-line-numbers" (&optional arg))
 (declare-function ai-code-session-link--recent-output-plain-text
                   "ai-code-session-link" (output))
 (declare-function ai-code-session-link--image-preview-enabled-p
@@ -90,7 +91,8 @@ enabled by default because it widens the terminal's local resource access."
   (defvar ghostel--fake-cursor-overlay)
   (defvar ghostel--cursor-char-pos)
   (defvar ghostel--input-mode)
-  (defvar ghostel--repainted-region))
+  (defvar ghostel--repainted-region)
+  (defvar display-line-numbers-mode))
 
 (defconst ai-code-backends-infra-ghostel--editor-command
   "ai-code-editor-viewport"
@@ -188,6 +190,24 @@ in copy mode and hide new output until the next key.  Non-nil sets
   :type 'boolean
   :group 'ai-code-backends-infra)
 
+(defcustom ai-code-backends-infra-ghostel-inhibit-bidi t
+  "Disable bidirectional text reordering in AI Code Ghostel sessions.
+
+Terminal grids and TUI box-drawing frames render left-to-right; turning off
+bidirectional scanning and the bidirectional parentheses algorithm speeds up
+window pixel measurements and redisplay on large scrollbacks."
+  :type 'boolean
+  :group 'ai-code-backends-infra)
+
+(defcustom ai-code-backends-infra-ghostel-disable-line-numbers t
+  "Disable `display-line-numbers-mode' in AI Code Ghostel sessions.
+
+Global line-number modes otherwise enable gutter line counting in terminal
+buffers, adding redisplay work on every keystroke echo and shifting terminal
+width when line digits grow."
+  :type 'boolean
+  :group 'ai-code-backends-infra)
+
 (defcustom ai-code-backends-infra-ghostel-native-preedit-overlay-symbols
   '(x-preedit-overlay pgtk-preedit-overlay ns-preedit-overlay
                       mac-preedit-overlay)
@@ -223,6 +243,11 @@ process filter, so AI Code tracks output from Ghostel's redraws instead.")
 (defvar-local ai-code-backends-infra-ghostel--native-repainted-region nil
   "Buffer range repainted since the last native output bookkeeping pass.
 The value is a (START . END) cons of positions, or nil.")
+
+(defvar-local ai-code-backends-infra-ghostel--redraw-repainted-region nil
+  "Buffer range repainted during the current Ghostel redraw.
+The value is a (START . END) cons of positions, `none' when the redraw
+painted nothing, or nil when repainted bounds were not tracked.")
 
 (defvar-local ai-code-backends-infra-ghostel--render-queue nil
   "Queued Ghostel output waiting for anti-flicker rendering.")
@@ -730,11 +755,17 @@ START and END optionally bound the redraw region."
           (region-end (and (integer-or-marker-p end) end))
           (inhibit-read-only t)
           (inhibit-modification-hooks t))
-      (dolist (span ai-code-backends-infra-ghostel--preserved-link-spans)
+      (cl-dolist (span ai-code-backends-infra-ghostel--preserved-link-spans)
         (let ((span-start (plist-get span :start))
               (span-end (plist-get span :end))
               (text (plist-get span :text))
               (properties (plist-get span :properties)))
+          ;; Cached spans are sorted by ascending `:start', so stop once past
+          ;; `region-end'.
+          (when (and region-end
+                     (integer-or-marker-p span-start)
+                     (> span-start region-end))
+            (cl-return))
           (when (and (integer-or-marker-p span-start)
                      (integer-or-marker-p span-end)
                      (<= (point-min) span-start)
@@ -754,7 +785,8 @@ START and END optionally bound the redraw region."
   "Restore cached session links in BUFFER after a Ghostel redraw."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
-      (setq ai-code-backends-infra-ghostel--link-restoration-timer nil)
+      (setq ai-code-backends-infra-ghostel--link-restoration-timer nil
+            ai-code-backends-infra-ghostel--redraw-repainted-region nil)
       (ai-code-backends-infra-ghostel--restore-preserved-link-spans))))
 
 (defun ai-code-backends-infra-ghostel--schedule-link-restoration (buffer)
@@ -763,6 +795,11 @@ Return nil so this public redraw hook never inhibits the redraw."
   (when (and (buffer-live-p buffer)
              (ai-code-backends-infra-ghostel--ai-session-buffer-p buffer))
     (with-current-buffer buffer
+      (when (and (fboundp 'ghostel--schedule-link-detection)
+                 (advice-member-p
+                  #'ai-code-backends-infra-ghostel--capture-native-repainted-region
+                  'ghostel--schedule-link-detection))
+        (setq ai-code-backends-infra-ghostel--redraw-repainted-region 'none))
       (when (and ai-code-backends-infra-ghostel--preserved-link-spans
                  (not ai-code-backends-infra-ghostel--link-restoration-timer))
         (setq ai-code-backends-infra-ghostel--link-restoration-timer
@@ -787,8 +824,16 @@ control returns to the command loop, prevents that flicker."
   (when (and (buffer-live-p buffer)
              (ai-code-backends-infra-ghostel--ai-session-buffer-p buffer))
     (with-current-buffer buffer
-      (ai-code-backends-infra-ghostel--cancel-link-restoration)
-      (ai-code-backends-infra-ghostel--restore-preserved-link-spans))))
+      (let ((repainted ai-code-backends-infra-ghostel--redraw-repainted-region))
+        (setq ai-code-backends-infra-ghostel--redraw-repainted-region nil)
+        (ai-code-backends-infra-ghostel--cancel-link-restoration)
+        (pcase repainted
+          ('none nil)
+          (`(,start . ,stop)
+           (ai-code-backends-infra-ghostel--restore-preserved-link-spans
+            start stop))
+          (_
+           (ai-code-backends-infra-ghostel--restore-preserved-link-spans)))))))
 
 (defun ai-code-backends-infra-ghostel--install-redraw-link-restoration ()
   "Restore links synchronously after each `ghostel--redraw-now'.
@@ -852,6 +897,20 @@ plain-link detection asynchronous so restoration runs first."
   "Stop point leaving the cursor from freezing this session in copy mode."
   (when ai-code-backends-infra-ghostel-inhibit-point-leave-readonly
     (setq-local ghostel-point-leave-input-mode nil)))
+
+(defun ai-code-backends-infra-ghostel--configure-display-performance ()
+  "Configure display settings that keep Ghostel redraws fast."
+  (when ai-code-backends-infra-ghostel-inhibit-bidi
+    (setq-local bidi-display-reordering nil)
+    (setq-local bidi-paragraph-direction 'left-to-right)
+    (when (boundp 'bidi-inhibit-bpa)
+      (setq-local bidi-inhibit-bpa t)))
+  (when ai-code-backends-infra-ghostel-disable-line-numbers
+    (when (boundp 'display-line-numbers)
+      (setq-local display-line-numbers nil))
+    (when (and (bound-and-true-p display-line-numbers-mode)
+               (fboundp 'display-line-numbers-mode))
+      (display-line-numbers-mode -1))))
 
 (defun ai-code-backends-infra-ghostel--redraw-output-p (output)
   "Return non-nil when OUTPUT looks like a TUI redraw frame."
@@ -1097,30 +1156,46 @@ Ghostel's native PTY event pipe is left alone; see
 
 (defun ai-code-backends-infra-ghostel--capture-native-repainted-region
     (&optional begin end)
-  "Record rows Ghostel repainted in a native PTY session.
+  "Record rows Ghostel repainted in an AI Code session.
 Installed as `:before' advice on `ghostel--schedule-link-detection', which
 runs after each render.  Newer Ghostel publishes the range in
 `ghostel--repainted-region' and clears it there; older versions pass it
 as BEGIN and END."
-  (when ai-code-backends-infra-ghostel--native-pty-session
-    (let ((region
-           (cond
-            ((and (integer-or-marker-p begin) (integer-or-marker-p end))
-             (cons begin end))
-            ((consp (bound-and-true-p ghostel--repainted-region))
-             ghostel--repainted-region))))
-      (when (and region
+  (let ((ai-session (ai-code-backends-infra-ghostel--ai-session-buffer-p)))
+    (when (or ai-code-backends-infra-ghostel--native-pty-session ai-session)
+      (let ((region
+             (cond
+              ((and (integer-or-marker-p begin) (integer-or-marker-p end))
+               (cons begin end))
+              ((consp (bound-and-true-p ghostel--repainted-region))
+               ghostel--repainted-region))))
+        (if (and region
                  (integer-or-marker-p (car region))
                  (integer-or-marker-p (cdr region)))
-        (let ((start (min (car region) (cdr region)))
-              (stop (max (car region) (cdr region)))
-              (pending
-               ai-code-backends-infra-ghostel--native-repainted-region))
-          (setq ai-code-backends-infra-ghostel--native-repainted-region
-                (if pending
-                    (cons (min (car pending) start)
-                          (max (cdr pending) stop))
-                  (cons start stop))))))))
+            (let ((start (min (car region) (cdr region)))
+                  (stop (max (car region) (cdr region))))
+              (when ai-code-backends-infra-ghostel--native-pty-session
+                (let ((pending
+                       ai-code-backends-infra-ghostel--native-repainted-region))
+                  (setq ai-code-backends-infra-ghostel--native-repainted-region
+                        (if pending
+                            (cons (min (car pending) start)
+                                  (max (cdr pending) stop))
+                          (cons start stop)))))
+              (when ai-session
+                (let ((pending
+                       (and (consp
+                             ai-code-backends-infra-ghostel--redraw-repainted-region)
+                            ai-code-backends-infra-ghostel--redraw-repainted-region)))
+                  (setq ai-code-backends-infra-ghostel--redraw-repainted-region
+                        (if pending
+                            (cons (min (car pending) start)
+                                  (max (cdr pending) stop))
+                          (cons start stop))))))
+          (when (and ai-session
+                     (null ai-code-backends-infra-ghostel--redraw-repainted-region))
+            (setq ai-code-backends-infra-ghostel--redraw-repainted-region
+                  'none)))))))
 
 (defun ai-code-backends-infra-ghostel--native-output-text (region)
   "Return the tail of REGION's text for native output bookkeeping.
@@ -1239,6 +1314,7 @@ Ghostel owns terminal-model resizing through its mode-local window hooks."
   (ai-code-backends-infra-ghostel--configure-image-support)
   (ai-code-backends-infra-ghostel--configure-glyph-scale)
   (ai-code-backends-infra-ghostel--configure-point-leave)
+  (ai-code-backends-infra-ghostel--configure-display-performance)
   (ai-code-backends-infra-ghostel--install-redraw-inhibition)
   (ai-code-backends-infra-ghostel--install-link-preservation)
   (ai-code-backends-infra-ghostel--install-native-output-tracking)
