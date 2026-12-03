@@ -708,6 +708,16 @@
     (should-not (string-match-p "Target environment" sent))
     (should-not (string-match-p "User-provided documents" sent))))
 
+(ert-deftest ai-code-verify-test-prioritizes-evidence-gaps ()
+  "Verify and deployment prompts focus on the next valuable missing check."
+  (with-temp-buffer
+    (let ((verify (ai-code-verify--prompt "Current branch: feature" "Fix bug" nil))
+          (deploy (ai-code-verify--document-prompt "/tmp/verify.org" nil nil nil)))
+      (should (string-match-p "highest-value next check" verify))
+      (should (string-match-p "stale or indirect evidence" verify))
+      (should (string-match-p "highest-value deployment gap" deploy))
+      (should (string-match-p "do not repeat a current, relevant check" deploy)))))
+
 (provide 'test_ai-code-verify)
 
 ;;; test_ai-code-verify.el ends here
