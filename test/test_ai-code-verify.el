@@ -87,7 +87,9 @@
       (ai-code-verify--confirm-and-send "Review PR")
       (dolist (text '("base/head" "merge-base" "re-fetch"
                       "optional Org result summary"
-                      "historical" "unverified"))
+                      "historical" "unverified"
+                      "prior verification evidence" "recorded source state"
+                      "applicability is unknown"))
         (should (string-match-p (regexp-quote text) sent)))
       (should-not (string-search "Verification Notes" sent)))))
 
@@ -707,46 +709,6 @@
     (should-not (string-match-p "Task context" sent))
     (should-not (string-match-p "Target environment" sent))
     (should-not (string-match-p "User-provided documents" sent))))
-
-(ert-deftest ai-code-verify-test-persisted-identity-freshness ()
-  "Compare recorded identity, not a claimed test verdict."
-  (let* ((head (make-string 40 ?a))
-         (staged (make-string 64 ?b))
-         (unstaged (make-string 64 ?c))
-         (status (secure-hash 'sha256 ""))
-         (record (format "- Verification identity v1: {\"checkout\":\"/tmp/repo/\",\"head\":\"%s\",\"staged\":\"%s\",\"unstaged\":\"%s\",\"status\":\"%s\"}"
-                         head staged unstaged status))
-         (state (list :root "/tmp/repo/" :head head :staged staged
-                      :unstaged unstaged :status "")))
-    (should (string-match-p "unchanged within recorded scope"
-                            (ai-code-verify--persisted-freshness record state)))
-    (should (string-match-p ": changed;"
-                            (ai-code-verify--persisted-freshness
-                             record (plist-put (copy-sequence state) :head
-                                               (make-string 40 ?d)))))
-    (should (string-match-p "unknown"
-                            (ai-code-verify--persisted-freshness
-                             record (plist-put (copy-sequence state) :unsaved
-                                               '(("/tmp/repo/a" . 1))))))
-    (should (string-match-p "unknown"
-                            (ai-code-verify--persisted-freshness
-                             record (list :root "/tmp/other/" :error "missing"))))
-    (should-not (ai-code-verify--persisted-freshness "Old task without records" state))
-    (should (string-match-p "unknown"
-                            (ai-code-verify--persisted-freshness
-                             "- Verification identity v1: not-json" state)))))
-
-(ert-deftest ai-code-verify-test-resume-skips-git-without-identity ()
-  "Legacy notes do not cause extra Git work; records trigger observation."
-  (let ((calls 0))
-    (cl-letf (((symbol-function 'ai-code-verify--capture-code-state)
-               (lambda (_root) (cl-incf calls) '(:error "unavailable"))))
-      (should-not (ai-code-verify--resume-freshness "Legacy notes" "/tmp/"))
-      (should (= calls 0))
-      (should (string-match-p "unknown"
-                              (ai-code-verify--resume-freshness
-                               "- Verification identity v1: {}" "/tmp/")))
-      (should (= calls 1)))))
 
 (provide 'test_ai-code-verify)
 
