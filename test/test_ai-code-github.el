@@ -1001,6 +1001,16 @@ branch as the PR base."
         (should-not (string-match-p "Local Context:" captured-prompt))
         (should (string-suffix-p "\n\n**Requirement**: " captured-prompt))))))
 
+(ert-deftest ai-code-test-review-pr-incremental-evidence ()
+  "Review can reuse exact prior evidence without assuming it is current."
+  (let ((prompt (ai-code--build-pr-review-init-prompt
+                 'gh-cli "https://github.com/acme/demo/pull/123")))
+    (dolist (phrase '("Incremental re-review" "same PR"
+                      "previous reviewed head" "full review"
+                      "affected callers" "historical"
+                      "resolved, open, or unconfirmed"))
+      (should (string-match-p (regexp-quote phrase) prompt)))))
+
 (provide 'test_ai-code-github)
 
 ;;; test_ai-code-github.el ends here
