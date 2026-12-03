@@ -24,7 +24,11 @@
 (defvar ghostel-inhibit-redraw-functions)
 (defvar ghostel-plain-link-detection-delay)
 (defvar ghostel-glyph-scale-floor)
+(defvar ghostel-readonly-default-mode)
+(defvar ghostel-mark-activation-input-mode)
 (defvar ghostel-point-leave-input-mode)
+(defvar ghostel--input-mode)
+(defvar evil-local-mode)
 (defvar ghostel-eval-cmds)
 (defvar ai-code-session-link-inhibit-functions)
 (defvar ai-code-session-link-after-linkify-functions)
@@ -297,6 +301,57 @@
                  #'ignore))
         (ai-code-backends-infra--configure-ghostel-buffer))
       (should-not (local-variable-p 'ghostel-point-leave-input-mode)))))
+
+(ert-deftest test-ai-code-backends-infra-ghostel-configures-live-readonly-mode ()
+  "Ghostel AI sessions should use live `emacs' read-only mode by default."
+  (let ((ai-code-backends-infra-ghostel-readonly-mode 'emacs)
+        (ghostel-readonly-default-mode 'copy))
+    (with-temp-buffer
+      (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+      (cl-letf (((symbol-function 'ai-code-backends-infra--configure-session-input-shortcuts)
+                 #'ignore)
+                ((symbol-function 'ai-code-backends-infra--install-navigation-cursor-sync)
+                 #'ignore))
+        (ai-code-backends-infra--configure-ghostel-buffer))
+      (should (local-variable-p 'ghostel-readonly-default-mode))
+      (should (eq ghostel-readonly-default-mode 'emacs)))
+    (should (eq ghostel-readonly-default-mode 'copy)))
+  (let ((ai-code-backends-infra-ghostel-readonly-mode nil)
+        (ghostel-readonly-default-mode 'copy))
+    (with-temp-buffer
+      (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+      (cl-letf (((symbol-function 'ai-code-backends-infra--configure-session-input-shortcuts)
+                 #'ignore)
+                ((symbol-function 'ai-code-backends-infra--install-navigation-cursor-sync)
+                 #'ignore))
+        (ai-code-backends-infra--configure-ghostel-buffer))
+      (should-not (local-variable-p 'ghostel-readonly-default-mode)))))
+
+(ert-deftest test-ai-code-backends-infra-ghostel-keeps-mark-activation-under-evil ()
+  "Evil sessions should keep Ghostel's mark-activation read-only switch.
+Evil users in Emacs state rely on it: `C-x h' then `M-w' must copy instead of
+sending ESC-w to the terminal.  `evil-ghostel-mode' owns the Evil opt-out."
+  (let ((ghostel-mark-activation-input-mode 'default))
+    (with-temp-buffer
+      (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+      (setq-local evil-local-mode t)
+      (cl-letf (((symbol-function 'ai-code-backends-infra--configure-session-input-shortcuts)
+                 #'ignore)
+                ((symbol-function 'ai-code-backends-infra--install-navigation-cursor-sync)
+                 #'ignore))
+        (ai-code-backends-infra--configure-ghostel-buffer))
+      (should-not (local-variable-p 'ghostel-mark-activation-input-mode))
+      (should (eq ghostel-mark-activation-input-mode 'default)))))
+
+(ert-deftest test-ai-code-backends-infra-ghostel-navigation-mode-p-recognizes-emacs-mode ()
+  "Navigation-mode checks should cover both `copy' and live `emacs' modes."
+  (with-temp-buffer
+    (setq-local ghostel--input-mode 'semi-char)
+    (should-not (ai-code-backends-infra-ghostel-navigation-mode-p))
+    (setq-local ghostel--input-mode 'emacs)
+    (should (ai-code-backends-infra-ghostel-navigation-mode-p))
+    (setq-local ghostel--input-mode 'copy)
+    (should (ai-code-backends-infra-ghostel-navigation-mode-p))))
 
 (ert-deftest test-ai-code-backends-infra-ghostel-configures-ime-redraw-inhibition ()
   "Ghostel AI session configuration should enable IME redraw inhibition."
