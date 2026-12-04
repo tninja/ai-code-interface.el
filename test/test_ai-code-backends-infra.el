@@ -3671,7 +3671,7 @@ BEL and ST both end a report; a repeated state is noted once."
     (insert-file-contents
      (expand-file-name "README.org" default-directory))
     (should (re-search-forward
-             "One of vterm (default), eat, or .*ghostel.* needs to be installed"
+             "One of vterm (default), eat, .*ghostel.* needs to be installed"
              nil
              t))))
 

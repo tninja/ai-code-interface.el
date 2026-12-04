@@ -144,11 +144,11 @@ falls back to Ghostel. See [[./docs/windows.org][Native Windows Support]] for se
   - [[https://github.com/dakra/ghostel][ghostel]] is under active development, please install the latest version.
   - To try it:
 
-- Experimental: [[https://github.com/szermatt/mistty][MisTTY]] offers Emacs-style prompt editing. Install current MisTTY and run =M-x mistty-install-dwim= for its Alacritty module, then set =(setq ai-code-backends-infra-terminal-backend 'mistty)=. This initial adapter requires Alacritty (not eterm); it leaves fullscreen transitions intact and rejects programmatic input during pending edit replay. AI CLI compatibility, Evil editing, and performance still need live testing. See [[https://github.com/tninja/ai-code-interface.el/discussions/624][discussion #624]].
-
 #+begin_src emacs-lisp
 (setq ai-code-backends-infra-terminal-backend 'ghostel)
 #+end_src
+
+- Experimental: [[https://github.com/szermatt/mistty][MisTTY]] offers Emacs-style prompt editing. Install current MisTTY and run =M-x mistty-install-dwim= for its Alacritty module, then set =(setq ai-code-backends-infra-terminal-backend 'mistty)=. This initial adapter requires Alacritty (not eterm); it leaves fullscreen transitions intact and rejects programmatic input during pending edit replay. AI CLI compatibility, Evil editing, and performance still need live testing. See [[https://github.com/tninja/ai-code-interface.el/discussions/624][discussion #624]].
 
 *** Optional Dependencies
 - [[https://github.com/jdtsmith/ultra-scroll][ultra-scroll]]: Recommended for partial-pixel scrolling past tall local image previews in Ghostel. AI Code loads and dispatches it only while such a preview is visible, without enabling its global mode. Set =ai-code-ghostel-image-preview-prefer-ultra-scroll= to =nil= to opt out.
