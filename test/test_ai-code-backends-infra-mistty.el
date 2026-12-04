@@ -12,6 +12,13 @@
 (require 'cl-lib)
 (require 'ai-code-backends-infra)
 
+(defvar mistty-proc)
+(defvar mistty--queue)
+(defvar mistty--changesets)
+(defvar mistty--inhibit)
+(defvar mistty--inhibit-refresh)
+(defvar mistty-bracketed-paste)
+
 (ert-deftest test-ai-code-mistty--send-and-paste ()
   (with-temp-buffer
     (let ((mistty-proc 'proc)
@@ -30,7 +37,7 @@
         (ai-code-backends-infra-mistty-send-string "hello")
         (ai-code-backends-infra-mistty-send-string "a\nb" t)
         (should (equal (nreverse sent)
-                       '("hello" "\e[200~a\nb\e[201~"))))))))
+                       '("hello" "\e[200~a\nb\e[201~")))))))
 
 (ert-deftest test-ai-code-mistty--reject-pending-edit ()
   (with-temp-buffer
@@ -112,6 +119,25 @@
                  (lambda (str &optional paste) (list str paste))))
         (should (equal (ai-code-backends-infra--terminal-send-string "hi" t)
                        '("hi" t)))))))
+
+(ert-deftest test-ai-code-mistty--sentinel-preserves-upstream-cleanup ()
+  (let (installed events)
+    (cl-letf (((symbol-function 'process-get)
+               (lambda (_proc property)
+                 (when (eq property 'ai-code-backends-infra--mistty-sentinel)
+                   (lambda (&rest _) (push 'mistty events)))))
+              ((symbol-function 'set-process-sentinel)
+               (lambda (_proc fn) (setq installed fn)))
+              ((symbol-function 'process-status) (lambda (_) 'exit))
+              ((symbol-function 'ai-code-backends-infra--cleanup-session)
+               (lambda (&rest _) (push 'ai-code events)))
+              ((symbol-function 'ai-code-backends-infra-ghostel-child-exit-event)
+               (lambda (_proc event) event)))
+      (ai-code-backends-infra--install-session-sentinel
+       'proc "/tmp/" "*test*" (make-hash-table) "default" "codex"
+       (lambda () (push 'cleanup events)))
+      (funcall installed 'proc "finished\n")
+      (should (equal (nreverse events) '(mistty ai-code cleanup))))))
 
 (provide 'test-ai-code-backends-infra-mistty)
 ;;; test_ai-code-backends-infra-mistty.el ends here
