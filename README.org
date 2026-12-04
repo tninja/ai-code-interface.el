@@ -313,6 +313,8 @@ Example (focused refactor with curated context):
 3) Place the cursor in the target function and run `C-c a c` to request a change.
 The generated prompt will include the function/region scope, visible file list, and stored repo context entries, giving the AI exactly the surrounding information it needs.
 
+- To link notes to parallel tasks, use =C-c a @= → =Copy current tab-bar link= and paste the Org link into a headline or note. Follow it with =C-c C-o= to return to the tab, even after renaming or reordering it. Links target live tabs in the same Emacs instance; they do not recreate closed tabs or restart agents.
+
 - MCP can provide critical context to AI model. You can use C-c a g to open and add mcp config for corresponding AI coding CLI. Examples MCPs:
   - [[https://github.com/github/github-mcp-server][Github MCP]]
   - [[https://github.com/sooperset/mcp-atlassian][Atlassian MCP]]
