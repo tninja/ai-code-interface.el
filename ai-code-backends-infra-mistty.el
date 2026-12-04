@@ -15,6 +15,7 @@
 (declare-function mistty-exec "mistty" (program &rest args))
 (declare-function mistty-alacritty-load "mistty-alacritty" (&optional noerror))
 (declare-function mistty-cursor "mistty" ())
+(declare-function mistty-send-key "mistty-kbd" (&optional n key positional))
 (declare-function mistty-translate-key "mistty-kbd" (key &optional n noerror))
 (declare-function mistty--queue-empty-p "mistty-queue" (queue))
 (declare-function mistty--queue-more-interacts "mistty-queue" (queue))
@@ -45,6 +46,16 @@
 (defvar ai-code-backends-infra--session-terminal-backend)
 (defvar ai-code-editor-viewport-source-cursor-function)
 
+(defcustom ai-code-backends-infra-mistty-forward-arrow-keys t
+  "Forward arrow keys to the terminal inside the active MisTTY region.
+Many AI CLIs render inline interactive menus (such as model and thinking
+effort selectors) on the normal screen without entering alternate-screen
+fullscreen mode.  When non-nil, `<up>', `<down>', `<left>', and `<right>'
+are forwarded to the CLI while point is in the live terminal area, leaving
+Emacs movement (`C-p', `C-n', `C-b', `C-f') and scrollback navigation intact."
+  :type 'boolean
+  :group 'ai-code-backends-infra)
+
 (defconst ai-code-backends-infra-mistty--overlay-lifted-keys
   (list (kbd "@")
         (kbd "#")
@@ -52,6 +63,13 @@
         (kbd "C-<return>")
         (kbd "C-<escape>"))
   "Session shortcut keys lifted above MisTTY's sync-overlay keymap when shadowed.")
+
+(defconst ai-code-backends-infra-mistty--overlay-arrow-keys
+  (list (kbd "<up>")
+        (kbd "<down>")
+        (kbd "<left>")
+        (kbd "<right>"))
+  "Arrow keys forwarded to the terminal in the MisTTY live region.")
 
 (defun ai-code-backends-infra-mistty-ensure-backend ()
   "Require MisTTY with the Alacritty module and replay guards."
@@ -155,11 +173,21 @@ alternate-screen transitions: MisTTY uses them to manage edit replay."
         (nth 2 def))))
    (t def)))
 
+(defun ai-code-backends-infra-mistty--forward-arrow-binding (command)
+  "Return COMMAND when live MisTTY arrow-key forwarding should be active."
+  (when (and ai-code-backends-infra-mistty-forward-arrow-keys
+             (not (ai-code-backends-infra-mistty-navigation-mode-p))
+             (not (bound-and-true-p mistty--inhibit))
+             (fboundp command))
+    command))
+
 (defun ai-code-backends-infra-mistty--overlay-override-map (overlay-map session-map)
   "Return a keymap giving SESSION-MAP precedence over shadowed OVERLAY-MAP keys.
 Only keys actually bound in OVERLAY-MAP are lifted into the overlay layer so
 unshadowed keys preserve `emulation-mode-map-alists' precedence (for example,
-Evil normal-state bindings in prompt mode)."
+Evil normal-state bindings in prompt mode).  Unbound arrow keys are forwarded
+to the terminal while `ai-code-backends-infra-mistty-forward-arrow-keys' is
+non-nil."
   (let ((lift (make-sparse-keymap))
         (lifted nil))
     (dolist (key ai-code-backends-infra-mistty--overlay-lifted-keys)
@@ -176,6 +204,14 @@ Evil normal-state bindings in prompt mode)."
                                             (lookup-key session-map bound-key))
                                            (ai-code-backends-infra-mistty--resolve-binding
                                             fallback)))))))))
+    (dolist (key ai-code-backends-infra-mistty--overlay-arrow-keys)
+      (let ((existing (lookup-key overlay-map key)))
+        (when (or (null existing) (integerp existing))
+          (setq lifted t)
+          (define-key lift key
+                      '(menu-item "" mistty-send-key
+                                  :filter
+                                  ai-code-backends-infra-mistty--forward-arrow-binding)))))
     (if lifted
         (make-composed-keymap lift overlay-map)
       overlay-map)))

@@ -167,6 +167,46 @@
       (let ((buffer-read-only t))
         (should (eq (key-binding (kbd "@")) 'mistty-send-key))))))
 
+(ert-deftest test-ai-code-mistty--overlay-keymap-forwards-arrow-keys ()
+  (with-temp-buffer
+    (insert "scroll\nprompt")
+    (let* ((prompt-start (save-excursion
+                           (goto-char (point-min))
+                           (forward-line 1)
+                           (point)))
+           (mistty-sync-marker (copy-marker prompt-start))
+           (mistty--sync-ov (make-overlay prompt-start (point-max)))
+           (mistty--inhibit nil)
+           (ai-code-backends-infra--session-terminal-backend 'mistty)
+           (ai-code-backends-infra-mistty-forward-arrow-keys t)
+           (prompt-map (make-sparse-keymap))
+           (special-map (make-sparse-keymap)))
+      (define-key prompt-map (kbd "S-<return>") 'mistty-newline)
+      (define-key special-map (kbd "<up>") 'mistty-send-last-key)
+      (cl-letf (((symbol-function 'mistty-send-key) (lambda (&rest _) nil)))
+        (overlay-put mistty--sync-ov 'keymap prompt-map)
+        (ai-code-backends-infra-mistty--sync-overlay-keymap)
+        ;; Live terminal area forwards all four arrow keys to MisTTY.
+        (goto-char prompt-start)
+        (dolist (key '("<up>" "<down>" "<left>" "<right>"))
+          (should (eq (key-binding (kbd key)) 'mistty-send-key)))
+        ;; Scrollback area keeps normal Emacs movement.
+        (goto-char (point-min))
+        (should (eq (key-binding (kbd "<up>")) #'previous-line))
+        (should (eq (key-binding (kbd "<down>")) #'next-line))
+        ;; Opting out, read-only mode, or long-running inhibit restores Emacs movement.
+        (goto-char prompt-start)
+        (let ((ai-code-backends-infra-mistty-forward-arrow-keys nil))
+          (should (eq (key-binding (kbd "<down>")) #'next-line)))
+        (let ((buffer-read-only t))
+          (should (eq (key-binding (kbd "<down>")) #'next-line)))
+        (let ((mistty--inhibit '(long-command)))
+          (should (eq (key-binding (kbd "<down>")) #'next-line)))
+        ;; Existing MisTTY arrow bindings (e.g. special-prompt-map) are kept.
+        (overlay-put mistty--sync-ov 'keymap special-map)
+        (ai-code-backends-infra-mistty--sync-overlay-keymap)
+        (should (eq (key-binding (kbd "<up>")) 'mistty-send-last-key))))))
+
 (ert-deftest test-ai-code-mistty--dispatch-is-buffer-local ()
   (with-temp-buffer
     (let ((ai-code-backends-infra-terminal-backend 'vterm)
