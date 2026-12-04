@@ -29,6 +29,23 @@
   "123e4567-e89b-12d3-a456-426614174000"
   "UUID fixture used by resume command resolution tests.")
 
+(ert-deftest test-ai-code-backends-infra-default-terminal-is-ghostel ()
+  "The standard terminal selection should be Ghostel."
+  (let ((standard (eval (car (get 'ai-code-backends-infra-terminal-backend
+                                 'standard-value)) t)))
+    (should (eq standard 'ghostel))
+    (let ((ai-code-backends-infra-terminal-backend standard)
+          (called nil))
+      (cl-letf (((symbol-function 'ai-code-backends-infra-ghostel-ensure-backend)
+                 (lambda () (setq called t)))
+                ((symbol-function 'ai-code-backends-infra--sync-reflow-filter-advice)
+                 #'ignore))
+        (with-temp-buffer
+          (should (eq (ai-code-backends-infra--current-terminal-backend)
+                      'ghostel))
+          (ai-code-backends-infra--terminal-ensure-backend)
+          (should called))))))
+
 (ert-deftest test-ai-code-backends-infra-ghostel-session-preserves-argv-boundaries ()
   "Ghostel sessions should pass launch arguments to `ghostel-exec' verbatim."
   (let* ((buffer-name " *ai-code-ghostel-argv*")
@@ -3665,13 +3682,13 @@ BEL and ST both end a report; a repeated state is noted once."
         (when (buffer-live-p buf)
           (kill-buffer buf))))))
 
-(ert-deftest test-readme-dependencies-mention-ghostel-as-backend-option ()
-  "README should list Ghostel in the native terminal backend dependency note."
+(ert-deftest test-readme-dependencies-mention-ghostel-as-default-backend ()
+  "README should identify Ghostel as the default native terminal backend."
   (with-temp-buffer
     (insert-file-contents
      (expand-file-name "README.org" default-directory))
     (should (re-search-forward
-             "One of vterm (default), eat, or .*ghostel.* needs to be installed"
+             "One of .*ghostel.* (default), vterm, or eat needs to be installed"
              nil
              t))))
 
