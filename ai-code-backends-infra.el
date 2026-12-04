@@ -196,6 +196,9 @@ through `ai-code-backends-infra-note-busy-state'.")
 (defvar ai-code-cli-args-history nil
   "History list for CLI args prompts.")
 
+(defvar ai-code-session-label-history nil
+  "History list for session label prompts.")
+
 (defconst ai-code-backends-infra--uuid-regexp
   "[[:xdigit:]]\\{8\\}-[[:xdigit:]]\\{4\\}-[[:xdigit:]]\\{4\\}-[[:xdigit:]]\\{4\\}-[[:xdigit:]]\\{12\\}"
   "Regexp matching the general UUID 8-4-4-4-12 text structure.
@@ -1562,7 +1565,8 @@ DEFAULT-INSTANCE-NAME seeds the minibuffer when prompting."
                 (let ((default-input (or (and (> (length proposed-name) 0)
                                               proposed-name)
                                          default-instance-name)))
-                  (read-string prompt default-input nil default-input)))
+                  (read-string prompt default-input
+                               'ai-code-session-label-history default-input)))
           (cond
            ((string= proposed-name "")
             (message "Instance name cannot be empty. Please enter a name.")

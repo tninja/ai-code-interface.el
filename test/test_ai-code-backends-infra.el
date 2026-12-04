@@ -3242,6 +3242,24 @@ BEL and ST both end a report; a repeated state is noted once."
             (should (= 1 (length confirmations)))))
       (kill-buffer other))))
 
+(ert-deftest test-ai-code-backends-infra-instance-name-dedicated-history ()
+  "Session label prompts should use their own minibuffer history."
+  (let ((ai-code-session-label-history '("previous-label"))
+        (ai-code-cli-args-history '("--resume"))
+        (minibuffer-history '("unrelated-input")))
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (_prompt &optional initial-input history default-value &rest _)
+                 (should (eq history 'ai-code-session-label-history))
+                 (should (equal (symbol-value history) '("previous-label")))
+                 (should (equal initial-input "branch-label"))
+                 (should (equal default-value "branch-label"))
+                 "previous-label")))
+      (should (equal (ai-code-backends-infra--prompt-for-instance-name
+                      '("active-label") nil "branch-label")
+                     "previous-label")))
+    (should (equal ai-code-cli-args-history '("--resume")))
+    (should (equal minibuffer-history '("unrelated-input")))))
+
 (ert-deftest test-ai-code-backends-infra-cross-label-decline-and-same-backend-conflict ()
   "Declining cross-backend reuse and same-backend conflicts reprompt."
   (let ((inputs '("review" "taken" "implementation"))
