@@ -44,7 +44,7 @@
                                _initial-input _hist def &rest _args)
                  (should (equal prompt "Select terminal: "))
                  (should require-match)
-                 (should (equal collection '("eat" "vterm" "ghostel")))
+                 (should (equal collection '("eat" "vterm" "ghostel" "mistty")))
                  (should (equal def "eat"))
                  "ghostel"))
               ((symbol-function 'ai-code-backends-infra--sync-reflow-filter-advice)
