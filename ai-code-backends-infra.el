@@ -1802,11 +1802,11 @@ CLEANUP-FN identify the session resources to clean up when PROCESS exits."
     (set-process-sentinel
      process
      (lambda (proc event)
-       (when previous-sentinel
-         (ignore-errors
-           (funcall previous-sentinel proc event)))
        (when (or (not mistty-sentinel)
                  (memq (process-status proc) '(exit signal failed closed)))
+         (when previous-sentinel
+           (ignore-errors
+             (funcall previous-sentinel proc event)))
          (ai-code-backends-infra--cleanup-session
           working-dir
           buffer-name

@@ -132,7 +132,6 @@ falls back to Ghostel. See [[./docs/windows.org][Native Windows Support]] for se
 - `transient`: For the menu system
 - One of vterm (default), eat, [[https://github.com/dakra/ghostel][ghostel]], or experimental MisTTY needs to be installed to support native AI coding CLI backends, depending on `ai-code-backends-infra-terminal-backend`.
 - [[https://github.com/dakra/ghostel][ghostel]] is a newly supported native backend infra option.
-- Experimental: [[https://github.com/szermatt/mistty][MisTTY]] offers Emacs-style prompt editing. Install current MisTTY and run =M-x mistty-install-dwim= for its Alacritty module, then set =(setq ai-code-backends-infra-terminal-backend 'mistty)=. This initial adapter requires Alacritty (not eterm); it leaves fullscreen transitions intact and rejects programmatic input during pending edit replay. AI CLI compatibility, Evil editing, and performance still need live testing. See [[https://github.com/tninja/ai-code-interface.el/discussions/624][discussion #624]].
   - Ghostel is an Emacs terminal emulator powered by libghostty-vt, the VT engine from Ghostty.
   - AI Code enables Ghostel image support for AI sessions:
     - terminal programs can use Ghostel's Kitty graphics protocol;
@@ -144,6 +143,8 @@ falls back to Ghostel. See [[./docs/windows.org][Native Windows Support]] for se
       by pixels, one line height per step, instead of jumping a whole image.
   - [[https://github.com/dakra/ghostel][ghostel]] is under active development, please install the latest version.
   - To try it:
+
+- Experimental: [[https://github.com/szermatt/mistty][MisTTY]] offers Emacs-style prompt editing. Install current MisTTY and run =M-x mistty-install-dwim= for its Alacritty module, then set =(setq ai-code-backends-infra-terminal-backend 'mistty)=. This initial adapter requires Alacritty (not eterm); it leaves fullscreen transitions intact and rejects programmatic input during pending edit replay. AI CLI compatibility, Evil editing, and performance still need live testing. See [[https://github.com/tninja/ai-code-interface.el/discussions/624][discussion #624]].
 
 #+begin_src emacs-lisp
 (setq ai-code-backends-infra-terminal-backend 'ghostel)
