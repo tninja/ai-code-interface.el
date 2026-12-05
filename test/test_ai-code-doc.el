@@ -1030,6 +1030,103 @@ A buffer that visits no file offers the scope name alone."
                   (expand-file-name ".ai.code.files/architecture"
                                     default-directory))))))
 
+(ert-deftest ai-code-test-derive-document-dispatches-to-repo-improvements ()
+  "The existing document menu offers and dispatches improvement research."
+  (let (called collection)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt coll &rest _args)
+                 (setq collection coll)
+                 "Identify Repository Improvement Opportunities"))
+              ((symbol-function 'ai-code-derive-repo-improvements)
+               (lambda () (setq called t))))
+      (ai-code-derive-architecture-document))
+    (should (member "Identify Repository Improvement Opportunities" collection))
+    (should called)))
+
+(ert-deftest ai-code-test-repo-improvements-prompt-research-and-safety ()
+  "Improvement research asks for ranked evidence without implementing changes."
+  (let ((prompt (ai-code--derive-repo-improvements-prompt
+                 "/tmp/repo" nil 'local)))
+    (dolist (required
+             '("Repository root: /tmp/repo"
+               ".ai.code.files/architecture/repo-improvements.org"
+               "reference repositories"
+               "GitHub issues and PRs"
+               "Slack, Radar"
+               "available and authorized tools"
+               "which sources were checked"
+               "do not send private code"
+               "This is research only"
+               "Do not modify source code, existing tests"
+               "highest practical value with least effort and regression risk first"
+               "without weakening or deleting existing tests"
+               "#+begin_src plantuml"
+               "[[file:../../path/to/file::symbol][description]]"))
+      (should (string-match-p (regexp-quote required) prompt)))))
+
+(ert-deftest ai-code-test-derive-repo-improvements-topic-context-and-language ()
+  "The new command reuses document scoping, links, context and prompt editing."
+  (ai-code-file-with-test-env
+   (let (initial sent)
+     (cl-letf (((symbol-function 'ai-code--git-root)
+                (lambda (&optional _dir) default-directory))
+               ((symbol-function 'ai-code--read-document-topic)
+                (lambda () "Prompt Pipeline"))
+               ((symbol-function 'ai-code--read-document-link-style)
+                (lambda () 'local))
+               ((symbol-function 'ai-code--read-document-language)
+                (lambda () "Chinese"))
+               ((symbol-function 'ai-code--format-repo-context-info)
+                (lambda () "\nStored repository context:\n  - Reference repo: https://example.org/repo"))
+               ((symbol-function 'ai-code-plain-read-string)
+                (lambda (_prompt &optional text)
+                  (setq initial text)
+                  (concat text "\nFocus on reliability.")))
+               ((symbol-function 'ai-code--insert-prompt)
+                (lambda (prompt) (setq sent prompt))))
+       (ai-code-derive-repo-improvements)
+       (dolist (required '("Scope this document to the topic: Prompt Pipeline."
+                           "Reference repo: https://example.org/repo"
+                           "Generate the document in Chinese."
+                           ".ai.code.files/architecture/repo-improvements-prompt-pipeline-13b070827c7b.org"))
+         (should (string-match-p (regexp-quote required) initial)))
+       (should (equal sent (concat initial "\nFocus on reliability.")))
+       (should (file-exists-p
+                (expand-file-name
+                 ".ai.code.files/architecture/repo-improvements-prompt-pipeline-13b070827c7b.org"
+                 default-directory)))
+       (should-not (file-exists-p
+                    (expand-file-name
+                     ".ai.code.files/architecture/repo-improvements.org"
+                     default-directory)))))))
+
+(ert-deftest ai-code-test-derive-repo-improvements-cancel-is-no-op ()
+  "Cancelling the edited prompt creates no report and sends nothing."
+  (ai-code-file-with-test-env
+   (cl-letf (((symbol-function 'ai-code--git-root)
+              (lambda (&optional _dir) default-directory))
+             ((symbol-function 'ai-code--read-document-topic) (lambda () nil))
+             ((symbol-function 'ai-code--read-document-link-style)
+              (lambda () 'local))
+             ((symbol-function 'ai-code--read-document-language)
+              (lambda () "English"))
+             ((symbol-function 'ai-code--format-repo-context-info)
+              (lambda () nil))
+             ((symbol-function 'ai-code-plain-read-string)
+              (lambda (&rest _) nil))
+             ((symbol-function 'ai-code--doc-emit-prompt)
+              (lambda (&rest _) (ert-fail "Unexpected prompt emission"))))
+     (ai-code-derive-repo-improvements)
+     (should-not (file-exists-p
+                  (expand-file-name ".ai.code.files/architecture"
+                                    default-directory))))))
+
+(ert-deftest ai-code-test-derive-repo-improvements-errors-outside-git ()
+  "Improvement research requires a Git repository."
+  (cl-letf (((symbol-function 'ai-code--git-root)
+             (lambda (&optional _dir) nil)))
+    (should-error (ai-code-derive-repo-improvements) :type 'user-error)))
+
 (provide 'test_ai-code-doc)
 ;;; test_ai-code-doc.el ends here
 ;;; test_ai-code-doc.el ends here
