@@ -15,6 +15,7 @@
 (declare-function mistty-exec "mistty" (program &rest args))
 (declare-function mistty-alacritty-load "mistty-alacritty" (&optional noerror))
 (declare-function mistty-cursor "mistty" ())
+(declare-function mistty-long-running-command-p "mistty" ())
 (declare-function mistty-send-key "mistty-kbd" (&optional n key positional))
 (declare-function mistty-translate-key "mistty-kbd" (key &optional n noerror))
 (declare-function mistty--queue-empty-p "mistty-queue" (queue))
@@ -40,7 +41,6 @@
 (defvar mistty-bracketed-paste)
 (defvar mistty--queue)
 (defvar mistty--changesets)
-(defvar mistty--inhibit)
 (defvar mistty--inhibit-refresh)
 (defvar mistty--sync-ov)
 (defvar ai-code-backends-infra--session-terminal-backend)
@@ -104,8 +104,8 @@ returns, so reject concurrent edits rather than silently enqueue them."
                (mistty--queue-empty-p mistty--queue)
                (not (mistty--queue-more-interacts mistty--queue))
                (not (bound-and-true-p mistty--changesets))
-               (not (bound-and-true-p mistty--inhibit))
-               (not (bound-and-true-p mistty--inhibit-refresh)))
+               (not (bound-and-true-p mistty--inhibit-refresh))
+               (not (mistty-long-running-command-p)))
     (user-error "MisTTY is synchronizing input; finish the edit and retry"))
   (process-send-string mistty-proc string))
 
@@ -177,7 +177,7 @@ alternate-screen transitions: MisTTY uses them to manage edit replay."
   "Return COMMAND when live MisTTY arrow-key forwarding should be active."
   (when (and ai-code-backends-infra-mistty-forward-arrow-keys
              (not (ai-code-backends-infra-mistty-navigation-mode-p))
-             (not (bound-and-true-p mistty--inhibit))
+             (not (mistty-long-running-command-p))
              (fboundp command))
     command))
 
