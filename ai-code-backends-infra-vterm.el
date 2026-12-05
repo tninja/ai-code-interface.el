@@ -63,6 +63,7 @@
 (defvar vterm--term)
 (defvar vterm-copy-mode)
 (defvar vterm-copy-mode-hook)
+(defvar vterm-copy-mode-remove-fake-newlines)
 (defvar vterm-mode-map)
 (defvar vterm-environment)
 (defvar vterm-kill-buffer-on-exit)
@@ -71,6 +72,7 @@
 (defvar ai-code-backends-infra--last-meaningful-output-time)
 (defvar ai-code-backends-infra--response-seen)
 (defvar vterm--redraw-immididately)
+(defvar vterm--redraw-timer)
 
 (defconst ai-code-backends-infra--vterm-redraw-regexp
   "\033\\[[0-9;?]*[A-GJKMH]"
@@ -364,14 +366,30 @@ makes the CLI repaint its whole screen."
          (equal (car size) (car applied))
          (= 1 (abs (- (cdr size) (cdr applied)))))))
 
+(defun ai-code-backends-infra--vterm-flush-pending-redraw ()
+  "Run any pending `vterm--redraw-timer' immediately in the current buffer.
+Flushing before `vterm--set-size' drains pending scrollback rows so
+growing the terminal height cannot desynchronize vterm's line count, and
+flushing before exiting copy mode ensures `vterm-reset-cursor-point'
+sees the latest buffer contents."
+  (when-let* ((timer (bound-and-true-p vterm--redraw-timer)))
+    (cancel-timer timer)
+    (setq vterm--redraw-timer nil)
+    (when (fboundp 'vterm--delayed-redraw)
+      (condition-case nil
+          (vterm--delayed-redraw (current-buffer))
+        (error nil)))))
+
 (defun ai-code-backends-infra--vterm-preserve-viewport-on-resize
     (orig-fun process windows)
   "Keep frozen viewports stable while ORIG-FUN resizes PROCESS's terminal.
 `vterm--set-size' redraws synchronously and recenters on the terminal
 cursor without going through `vterm--delayed-redraw', so session buffers
-need the same protection on resize.  One-row height jitter of WINDOWS is
-ignored, see `ai-code-backends-infra--vterm-height-jitter-p'.  The
-return value of ORIG-FUN is kept for `window--adjust-process-windows'."
+need the same protection on resize.  Any pending delayed redraw is
+flushed first so `vterm--set-size' sees an up-to-date scrollback line
+count.  One-row height jitter of WINDOWS is ignored, see
+`ai-code-backends-infra--vterm-height-jitter-p'.  The return value of
+ORIG-FUN is kept for `window--adjust-process-windows'."
   (let ((buffer (process-buffer process)))
     (if (not (and (buffer-live-p buffer)
                   (ai-code-backends-infra--session-buffer-p buffer)))
@@ -382,7 +400,10 @@ return value of ORIG-FUN is kept for `window--adjust-process-windows'."
           (unless (ai-code-backends-infra--vterm-height-jitter-p size)
             (let ((result
                    (ai-code-backends-infra--vterm-render-preserving-copy-mode-view
-                    (lambda () (funcall orig-fun process windows)))))
+                    (lambda ()
+                      (unless (bound-and-true-p vterm-copy-mode)
+                        (ai-code-backends-infra--vterm-flush-pending-redraw))
+                      (funcall orig-fun process windows)))))
               ;; vterm returns nil without resizing in `vterm-copy-mode'.
               (when result
                 (setq ai-code-backends-infra--vterm-applied-window-size size))
@@ -412,7 +433,8 @@ When BUFFER is nil, flush the queue for the current buffer."
     (with-current-buffer (or buffer (current-buffer))
       (when ai-code-backends-infra--vterm-render-timer
         (cancel-timer ai-code-backends-infra--vterm-render-timer))
-      (setq ai-code-backends-infra--vterm-render-timer nil)
+      (setq ai-code-backends-infra--vterm-render-timer nil
+            ai-code-backends-infra--vterm-sync-output-open nil)
       (when ai-code-backends-infra--vterm-render-queue
         (let ((data ai-code-backends-infra--vterm-render-queue))
           (setq ai-code-backends-infra--vterm-render-queue nil)
@@ -509,11 +531,44 @@ Added buffer-locally to `vterm-copy-mode-hook' so that terminal output
 queued while copy mode was active is rendered immediately when the user
 returns to normal terminal interaction."
   (unless (bound-and-true-p vterm-copy-mode)
-    (when ai-code-backends-infra--vterm-render-queue
-      (when-let* ((proc (get-buffer-process (current-buffer))))
-        (let ((data ai-code-backends-infra--vterm-render-queue))
-          (setq ai-code-backends-infra--vterm-render-queue nil)
-          (vterm--filter proc data))))))
+    (ai-code-backends-infra-vterm-flush-render-queue (current-buffer))))
+
+(defun ai-code-backends-infra--vterm-fallback-cursor-point ()
+  "Return a safe fallback point at the end of the last vterm row.
+vterm terminates every row, including the last one, with a newline, so
+`point-max' sits on an empty trailing line that can push a fullscreen
+TUI up by one row in a text terminal frame."
+  (if (and (> (point-max) (point-min))
+           (eq (char-before (point-max)) ?\n))
+      (1- (point-max))
+    (point-max)))
+
+;; ponytail: recovery only; root fix belongs in vterm's
+;; `vterm--exit-copy-mode' / `vterm--reset-point' upstream.
+(defun ai-code-backends-infra--vterm-safe-reset-cursor-point (orig-fun &rest args)
+  "Run ORIG-FUN with ARGS, falling back when cursor reset overshoots.
+In AI session buffers, `vterm--reset-point' can signal `end-of-buffer'
+when libvterm's line count exceeds the Emacs buffer, breaking copy-mode
+exit, yanking, terminal paste, and mouse clicks.  Flush any pending
+redraw and retry once; if it still fails, move to a safe fallback point
+and return it so callers expecting a buffer position keep working."
+  (if (not (ai-code-backends-infra--session-buffer-p (current-buffer)))
+      (apply orig-fun args)
+    (condition-case nil
+        (apply orig-fun args)
+      (end-of-buffer
+       (if (and (bound-and-true-p vterm--redraw-timer)
+                (not (and (bound-and-true-p vterm-copy-mode)
+                          (bound-and-true-p vterm-copy-mode-remove-fake-newlines))))
+           (progn
+             (ai-code-backends-infra--vterm-flush-pending-redraw)
+             (condition-case nil
+                 (apply orig-fun args)
+               (end-of-buffer
+                (goto-char (ai-code-backends-infra--vterm-fallback-cursor-point))
+                (point))))
+         (goto-char (ai-code-backends-infra--vterm-fallback-cursor-point))
+         (point))))))
 
 ;; ponytail: recovery only; root fix belongs in vterm's
 ;; `vterm--exit-copy-mode' / `vterm--reset-point' upstream.
@@ -523,17 +578,28 @@ returns to normal terminal interaction."
 `vterm-mode-map' and resuming terminal output.  When the reset signals,
 for example `end-of-buffer' when the buffer has fewer lines than the
 terminal expects, the buffer is left with no keymap and output stays
-suspended.  Session buffers recover by finishing both steps."
+suspended.  Session buffers flush pending redraws first and recover by
+finishing both steps."
   (if (not (ai-code-backends-infra--session-buffer-p (current-buffer)))
       (funcall orig-fun)
+    (unless (bound-and-true-p vterm-copy-mode-remove-fake-newlines)
+      (ai-code-backends-infra--vterm-flush-pending-redraw))
     (condition-case err
         (funcall orig-fun)
       (error
        (use-local-map vterm-mode-map)
-       (vterm-send-start)
-       (goto-char (point-max))
-       (message "ai-code: recovered from vterm copy-mode exit error: %s"
-                (error-message-string err))))))
+       (goto-char (ai-code-backends-infra--vterm-fallback-cursor-point))
+       (let ((start-err nil))
+         (condition-case inner-err
+             (vterm-send-start)
+           (error (setq start-err inner-err)))
+         (if start-err
+             (message
+              "ai-code: recovered from vterm copy-mode exit error: %s (vterm-send-start: %s)"
+              (error-message-string err)
+              (error-message-string start-err))
+           (message "ai-code: recovered from vterm copy-mode exit error: %s"
+                    (error-message-string err))))))))
 
 (defun ai-code-backends-infra--configure-vterm-buffer ()
   "Configure vterm for enhanced performance."
@@ -557,6 +623,8 @@ suspended.  Session buffers recover by finishing both steps."
       (advice-add 'vterm--filter :around #'ai-code-backends-infra--vterm-smart-renderer))
     (advice-add 'vterm--exit-copy-mode :around
                 #'ai-code-backends-infra--vterm-safe-exit-copy-mode)
+    (advice-add 'vterm-reset-cursor-point :around
+                #'ai-code-backends-infra--vterm-safe-reset-cursor-point)
     (advice-add 'vterm--delayed-redraw :around
                 #'ai-code-backends-infra--vterm-preserve-viewport-on-redraw)
     (advice-add 'vterm--window-adjust-process-window-size :around
