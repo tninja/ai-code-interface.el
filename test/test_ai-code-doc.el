@@ -54,12 +54,12 @@ The unit test topic question is recognized by its prompt prefix."
 
 (ert-deftest ai-code-test-menu-agile-development-includes-derive-architecture-document-entry ()
   "Test that Agile Development menu exposes architecture document derivation."
-  (let ((suffix (transient-get-suffix 'ai-code--menu-agile-development "A")))
+  (let ((suffix (transient-get-suffix 'ai-code--menu-agile-development "d")))
     (should suffix)
     (should (eq (plist-get (cdr suffix) :command)
                 'ai-code-derive-architecture-document))
     (should (equal (plist-get (cdr suffix) :description)
-                   "Derive document"))))
+                   "Derive Repo Document"))))
 
 (ert-deftest ai-code-test-derive-architecture-document-dispatches-to-guardrails ()
   "Test that architecture document derivation dispatches to guardrails."

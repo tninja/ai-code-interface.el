@@ -432,7 +432,7 @@
 
 (ert-deftest ai-code-test-menu-agile-development-includes-debug-emacs-runtime-entry ()
   "Test that the Agile Development menu exposes Emacs runtime debugging."
-  (let ((suffix (transient-get-suffix 'ai-code--menu-agile-development "d")))
+  (let ((suffix (transient-get-suffix 'ai-code--menu-agile-development "j")))
     (should suffix)
     (should (eq (plist-get (cdr suffix) :command)
                 'ai-code-debug-emacs-runtime))
