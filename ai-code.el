@@ -566,9 +566,10 @@ Shows the current backend label to the right."
   (format "Select Backend (%s)" (ai-code-current-backend-label)))
 
 (defconst ai-code--terminal-backend-choices
-  '(("vterm" . vterm)
+  '(("ghostel" . ghostel)
+    ("vterm" . vterm)
     ("eat" . eat)
-    ("ghostel" . ghostel))
+    ("mistty" . mistty))
   "Display choices for `ai-code-backends-infra-terminal-backend'.")
 
 (defun ai-code--ordered-terminal-backend-choices ()

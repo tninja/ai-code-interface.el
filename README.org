@@ -130,7 +130,7 @@ Ghostel. See [[./docs/windows.org][Native Windows Support]] for setup and troubl
 - `org`: Org-mode support
 - `magit`: Git integration
 - `transient`: For the menu system
-- One of [[https://github.com/dakra/ghostel][ghostel]] (default), vterm, or eat needs to be installed to support native AI coding CLI backends, depending on =ai-code-backends-infra-terminal-backend=.
+- One of [[https://github.com/dakra/ghostel][ghostel]] (default), vterm, eat, or experimental MisTTY needs to be installed to support native AI coding CLI backends, depending on =ai-code-backends-infra-terminal-backend=.
 - [[https://github.com/dakra/ghostel][ghostel]] is the default terminal backend.
   - Ghostel is an Emacs terminal emulator powered by libghostty-vt, the VT engine from Ghostty.
   - AI Code enables Ghostel image support for AI sessions:
@@ -149,6 +149,8 @@ Ghostel. See [[./docs/windows.org][Native Windows Support]] for setup and troubl
 #+end_src
 
   - Explicit terminal selections remain supported; Ghostel is not a mandatory package dependency.
+
+- Experimental: [[https://github.com/szermatt/mistty][MisTTY]] offers Emacs-style prompt editing. Install current MisTTY and run =M-x mistty-install-dwim= for its Alacritty module, then set =(setq ai-code-backends-infra-terminal-backend 'mistty)=. This initial adapter requires Alacritty (not eterm); it leaves fullscreen transitions intact and rejects programmatic input during pending edit replay. AI CLI compatibility, Evil editing, and performance still need live testing. See [[https://github.com/tninja/ai-code-interface.el/discussions/624][discussion #624]].
 
 *** Optional Dependencies
 - [[https://github.com/jdtsmith/ultra-scroll][ultra-scroll]]: Recommended for partial-pixel scrolling past tall local image previews in Ghostel. AI Code loads and dispatches it only while such a preview is visible, without enabling its global mode. Set =ai-code-ghostel-image-preview-prefer-ultra-scroll= to =nil= to opt out.
