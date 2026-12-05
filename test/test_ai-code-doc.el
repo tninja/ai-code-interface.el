@@ -1127,6 +1127,30 @@ A buffer that visits no file offers the scope name alone."
              (lambda (&optional _dir) nil)))
     (should-error (ai-code-derive-repo-improvements) :type 'user-error)))
 
+(ert-deftest ai-code-test-derive-repo-improvements-disables-prompt-suffixes ()
+  "Research-only prompts must not receive test or commit suffixes."
+  (ai-code-file-with-test-env
+   (let ((ai-code-use-prompt-suffix t)
+         (ai-code-prompt-suffix-functions (list (lambda (_) "commit it")))
+         emitted)
+     (cl-letf (((symbol-function 'ai-code--git-root)
+                (lambda (&optional _dir) default-directory))
+               ((symbol-function 'ai-code--read-document-topic) (lambda () nil))
+               ((symbol-function 'ai-code--read-document-link-style)
+                (lambda () 'local))
+               ((symbol-function 'ai-code--read-document-language)
+                (lambda () "English"))
+               ((symbol-function 'ai-code--format-repo-context-info)
+                (lambda () nil))
+               ((symbol-function 'ai-code-plain-read-string)
+                (lambda (_prompt &optional text) text))
+               ((symbol-function 'ai-code--insert-prompt)
+                (lambda (_prompt)
+                  (setq emitted (list ai-code-use-prompt-suffix
+                                      ai-code-prompt-suffix-functions)))))
+       (ai-code-derive-repo-improvements)
+       (should (equal emitted '(nil nil)))))))
+
 (provide 'test_ai-code-doc)
 ;;; test_ai-code-doc.el ends here
 ;;; test_ai-code-doc.el ends here

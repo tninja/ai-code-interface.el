@@ -738,8 +738,10 @@ Only the local Org report may be changed by the backend."
        (ai-code--topic-file-name
         (file-name-nondirectory ai-code-repo-improvements-output-relative-path)
         topic))
-      (ai-code--doc-emit-prompt "Identify Repository Improvement Opportunities"
-                                final-prompt))))
+      ;; Research only: test/commit suffixes would contradict the prompt.
+      (ai-code-with-prompt-policy ()
+        (ai-code--doc-emit-prompt "Identify Repository Improvement Opportunities"
+                                  final-prompt)))))
 
 ;;;###autoload
 (defun ai-code-derive-topic-unit-tests ()
