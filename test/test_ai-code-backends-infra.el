@@ -4461,6 +4461,29 @@ navigation mode."
   (should-not (ai-code-backends-infra--vterm-window-scrolled-away-p nil))
   (should-not (ai-code-backends-infra--vterm-window-scrolled-away-p 'fake-window)))
 
+(ert-deftest test-ai-code-backends-infra-vterm-window-scrolled-away-p-ignores-trailing-newline ()
+  "A window showing every terminal row is not scrolled away.
+vterm ends every row, the last one included, with a newline, so
+`point-max' sits on an empty line below the last row.  When the
+terminal fills the window exactly, as with fullscreen TUIs in a text
+terminal frame, that empty line is off-screen even though the window
+still follows live output (issue #636).  Batch Emacs cannot compute
+real visibility, so the window is modelled as showing everything up to
+VISIBLE-END."
+  (with-temp-buffer
+    (insert "row 0\nrow 1\nrow 2\n")
+    (let* ((window (selected-window))
+           (last-row-end (1- (point-max)))
+           (visible-end last-row-end))
+      (cl-letf (((symbol-function 'pos-visible-in-window-p)
+                 (lambda (pos _window _partially) (<= pos visible-end))))
+        (should-not (ai-code-backends-infra--vterm-window-scrolled-away-p
+                     window))
+        ;; Rows below the window still mean the user scrolled away.
+        (setq visible-end (- last-row-end 6))
+        (should (ai-code-backends-infra--vterm-window-scrolled-away-p
+                 window))))))
+
 (ert-deftest test-ai-code-backends-infra-vterm-frozen-windows-freezes-all-in-copy-mode ()
   "`vterm-copy-mode' freezes every window, even one showing the buffer end."
   (let ((buffer (generate-new-buffer " *ai-code-vterm-frozen-copy-mode*")))
@@ -5198,6 +5221,79 @@ exits with an error must still be reported as abnormal to keep its buffer."
         (should-not timer-scheduled)
         (should-not ai-code-backends-infra--vterm-render-queue)
         (should-not ai-code-backends-infra--vterm-render-timer)))))
+
+(defmacro test-ai-code-backends-infra--with-vterm-sync-renderer (&rest body)
+  "Run BODY in a fake vterm session buffer with timers recorded.
+BODY can use `rendered' (rendered chunks, newest first), `timers'
+\(delays passed to `run-at-time', newest first), `cancelled' (count of
+cancelled timers), `orig-fun' and `mock-process'."
+  (declare (indent 0) (debug t))
+  `(with-temp-buffer
+     (rename-buffer "*claude[test-sync-frame]*" t)
+     (setq-local ai-code-backends-infra--vterm-render-queue nil)
+     (setq-local ai-code-backends-infra--vterm-render-timer nil)
+     (setq-local ai-code-backends-infra--vterm-sync-output-open nil)
+     (setq-local vterm-copy-mode nil)
+     (let* ((rendered nil)
+            (timers nil)
+            (cancelled 0)
+            (orig-fun (lambda (_process input) (push input rendered)))
+            (mock-process 'mock-proc))
+       (cl-letf (((symbol-function 'process-buffer)
+                  (lambda (_proc) (current-buffer)))
+                 ((symbol-function 'get-buffer-process)
+                  (lambda (_buffer) mock-process))
+                 ((symbol-function 'process-live-p)
+                  (lambda (_proc) t))
+                 ((symbol-function 'run-at-time)
+                  (lambda (delay &rest _args)
+                    (push delay timers)
+                    'mock-timer))
+                 ((symbol-function 'cancel-timer)
+                  (lambda (&rest _args) (cl-incf cancelled))))
+         ,@body))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-smart-renderer-renders-complete-sync-frame ()
+  "A complete DEC 2026 frame renders at once instead of being batched.
+The frame is already whole, so batching would only delay keystroke echo."
+  (test-ai-code-backends-infra--with-vterm-sync-renderer
+    (let ((frame "\e[?2026h\e[1;1Hprompt> ab\e[K\e[?2026l"))
+      (ai-code-backends-infra--vterm-smart-renderer orig-fun mock-process frame)
+      (should (equal rendered (list frame)))
+      (should-not timers)
+      (should-not ai-code-backends-infra--vterm-render-queue)
+      (should-not ai-code-backends-infra--vterm-sync-output-open))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-smart-renderer-holds-split-sync-frame ()
+  "A DEC 2026 frame split across chunks renders in one piece (issue #636).
+libvterm does not hold synchronized frames, so rendering the first chunk
+alone would show half a repaint."
+  (test-ai-code-backends-infra--with-vterm-sync-renderer
+    (let ((head "\e[?2026h\e[1;1Hprompt> a")
+          (tail "b\e[K\e[?2026l"))
+      (ai-code-backends-infra--vterm-smart-renderer orig-fun mock-process head)
+      (should-not rendered)
+      (should (equal ai-code-backends-infra--vterm-render-queue head))
+      (should ai-code-backends-infra--vterm-sync-output-open)
+      (should (equal timers
+                     (list ai-code-backends-infra--vterm-sync-frame-timeout)))
+      (ai-code-backends-infra--vterm-smart-renderer orig-fun mock-process tail)
+      (should (equal rendered (list (concat head tail))))
+      (should (= 1 cancelled))
+      (should-not ai-code-backends-infra--vterm-render-queue)
+      (should-not ai-code-backends-infra--vterm-render-timer)
+      (should-not ai-code-backends-infra--vterm-sync-output-open))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-render-queued-output-closes-stale-sync-frame ()
+  "The hold timeout renders an unterminated frame and forgets it.
+Otherwise a lost end marker would keep batching every later chunk."
+  (test-ai-code-backends-infra--with-vterm-sync-renderer
+    (let ((head "\e[?2026h\e[1;1Hprompt> a"))
+      (ai-code-backends-infra--vterm-smart-renderer orig-fun mock-process head)
+      (ai-code-backends-infra--vterm-render-queued-output
+       orig-fun (current-buffer))
+      (should (equal rendered (list head)))
+      (should-not ai-code-backends-infra--vterm-sync-output-open))))
 
 (ert-deftest test-ai-code-backends-infra-default-instance-name-prefers-branch ()
   "Default instance name should prefer current git branch."
