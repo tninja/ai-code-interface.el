@@ -67,8 +67,10 @@ Emacs movement (`C-p', `C-n', `C-b', `C-f') and scrollback navigation intact."
   "Arrow keys forwarded to the terminal in the MisTTY live region.")
 
 (defconst ai-code-backends-infra-mistty--terminal-keymap-variables
-  '(mistty-prompt-map mistty-special-prompt-map mistty-fullscreen-mode-map)
-  "Public MisTTY keymaps installed on the terminal zone of the work buffer.")
+  '(mistty-prompt-map mistty-fullscreen-mode-map)
+  "Public MisTTY terminal-zone keymaps that carry session shortcuts.
+`mistty-special-prompt-map' (e.g. backward i-search) is left untouched:
+it only forwards arrow keys on top of `mistty-prompt-map'.")
 
 (defun ai-code-backends-infra-mistty-ensure-backend ()
   "Require MisTTY with the Alacritty module and its public input API."

@@ -189,6 +189,8 @@
       (setq-local mistty-special-prompt-map special-map)
       (setq-local mistty-fullscreen-mode-map (make-sparse-keymap))
       (ai-code-backends-infra-mistty--install-session-keymaps)
+      ;; Special prompts (e.g. backward i-search) are left to MisTTY.
+      (should (eq mistty-special-prompt-map special-map))
       (cl-letf (((symbol-function 'mistty-send-key) (lambda (&rest _) nil))
                 ((symbol-function 'mistty-long-running-command-p) #'ignore))
         (test-ai-code-mistty--install-terminal-map overlay 'mistty-prompt-map)
