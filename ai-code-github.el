@@ -28,6 +28,7 @@
 (declare-function ai-code--open-diff-file "ai-code-git" (diff-file))
 (declare-function ai-code-git-commit-current-changes "ai-code-git" ())
 (declare-function ai-code--explain-code-change "ai-code-discussion" (&optional review-source))
+(declare-function ai-code-verify-deployment "ai-code-verify" (&optional initial-url))
 (declare-function ai-code--get-context-files-string "ai-code-utils" ())
 (declare-function ai-code--format-repo-context-info "ai-code-utils" ())
 (declare-function ai-code--current-line-scope-context "ai-code-utils" ())
@@ -377,6 +378,7 @@ Merge Conflict Resolution Steps:
 ;; DONE: sub-command here should take ai-code-use-compose-buffer into consideration. when it is non-nil, it should use a compose buffer for multi-lines prompt, just like other command.
 (defconst ai-code-github--pull-or-review-pr-mode-alist
   '(("Review the PR" . review-pr)
+    ("Verify deployment" . verify-deployment)
     ("Check unresolved feedback" . check-feedback)
     ("Prepare PR description" . prepare-pr-description)
     ("Send out PR for current branch" . send-current-branch-pr)
@@ -457,6 +459,10 @@ ARG is the optional prefix argument to force including context."
   (require 'ai-code-git nil t)
   (let ((review-mode (ai-code--pull-or-review-pr-mode-choice)))
     (cond
+     ((eq review-mode 'verify-deployment)
+      (require 'ai-code-verify)
+      (let ((ai-code-default-review-source review-source))
+        (ai-code-verify-deployment (ai-code--extract-url-from-region))))
      ((eq review-mode 'commit-current-changes)
       (call-interactively #'ai-code-git-commit-current-changes))
      ((eq review-mode 'generate-diff-file)

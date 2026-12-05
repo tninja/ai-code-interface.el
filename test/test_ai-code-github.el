@@ -1001,6 +1001,26 @@ branch as the PR base."
         (should-not (string-match-p "Local Context:" captured-prompt))
         (should (string-suffix-p "\n\n**Requirement**: " captured-prompt))))))
 
+(ert-deftest ai-code-test-verify-deployment-menu-dispatch ()
+  "The existing PR menu dispatches deployment Verify with the chosen source."
+  (require 'ai-code-verify)
+  (dolist (source '(github-mcp gh-cli))
+    (with-temp-buffer
+      (let ((ai-code-default-review-source source)
+            received)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_label choices &rest _)
+                     (should (assoc "Verify deployment" choices))
+                     "Verify deployment"))
+                  ((symbol-function 'ai-code--extract-url-from-region)
+                   (lambda () "https://example.org/pull/1"))
+                  ((symbol-function 'ai-code-verify-deployment)
+                   (lambda (&optional initial-url)
+                     (setq received
+                           (list ai-code-default-review-source initial-url)))))
+          (ai-code-pull-or-review-diff-file)
+          (should (equal received (list source "https://example.org/pull/1"))))))))
+
 (provide 'test_ai-code-github)
 
 ;;; test_ai-code-github.el ends here
