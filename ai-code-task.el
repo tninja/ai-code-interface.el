@@ -442,6 +442,13 @@ Distinguish proposals from final decisions; surface conflicts, unfinished work
 and unverified behavior. Cite raw sources for each material claim.
 ** Then versus Now
 Compare dated original observations with current evidence, marking missing data.
+For earlier checks, compare their recorded source state (checkout, commit and
+diff fingerprints when available), requirement scope and environment against
+current Git facts and other available evidence. Mark changed-scope checks
+potentially stale, and say when applicability is unknown. Reuse only evidence
+whose applicability can be established; matching commits alone do not prove
+that tests ran or cover current requirements. Identify what to recheck, but
+do not run tests during Resume.
 ** Verification Context
 Make this subtree usable as input to a separate branch/PR Verify discussion.
 Identify the target PR/branch, head/base commits when actually known, requirements

@@ -105,7 +105,13 @@ worktree/branch and HEAD commit SHA, plus task-specific commits or PR URLs only 
 verified, distinguishing committed code from current staged/unstaged edits; for a remote
 PR, record its fetched head SHA, not local HEAD; (3) verification commands, actual
 results, CI or deployment evidence, and date/environment when known; (4) missing tests,
-uncertainties or unfinished work. If this task changed code, read Git and existing
+uncertainties or unfinished work. Associate each material check with the source state
+actually examined (checkout, base/head and staged/unstaged fingerprints when
+established), requirement scope and artifact reference. If the source state changed
+since a check, mark its result historical unless applicability is established.
+Do not substitute the prompt-send observation or current HEAD for the state actually
+tested; identify missing identity or evidence explicitly. Keep this in ordinary
+concise Org notes, not a separate record format. If this task changed code, read Git and existing
 records after the work is complete to establish these facts. Do not invent hashes, PR
 links, test results, or claim passing checks that were not run. Do not attribute
 repository-wide changes from other tasks or sessions to this task. If there are no
