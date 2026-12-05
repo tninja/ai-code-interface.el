@@ -733,8 +733,8 @@
                    (setq sent prompt))))
         (ai-code-verify-deployment "https://example.org/pull/1")
         (dolist (needle '("https://example.org/pull/1" "QA" "gh CLI"
-                          "OPTIONS must return 204" "merge status"
-                          "deployed revision" "runtime behavior"
+                          "OPTIONS must return 204" "Merge status"
+                          "deployed revision" "Runtime behavior"
                           "partial rollout" "production" "UNVERIFIED"))
           (should (string-search needle draft)))
         (should (string-prefix-p "Edited deployment question" sent))
