@@ -470,7 +470,7 @@ flow and its optional result summary.  Do not perform deployment actions."
   (interactive)
   (let* ((ai-code--org-summary-anchor nil)
          (context (ai-code-verify--requirement-context t))
-         (url (ai-code-verify--read-optional-change-url initial-url))
+         (url (ai-code-verify--read-change-url initial-url))
          (environment (ai-code-verify--read-optional
                        "Target deployment environment / hosts: ")))
     (unless environment
@@ -493,7 +493,7 @@ flow and its optional result summary.  Do not perform deployment actions."
         ai-code-verify--mandatory-deployment-rule)
        nil ai-code-verify--mandatory-deployment-rule))))
 
-(defun ai-code-verify--read-optional-change-url (initial-url)
+(defun ai-code-verify--read-change-url (initial-url)
   "Read a required change URL, defaulting to INITIAL-URL."
   (let ((url (string-trim
               (or (ai-code-read-string "PR or change URL: " initial-url) ""))))
