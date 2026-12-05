@@ -55,6 +55,7 @@
 (declare-function vterm--window-adjust-process-window-size "vterm" (&rest args))
 (declare-function vterm--filter "vterm" (&rest args))
 (declare-function vterm--delayed-redraw "vterm" (buffer))
+(declare-function vterm-send-start "vterm" ())
 
 (defvar ai-code-backends-infra-strip-alternate-screen)
 (defvar ai-code-backends-infra-prevent-reflow-glitch)
@@ -62,6 +63,7 @@
 (defvar vterm--term)
 (defvar vterm-copy-mode)
 (defvar vterm-copy-mode-hook)
+(defvar vterm-mode-map)
 (defvar vterm-environment)
 (defvar vterm-kill-buffer-on-exit)
 (defvar vterm-scroll-to-bottom-on-output)
@@ -456,6 +458,26 @@ returns to normal terminal interaction."
           (setq ai-code-backends-infra--vterm-render-queue nil)
           (vterm--filter proc data))))))
 
+;; ponytail: recovery only; root fix belongs in vterm's
+;; `vterm--exit-copy-mode' / `vterm--reset-point' upstream.
+(defun ai-code-backends-infra--vterm-safe-exit-copy-mode (orig-fun)
+  "Run ORIG-FUN so a failed cursor reset cannot strand a session buffer.
+`vterm--exit-copy-mode' resets the cursor before restoring
+`vterm-mode-map' and resuming terminal output.  When the reset signals,
+for example `end-of-buffer' when the buffer has fewer lines than the
+terminal expects, the buffer is left with no keymap and output stays
+suspended.  Session buffers recover by finishing both steps."
+  (if (not (ai-code-backends-infra--session-buffer-p (current-buffer)))
+      (funcall orig-fun)
+    (condition-case err
+        (funcall orig-fun)
+      (error
+       (use-local-map vterm-mode-map)
+       (vterm-send-start)
+       (goto-char (point-max))
+       (message "ai-code: recovered from vterm copy-mode exit error: %s"
+                (error-message-string err))))))
+
 (defun ai-code-backends-infra--configure-vterm-buffer ()
   "Configure vterm for enhanced performance."
   (setq-local vterm-scroll-to-bottom-on-output nil)
@@ -476,6 +498,8 @@ returns to normal terminal interaction."
     (advice-add 'vterm--filter :around #'ai-code-backends-infra--vterm-notification-tracker)
     (when ai-code-backends-infra-vterm-anti-flicker
       (advice-add 'vterm--filter :around #'ai-code-backends-infra--vterm-smart-renderer))
+    (advice-add 'vterm--exit-copy-mode :around
+                #'ai-code-backends-infra--vterm-safe-exit-copy-mode)
     (advice-add 'vterm--delayed-redraw :around
                 #'ai-code-backends-infra--vterm-preserve-viewport-on-redraw)
     (advice-add 'vterm--window-adjust-process-window-size :around

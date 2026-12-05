@@ -15,6 +15,7 @@
 (require 'ai-code-notifications)
 
 (defvar vterm-copy-mode-hook)
+(defvar vterm-mode-map)
 (defvar vterm--term)
 (defvar vterm-shell)
 (defvar eat-term-name)
@@ -4726,6 +4727,20 @@ line; resizing for that sends SIGWINCH and the CLI repaints its screen."
                             #'ai-code-backends-infra--vterm-preserve-viewport-on-redraw)
                       installed)))))
 
+(ert-deftest test-ai-code-backends-infra-configure-vterm-buffer-installs-safe-copy-mode-exit ()
+  "Configuring a vterm buffer should guard vterm's copy-mode exit (#637)."
+  (with-temp-buffer
+    (setq-local ai-code-backends-infra--session-terminal-backend 'vterm)
+    (let ((ai-code-backends-infra--vterm-advices-installed nil)
+          (installed nil))
+      (cl-letf (((symbol-function 'advice-add)
+                 (lambda (symbol _how function &rest _args)
+                   (push (cons symbol function) installed))))
+        (ai-code-backends-infra--configure-vterm-buffer))
+      (should (member (cons 'vterm--exit-copy-mode
+                            #'ai-code-backends-infra--vterm-safe-exit-copy-mode)
+                      installed)))))
+
 (ert-deftest test-ai-code-backends-infra-vterm-render-queued-output-skips-dead-process ()
   "Queued output should be dropped when the buffer has no live process."
   (with-temp-buffer
@@ -4813,6 +4828,38 @@ line; resizing for that sends SIGWINCH and the CLI repaints its screen."
         ;; Still in copy mode: flush should be a no-op.
         (should-not flush-called)
         (should (equal ai-code-backends-infra--vterm-render-queue "queued-output"))))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-exit-copy-mode-recovers-from-reset-error ()
+  "A failed cursor reset on copy-mode exit still restores keymap and output.
+Regression test for issue #637."
+  (with-temp-buffer
+    (rename-buffer "*claude[test-637]*" t)
+    (let ((vterm-mode-map (make-sparse-keymap))
+          (send-start-called nil))
+      (insert "terminal output")
+      (goto-char (point-min))
+      (use-local-map nil)
+      (cl-letf (((symbol-function 'vterm-send-start)
+                 (lambda () (setq send-start-called t)))
+                ((symbol-function 'message) #'ignore))
+        ;; Mimic `vterm--exit-copy-mode': reset point, then restore keymap.
+        (ai-code-backends-infra--vterm-safe-exit-copy-mode
+         (lambda ()
+           (signal 'end-of-buffer nil)
+           (use-local-map vterm-mode-map)
+           (vterm-send-start))))
+      (should (eq (current-local-map) vterm-mode-map))
+      (should send-start-called)
+      (should (= (point) (point-max))))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-exit-copy-mode-passthrough ()
+  "Copy-mode exit runs untouched when the cursor reset succeeds."
+  (with-temp-buffer
+    (rename-buffer "*claude[test-637-ok]*" t)
+    (let ((calls 0))
+      (ai-code-backends-infra--vterm-safe-exit-copy-mode
+       (lambda () (setq calls (1+ calls))))
+      (should (= calls 1)))))
 
 (ert-deftest test-ai-code-backends-infra-finalize-started-session-configures-and-displays ()
   "Successful startup finalization should wire buffer state and UI updates."
