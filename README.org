@@ -81,6 +81,7 @@ Enable installation of packages from MELPA by adding an entry to package-archive
 
 - Use =M-x package-refresh-contents= or =M-x package-list-packages= to ensure that Emacs has fetched the MELPA package list
 - Use =M-x package-install= to install =ai-code= package
+- For native AI coding CLI sessions, install =ghostel= from MELPA (the default terminal backend) and run =M-x ghostel= once to initialize its native module. Alternatively, install and explicitly select =vterm= or =eat=.
 - Import and configure =ai-code= in your init.el or .emacs file:
 
 #+begin_src emacs-lisp
@@ -93,10 +94,9 @@ Enable installation of packages from MELPA by adding an entry to package-archive
     ;; (setq ai-code-menu-layout 'two-columns)
     ;; Enable global keybinding for the main menu
     (global-set-key (kbd "C-c a") #'ai-code-menu)
-    ;; Optional: Use eat if you prefer, by default it is vterm
-    ;; (setq ai-code-backends-infra-terminal-backend 'eat) ;; config for native CLI backends. for external backends such as agent-shell, claude-code-ide.el and claude-code.el, please check their own config
-    ;; Optional: Try ghostel as an backend infra
-    ;; (setq ai-code-backends-infra-terminal-backend 'ghostel)
+    ;; Optional: Use vterm or eat instead of the default Ghostel terminal.
+    ;; (setq ai-code-backends-infra-terminal-backend 'vterm) ;; or 'eat
+    ;; For external backends such as agent-shell, claude-code-ide.el and claude-code.el, check their own config.
     ;; Optional: Badge tab-bar tabs that show AI sessions with their state (○ idle, ◐ working, ✓ done unseen, ? needs input)
     ;; (ai-code-session-attention-mode 1)
     ;; Optional: Disable @ file completion in comments and AI sessions
@@ -118,10 +118,10 @@ Enable installation of packages from MELPA by adding an entry to package-archive
 
 ** Windows
 
-Native Windows Emacs is supported. Ghostel is the recommended terminal backend
-because it uses ConPTY and provides pre-built Windows native modules. If the
-default vterm backend cannot start on native Windows, AI Code automatically
-falls back to Ghostel. See [[./docs/windows.org][Native Windows Support]] for setup and troubleshooting.
+Native Windows Emacs is supported. Ghostel is the default terminal backend
+and uses ConPTY with pre-built Windows native modules. If explicitly selected
+vterm cannot start on native Windows, AI Code automatically falls back to
+Ghostel. See [[./docs/windows.org][Native Windows Support]] for setup and troubleshooting.
 
 ** Dependencies
 
@@ -130,8 +130,8 @@ falls back to Ghostel. See [[./docs/windows.org][Native Windows Support]] for se
 - `org`: Org-mode support
 - `magit`: Git integration
 - `transient`: For the menu system
-- One of vterm (default), eat, [[https://github.com/dakra/ghostel][ghostel]], or experimental MisTTY needs to be installed to support native AI coding CLI backends, depending on `ai-code-backends-infra-terminal-backend`.
-- [[https://github.com/dakra/ghostel][ghostel]] is a newly supported native backend infra option.
+- One of [[https://github.com/dakra/ghostel][ghostel]] (default), vterm, eat, or experimental MisTTY needs to be installed to support native AI coding CLI backends, depending on =ai-code-backends-infra-terminal-backend=.
+- [[https://github.com/dakra/ghostel][ghostel]] is the default terminal backend.
   - Ghostel is an Emacs terminal emulator powered by libghostty-vt, the VT engine from Ghostty.
   - AI Code enables Ghostel image support for AI sessions:
     - terminal programs can use Ghostel's Kitty graphics protocol;
@@ -142,11 +142,13 @@ falls back to Ghostel. See [[./docs/windows.org][Native Windows Support]] for se
       =scroll-down-line=, evil's =C-e= / =C-y=) and the plain mouse wheel move
       by pixels, one line height per step, instead of jumping a whole image.
   - [[https://github.com/dakra/ghostel][ghostel]] is under active development, please install the latest version.
-  - To try it:
+  - Existing users who relied on the previous vterm default can keep using vterm without installing Ghostel by adding:
 
 #+begin_src emacs-lisp
-(setq ai-code-backends-infra-terminal-backend 'ghostel)
+(setq ai-code-backends-infra-terminal-backend 'vterm)
 #+end_src
+
+  - Explicit terminal selections remain supported; Ghostel is not a mandatory package dependency.
 
 - Experimental: [[https://github.com/szermatt/mistty][MisTTY]] offers Emacs-style prompt editing. Install current MisTTY and run =M-x mistty-install-dwim= for its Alacritty module, then set =(setq ai-code-backends-infra-terminal-backend 'mistty)=. This initial adapter requires Alacritty (not eterm); it leaves fullscreen transitions intact and rejects programmatic input during pending edit replay. AI CLI compatibility, Evil editing, and performance still need live testing. See [[https://github.com/tninja/ai-code-interface.el/discussions/624][discussion #624]].
 
@@ -314,6 +316,8 @@ Example (focused refactor with curated context):
 2) Open another related file in a window so it is picked up by `ai-code--get-context-files-string`.
 3) Place the cursor in the target function and run `C-c a c` to request a change.
 The generated prompt will include the function/region scope, visible file list, and stored repo context entries, giving the AI exactly the surrounding information it needs.
+
+- To link notes to parallel tasks, use =C-c a @= → =Copy current tab-bar link= and paste the Org link into a headline or note. Follow it with =C-c C-o= to return to the tab, even after renaming or reordering it. Links target live tabs in the same Emacs instance; they do not recreate closed tabs or restart agents.
 
 - MCP can provide critical context to AI model. You can use C-c a g to open and add mcp config for corresponding AI coding CLI. Examples MCPs:
   - [[https://github.com/github/github-mcp-server][Github MCP]]
