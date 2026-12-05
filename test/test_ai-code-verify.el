@@ -708,6 +708,72 @@
     (should-not (string-match-p "Target environment" sent))
     (should-not (string-match-p "User-provided documents" sent))))
 
+(ert-deftest ai-code-verify-test-deployment-context-and-evidence ()
+  "Ask for the environment and preserve task context in the editable prompt."
+  (ai-code-verify-test--with-org
+      "* DONE Support CORS\nOPTIONS must return 204.\n"
+    (let ((ai-code-default-review-source 'gh-cli)
+          (ai-code-prompt-suffix-functions '(ignore))
+          draft sent)
+      (cl-letf (((symbol-function 'ai-code-read-string)
+                 (lambda (label &optional initial &rest _)
+                   (cond
+                    ((string-match-p "URL" label)
+                     (should (equal initial "https://example.org/pull/1"))
+                     initial)
+                    ((string-match-p "environment" label) " QA ")
+                    (t (ert-fail "Unexpected input prompt")))))
+                ((symbol-function 'ai-code-compose-read)
+                 (lambda (_label prompt)
+                   (setq draft prompt)
+                   "Edited deployment question"))
+                ((symbol-function 'ai-code--insert-prompt)
+                 (lambda (prompt)
+                   (should-not ai-code-prompt-suffix-functions)
+                   (setq sent prompt))))
+        (ai-code-verify-deployment "https://example.org/pull/1")
+        (dolist (needle '("https://example.org/pull/1" "QA" "gh CLI"
+                          "OPTIONS must return 204" "merge status"
+                          "deployed revision" "runtime behavior"
+                          "partial rollout" "production" "UNVERIFIED"))
+          (should (string-search needle draft)))
+        (should (string-prefix-p "Edited deployment question" sent))
+        (should (string-search ai-code-verify--mandatory-deployment-rule sent))
+        (should (string-search ai-code-verify--mandatory-read-only-suffix sent))
+        (should (string-suffix-p ai-code-verify--mandatory-source-rule sent))
+        (should (equal (org-get-todo-state) "DONE"))
+        (should-not (buffer-modified-p))))))
+
+(ert-deftest ai-code-verify-test-deployment-rejects-blank-target ()
+  "Do not send a deployment verification without a change and environment."
+  (dolist (answers '((" " "QA") ("https://example.org/pull/1" " ")))
+    (with-temp-buffer
+      (let ((remaining answers))
+        (cl-letf (((symbol-function 'ai-code-read-string)
+                   (lambda (&rest _) (pop remaining)))
+                  ((symbol-function 'ai-code-compose-read)
+                   (lambda (&rest _) (ert-fail "Invalid target reached Compose")))
+                  ((symbol-function 'ai-code--insert-prompt)
+                   (lambda (&rest _) (ert-fail "Invalid target was sent"))))
+          (should-error (ai-code-verify-deployment) :type 'user-error))))))
+
+(ert-deftest ai-code-verify-test-deployment-compose-cancellation ()
+  "Cancelling deployment Compose has no send side effects."
+  (with-temp-buffer
+    (let ((ai-code-default-review-source 'github-mcp))
+      (cl-letf (((symbol-function 'ai-code-read-string)
+                 (lambda (label &rest _)
+                   (if (string-match-p "URL" label)
+                       "https://example.org/commit/abc" "QA")))
+                ((symbol-function 'ai-code-compose-read)
+                 (lambda (_label prompt)
+                   (should (string-search "GitHub MCP" prompt))
+                   (should (string-search "/commit/abc" prompt))
+                   nil))
+                ((symbol-function 'ai-code--insert-prompt)
+                 (lambda (&rest _) (ert-fail "Cancelled deployment was sent"))))
+        (ai-code-verify-deployment)))))
+
 (provide 'test_ai-code-verify)
 
 ;;; test_ai-code-verify.el ends here
