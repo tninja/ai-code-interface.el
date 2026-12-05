@@ -54,12 +54,12 @@ The unit test topic question is recognized by its prompt prefix."
 
 (ert-deftest ai-code-test-menu-agile-development-includes-derive-architecture-document-entry ()
   "Test that Agile Development menu exposes architecture document derivation."
-  (let ((suffix (transient-get-suffix 'ai-code--menu-agile-development "A")))
+  (let ((suffix (transient-get-suffix 'ai-code--menu-agile-development "d")))
     (should suffix)
     (should (eq (plist-get (cdr suffix) :command)
                 'ai-code-derive-architecture-document))
     (should (equal (plist-get (cdr suffix) :description)
-                   "Derive document"))))
+                   "Derive Repo Document"))))
 
 (ert-deftest ai-code-test-derive-architecture-document-dispatches-to-guardrails ()
   "Test that architecture document derivation dispatches to guardrails."
@@ -114,6 +114,20 @@ The unit test topic question is recognized by its prompt prefix."
                  (setq called 'topic-unit-tests))))
       (ai-code-derive-architecture-document))
     (should (eq called 'topic-unit-tests))))
+
+(ert-deftest ai-code-test-derive-architecture-document-dispatches-to-repo-learning ()
+  "Test that document derivation offers and dispatches the repo learning doc."
+  (let (called collection)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt coll &rest _args)
+                 (setq collection coll)
+                 "Derive Repository Learning Document"))
+              ((symbol-function 'ai-code-derive-repo-learning)
+               (lambda ()
+                 (setq called 'repo-learning))))
+      (ai-code-derive-architecture-document))
+    (should (member "Derive Repository Learning Document" collection))
+    (should (eq called 'repo-learning))))
 
 (ert-deftest ai-code-test-derive-architecture-document-dispatches-to-verification-document ()
   "Test that document derivation offers and dispatches the verification document."
@@ -553,6 +567,7 @@ behavior used outside `ai-code-prompt-mode'."
                      ai-code--derive-test-context-prompt
                      ai-code--derive-c4-plantuml-prompt
                      ai-code--derive-repo-map-prompt
+                     ai-code--derive-repo-learning-prompt
                      ai-code--build-architecture-guardrails-prompt))
     (let ((prompt (funcall builder "/tmp/repo")))
       (should (string-match-p
@@ -819,6 +834,322 @@ A buffer that visits no file offers the scope name alone."
                    initial)))
         (should (equal (ai-code--read-unit-test-topic) "Service"))
         (should (equal initial-input "Service"))))))
+
+(ert-deftest ai-code-test-derive-repo-learning-creates-target-file-and-sends-prompt ()
+  "Derive repository learning document creates the target file and sends prompt."
+  (ai-code-file-with-test-env
+   (let (captured-read-prompt
+         captured-initial-prompt
+         inserted-prompt)
+     (cl-letf (((symbol-function 'ai-code--git-root)
+                (lambda (&optional _dir) default-directory))
+               ((symbol-function 'ai-code--doc-github-source-url)
+                (lambda () nil))
+               ((symbol-function 'read-string)
+                (ai-code-test--doc-read-string "" "English"))
+               ((symbol-function 'ai-code-plain-read-string)
+                (lambda (prompt &optional initial-input)
+                  (setq captured-read-prompt prompt
+                        captured-initial-prompt initial-input)
+                  initial-input))
+               ((symbol-function 'ai-code--insert-prompt)
+                (lambda (prompt)
+                  (setq inserted-prompt prompt))))
+       (ai-code-derive-repo-learning)
+       (should (equal captured-read-prompt "Derive repository learning prompt: "))
+       (should (string-match-p "zero prior knowledge" captured-initial-prompt))
+       (should (string-match-p "high-level.*low-level" captured-initial-prompt))
+       (should (string-match-p "easy.*hard" captured-initial-prompt))
+       (should (string-match-p "common.*edge" captured-initial-prompt))
+       (should (string-match-p "DDD" captured-initial-prompt))
+       (should (string-match-p "C4" captured-initial-prompt))
+       (should (string-match-p "repository map" captured-initial-prompt))
+       (should (string-match-p "test context" captured-initial-prompt))
+       (should (string-match-p (regexp-quote "#+begin_src plantuml")
+                               captured-initial-prompt))
+       (should (string-match-p (regexp-quote ".ai.code.files/architecture/")
+                               captured-initial-prompt))
+       (should (string-match-p (regexp-quote "verify")
+                               captured-initial-prompt))
+       (should (string-match-p
+                (regexp-quote ".ai.code.files/architecture/repo-learning.org")
+                captured-initial-prompt))
+       (should-not (string-match-p "Scope this document to the topic"
+                                   captured-initial-prompt))
+       (should (string-match-p
+                (regexp-quote "[[file:../../path/to/file::symbol][description]]")
+                captured-initial-prompt))
+       (should (string-match-p (regexp-quote "Generate the document in English.")
+                               captured-initial-prompt))
+       (should (equal inserted-prompt captured-initial-prompt))
+       (should (file-exists-p
+                (expand-file-name ".ai.code.files/architecture/repo-learning.org"
+                                  default-directory)))))))
+
+(ert-deftest ai-code-test-derive-repo-learning-scopes-to-topic ()
+  "A non-empty topic narrows the learning prompt and uses a topic filename."
+  (ai-code-file-with-test-env
+   (let (inserted-prompt)
+     (cl-letf (((symbol-function 'ai-code--git-root)
+                (lambda (&optional _dir) default-directory))
+               ((symbol-function 'ai-code--doc-github-source-url)
+                (lambda () nil))
+               ((symbol-function 'read-string)
+                (ai-code-test--doc-read-string "Prompt Pipeline" "English"))
+               ((symbol-function 'ai-code-plain-read-string)
+                (lambda (_prompt &optional initial-input) initial-input))
+               ((symbol-function 'ai-code--insert-prompt)
+                (lambda (prompt) (setq inserted-prompt prompt))))
+       (ai-code-derive-repo-learning)
+       (should (string-match-p
+                (regexp-quote "Scope this document to the topic: Prompt Pipeline.")
+                inserted-prompt))
+       (should (string-match-p
+                (regexp-quote ".ai.code.files/architecture/repo-learning-prompt-pipeline-13b070827c7b.org")
+                inserted-prompt))
+       (should (file-exists-p
+                (expand-file-name
+                 ".ai.code.files/architecture/repo-learning-prompt-pipeline-13b070827c7b.org"
+                 default-directory)))))))
+
+(ert-deftest ai-code-test-derive-repo-learning-supports-github-link-style ()
+  "GitHub link style embeds commit-pinned GitHub links and local fallbacks."
+  (let ((source-url "https://github.com/org/repo/blob/0123456789abcdef"))
+    (cl-letf (((symbol-function 'ai-code--doc-github-source-url)
+               (lambda () source-url)))
+      (let ((prompt (ai-code--derive-repo-learning-prompt "/tmp/repo" nil 'github)))
+        (should (string-match-p (regexp-quote (concat source-url "/path/to/file#L42"))
+                                prompt))
+        (should (string-match-p (regexp-quote "[[file:../../path/to/file::symbol][description]]")
+                                prompt))))))
+
+(ert-deftest ai-code-test-derive-repo-learning-includes-stored-repo-context-and-language ()
+  "Stored repository context appears before the custom language instruction."
+  (ai-code-file-with-test-env
+   (let (inserted-prompt)
+     (cl-letf (((symbol-function 'ai-code--git-root)
+                (lambda (&optional _dir) default-directory))
+               ((symbol-function 'ai-code--doc-github-source-url)
+                (lambda () nil))
+               ((symbol-function 'read-string)
+                (ai-code-test--doc-read-string "" "Chinese"))
+               ((symbol-function 'ai-code--format-repo-context-info)
+                (lambda ()
+                  "\nStored repository context:\n  - Focus on onboarding clarity"))
+               ((symbol-function 'ai-code-plain-read-string)
+                (lambda (_prompt &optional initial-input) initial-input))
+               ((symbol-function 'ai-code--insert-prompt)
+                (lambda (prompt) (setq inserted-prompt prompt))))
+       (ai-code-derive-repo-learning)
+       (let ((ctx-pos (string-match (regexp-quote "Stored repository context:\n  - Focus on onboarding clarity")
+                                    inserted-prompt))
+             (lang-pos (string-match (regexp-quote "Generate the document in Chinese.")
+                                     inserted-prompt)))
+         (should ctx-pos)
+         (should lang-pos)
+         (should (< ctx-pos lang-pos)))))))
+
+(ert-deftest ai-code-test-derive-repo-learning-inserts-into-prompt-mode-buffer ()
+  "In `ai-code-prompt-mode' the learning prompt is written at point, not sent."
+  (ai-code-file-with-test-env
+   (let (sent-prompt)
+     (cl-letf (((symbol-function 'ai-code--git-root)
+                (lambda (&optional _dir) default-directory))
+               ((symbol-function 'ai-code--doc-github-source-url)
+                (lambda () nil))
+               ((symbol-function 'read-string)
+                (ai-code-test--doc-read-string "" "English"))
+               ((symbol-function 'ai-code-plain-read-string)
+                (lambda (_prompt &optional initial-input) initial-input))
+               ((symbol-function 'ai-code--insert-prompt)
+                (lambda (prompt) (setq sent-prompt prompt)))
+               ((symbol-function 'y-or-n-p) (lambda (&rest _args) t)))
+       (with-temp-buffer
+         (ai-code-prompt-mode)
+         (insert "* Existing task\n** Sub task\n")
+         (goto-char (point-max))
+         (ai-code-derive-repo-learning)
+         (should-not sent-prompt)
+         (should (string-match-p "^\\*\\* Derive Repository Learning Document \\["
+                                 (buffer-string)))
+         (should (string-match-p "zero prior knowledge" (buffer-string))))))))
+
+(ert-deftest ai-code-test-derive-repo-learning-cancels-when-prompt-aborted ()
+  "Cancelling prompt editing sends nothing and inserts nothing."
+  (ai-code-file-with-test-env
+   (let (sent-prompt)
+     (cl-letf (((symbol-function 'ai-code--git-root)
+                (lambda (&optional _dir) default-directory))
+               ((symbol-function 'ai-code--doc-github-source-url)
+                (lambda () nil))
+               ((symbol-function 'read-string)
+                (ai-code-test--doc-read-string "" "English"))
+               ((symbol-function 'ai-code-plain-read-string)
+                (lambda (_prompt &optional _initial-input) nil))
+               ((symbol-function 'ai-code--insert-prompt)
+                (lambda (prompt) (setq sent-prompt prompt)))
+               ((symbol-function 'y-or-n-p) (lambda (&rest _args) t)))
+       (with-temp-buffer
+         (ai-code-prompt-mode)
+         (insert "* Existing task\n")
+         (goto-char (point-max))
+         (ai-code-derive-repo-learning)
+         (should-not sent-prompt)
+         (should (equal (buffer-string) "* Existing task\n")))))))
+
+(ert-deftest ai-code-test-derive-repo-learning-preserves-existing-file ()
+  "Deriving repository learning document must not overwrite an existing file."
+  (ai-code-file-with-test-env
+   (let* ((files-dir (expand-file-name ".ai.code.files/architecture" default-directory))
+          (target-file (expand-file-name "repo-learning.org" files-dir))
+          (existing-content "#+TITLE: Existing learning guide\n"))
+     (make-directory files-dir t)
+     (write-region existing-content nil target-file nil 'silent)
+     (cl-letf (((symbol-function 'ai-code--git-root)
+                (lambda (&optional _dir) default-directory))
+               ((symbol-function 'ai-code--doc-github-source-url)
+                (lambda () nil))
+               ((symbol-function 'read-string)
+                (ai-code-test--doc-read-string "" "English"))
+               ((symbol-function 'ai-code-plain-read-string)
+                (lambda (_prompt &optional initial-input) initial-input))
+               ((symbol-function 'ai-code--insert-prompt)
+                (lambda (_prompt) nil)))
+       (ai-code-derive-repo-learning))
+     (with-temp-buffer
+       (insert-file-contents target-file)
+       (should (string= (buffer-string) existing-content))))))
+
+(ert-deftest ai-code-test-derive-repo-learning-errors-outside-git-repo ()
+  "Deriving repository learning document requires a Git repository."
+  (ai-code-file-with-test-env
+   (cl-letf (((symbol-function 'ai-code--git-root)
+              (lambda (&optional _dir) nil)))
+     (should-error (ai-code-derive-repo-learning) :type 'user-error)
+     (should-not (file-exists-p
+                  (expand-file-name ".ai.code.files/architecture"
+                                    default-directory))))))
+
+(ert-deftest ai-code-test-derive-document-dispatches-to-repo-improvements ()
+  "The existing document menu offers and dispatches improvement research."
+  (let (called collection)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt coll &rest _args)
+                 (setq collection coll)
+                 "Identify Repository Improvement Opportunities"))
+              ((symbol-function 'ai-code-derive-repo-improvements)
+               (lambda () (setq called t))))
+      (ai-code-derive-architecture-document))
+    (should (member "Identify Repository Improvement Opportunities" collection))
+    (should called)))
+
+(ert-deftest ai-code-test-repo-improvements-prompt-research-and-safety ()
+  "Improvement research asks for ranked evidence without implementing changes."
+  (let ((prompt (ai-code--derive-repo-improvements-prompt
+                 "/tmp/repo" nil 'local)))
+    (dolist (required
+             '("Repository root: /tmp/repo"
+               ".ai.code.files/architecture/repo-improvements.org"
+               "reference repositories"
+               "GitHub issues and PRs"
+               "Slack, Radar"
+               "available and authorized tools"
+               "which sources were checked"
+               "do not send private code"
+               "This is research only"
+               "Do not modify source code, existing tests"
+               "highest practical value with least effort and regression risk first"
+               "without weakening or deleting existing tests"
+               "#+begin_src plantuml"
+               "[[file:../../path/to/file::symbol][description]]"))
+      (should (string-match-p (regexp-quote required) prompt)))))
+
+(ert-deftest ai-code-test-derive-repo-improvements-topic-context-and-language ()
+  "The new command reuses document scoping, links, context and prompt editing."
+  (ai-code-file-with-test-env
+   (let (initial sent)
+     (cl-letf (((symbol-function 'ai-code--git-root)
+                (lambda (&optional _dir) default-directory))
+               ((symbol-function 'ai-code--read-document-topic)
+                (lambda () "Prompt Pipeline"))
+               ((symbol-function 'ai-code--read-document-link-style)
+                (lambda () 'local))
+               ((symbol-function 'ai-code--read-document-language)
+                (lambda () "Chinese"))
+               ((symbol-function 'ai-code--format-repo-context-info)
+                (lambda () "\nStored repository context:\n  - Reference repo: https://example.org/repo"))
+               ((symbol-function 'ai-code-plain-read-string)
+                (lambda (_prompt &optional text)
+                  (setq initial text)
+                  (concat text "\nFocus on reliability.")))
+               ((symbol-function 'ai-code--insert-prompt)
+                (lambda (prompt) (setq sent prompt))))
+       (ai-code-derive-repo-improvements)
+       (dolist (required '("Scope this document to the topic: Prompt Pipeline."
+                           "Reference repo: https://example.org/repo"
+                           "Generate the document in Chinese."
+                           ".ai.code.files/architecture/repo-improvements-prompt-pipeline-13b070827c7b.org"))
+         (should (string-match-p (regexp-quote required) initial)))
+       (should (equal sent (concat initial "\nFocus on reliability.")))
+       (should (file-exists-p
+                (expand-file-name
+                 ".ai.code.files/architecture/repo-improvements-prompt-pipeline-13b070827c7b.org"
+                 default-directory)))
+       (should-not (file-exists-p
+                    (expand-file-name
+                     ".ai.code.files/architecture/repo-improvements.org"
+                     default-directory)))))))
+
+(ert-deftest ai-code-test-derive-repo-improvements-cancel-is-no-op ()
+  "Cancelling the edited prompt creates no report and sends nothing."
+  (ai-code-file-with-test-env
+   (cl-letf (((symbol-function 'ai-code--git-root)
+              (lambda (&optional _dir) default-directory))
+             ((symbol-function 'ai-code--read-document-topic) (lambda () nil))
+             ((symbol-function 'ai-code--read-document-link-style)
+              (lambda () 'local))
+             ((symbol-function 'ai-code--read-document-language)
+              (lambda () "English"))
+             ((symbol-function 'ai-code--format-repo-context-info)
+              (lambda () nil))
+             ((symbol-function 'ai-code-plain-read-string)
+              (lambda (&rest _) nil))
+             ((symbol-function 'ai-code--doc-emit-prompt)
+              (lambda (&rest _) (ert-fail "Unexpected prompt emission"))))
+     (ai-code-derive-repo-improvements)
+     (should-not (file-exists-p
+                  (expand-file-name ".ai.code.files/architecture"
+                                    default-directory))))))
+
+(ert-deftest ai-code-test-derive-repo-improvements-errors-outside-git ()
+  "Improvement research requires a Git repository."
+  (cl-letf (((symbol-function 'ai-code--git-root)
+             (lambda (&optional _dir) nil)))
+    (should-error (ai-code-derive-repo-improvements) :type 'user-error)))
+
+(ert-deftest ai-code-test-derive-repo-improvements-disables-prompt-suffixes ()
+  "Research-only prompts must not receive test or commit suffixes."
+  (ai-code-file-with-test-env
+   (let ((ai-code-use-prompt-suffix t)
+         (ai-code-prompt-suffix-functions (list (lambda (_) "commit it")))
+         emitted)
+     (cl-letf (((symbol-function 'ai-code--git-root)
+                (lambda (&optional _dir) default-directory))
+               ((symbol-function 'ai-code--read-document-topic) (lambda () nil))
+               ((symbol-function 'ai-code--read-document-link-style)
+                (lambda () 'local))
+               ((symbol-function 'ai-code--read-document-language)
+                (lambda () "English"))
+               ((symbol-function 'ai-code--format-repo-context-info)
+                (lambda () nil))
+               ((symbol-function 'ai-code-plain-read-string)
+                (lambda (_prompt &optional text) text))
+               ((symbol-function 'ai-code--insert-prompt)
+                (lambda (_prompt)
+                  (setq emitted (list ai-code-use-prompt-suffix
+                                      ai-code-prompt-suffix-functions)))))
+       (ai-code-derive-repo-improvements)
+       (should (equal emitted '(nil nil)))))))
 
 (provide 'test_ai-code-doc)
 ;;; test_ai-code-doc.el ends here

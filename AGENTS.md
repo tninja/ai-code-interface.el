@@ -68,8 +68,8 @@ Backend implementations fall into two categories:
 ### Terminal Infrastructure
 
 `ai-code-backends-infra.el` provides a unified abstraction over terminal emulators:
-- **Default**: `vterm` (libvterm-based)
-- **Alternative**: `eat` (Embraced as Terminal)
+- **Default**: `ghostel` (libghostty-vt-based)
+- **Alternatives**: `vterm` (libvterm-based) and `eat` (Embraced as Terminal)
 - Configuration via `ai-code-backends-infra-terminal-backend`
 
 Key infrastructure features:
@@ -84,7 +84,7 @@ The codebase is organized into focused modules:
 
 - **`ai-code.el`**: Main entry point, defines the transient menu (`C-c a`) and top-level commands
 - **`ai-code-backends.el`**: Backend registration and selection system
-- **`ai-code-backends-infra.el`**: Terminal abstraction (vterm/eat) and session management
+- **`ai-code-backends-infra.el`**: Terminal abstraction (ghostel/vterm/eat) and session management
 - **`ai-code-change.el`**: Code manipulation operations (change code, implement TODOs, explain code)
 - **`ai-code-discussion.el`**: Ask questions, explain code functionality
 - **`ai-code-agile.el`**: Refactoring techniques catalog and TDD cycle workflow

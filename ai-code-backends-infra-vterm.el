@@ -80,6 +80,14 @@ updates are handled separately via carriage return counting.")
 
 (defvar-local ai-code-backends-infra--vterm-render-queue nil)
 (defvar-local ai-code-backends-infra--vterm-render-timer nil)
+(defconst ai-code-backends-infra--vterm-sync-output-regexp
+  "\033\\[\\?2026\\([hl]\\)"
+  "Regexp matching DEC 2026 synchronized-output begin and end sequences.")
+(defconst ai-code-backends-infra--vterm-sync-frame-timeout 0.1
+  "Seconds to hold an unterminated DEC 2026 frame before rendering it.
+Guards against a lost end marker keeping output queued forever.")
+(defvar-local ai-code-backends-infra--vterm-sync-output-open nil
+  "Non-nil while the subprocess holds DEC 2026 synchronized output open.")
 (defvar-local ai-code-backends-infra--vterm-applied-window-size nil
   "Window size (WIDTH . HEIGHT) last applied to the vterm terminal.")
 (defvar-local ai-code-backends-infra--vterm-dim-foreground-active nil
@@ -275,11 +283,15 @@ applications write to the normal screen buffer (preserving scrollback)."
 Such a window was scrolled away by the user, so its viewport should stay
 put instead of following new terminal output.  The buffer end counts as
 shown even when its line is only partially visible, otherwise a fractional
-last screen line would freeze the viewport permanently.  Anything that is
-not a live window is never reported as scrolled away."
+last screen line would freeze the viewport permanently.  vterm ends every
+row, the last one included, with a newline, so the last character is
+checked rather than `point-max': the empty line after it is off-screen
+whenever the terminal fills the window, as in a text terminal frame.
+Anything that is not a live window is never reported as scrolled away."
   (and (windowp window)
        (window-live-p window)
-       (not (pos-visible-in-window-p (point-max) window t))))
+       (not (pos-visible-in-window-p
+             (max (point-min) (1- (point-max))) window t))))
 
 (defun ai-code-backends-infra--vterm-frozen-windows ()
   "Return windows of the current buffer whose viewport must stay stable.
@@ -377,10 +389,13 @@ return value of ORIG-FUN is kept for `window--adjust-process-windows'."
               result)))))))
 
 (defun ai-code-backends-infra--vterm-render-queued-output (orig-fun buffer)
-  "Render queued vterm output for BUFFER using ORIG-FUN."
+  "Render queued vterm output for BUFFER using ORIG-FUN.
+A DEC 2026 frame still open when this timer fires has lost its end
+marker, so it is rendered and forgotten."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
-      (setq ai-code-backends-infra--vterm-render-timer nil)
+      (setq ai-code-backends-infra--vterm-render-timer nil
+            ai-code-backends-infra--vterm-sync-output-open nil)
       (when ai-code-backends-infra--vterm-render-queue
         (let ((data ai-code-backends-infra--vterm-render-queue))
           (setq ai-code-backends-infra--vterm-render-queue nil)
@@ -408,43 +423,85 @@ When BUFFER is nil, flush the queue for the current buffer."
                (lambda ()
                  (vterm--filter process data))))))))))
 
+(defun ai-code-backends-infra--vterm-track-sync-output (input)
+  "Update DEC 2026 synchronized-output state from INPUT.
+Return non-nil when INPUT belongs to a synchronized-output frame, that
+is, when a frame was already open or INPUT begins or ends one."
+  (let ((was-open ai-code-backends-infra--vterm-sync-output-open)
+        (start 0)
+        (seen nil))
+    (while (string-match ai-code-backends-infra--vterm-sync-output-regexp
+                         input start)
+      (setq seen t
+            ai-code-backends-infra--vterm-sync-output-open
+            (string= (match-string 1 input) "h")
+            start (match-end 0)))
+    (or was-open seen)))
+
+(defun ai-code-backends-infra--vterm-redraw-input-p (input)
+  "Return non-nil when INPUT looks like a partial TUI redraw worth batching."
+  (let* ((clear-count (1- (length (split-string input "\033\\[K"))))
+         (cr-count (cl-count ?\15 input))
+         (escape-count (cl-count ?\033 input))
+         (input-length (length input))
+         (escape-density (if (> input-length 0)
+                             (/ (float escape-count) input-length)
+                           0)))
+    (or (string-match-p ai-code-backends-infra--vterm-redraw-regexp input)
+        (>= cr-count 2)
+        (and (> escape-density 0.3) (>= clear-count 2)))))
+
+(defun ai-code-backends-infra--vterm-queue-input (orig-fun input delay)
+  "Queue INPUT and render it through ORIG-FUN after DELAY seconds idle."
+  (setq ai-code-backends-infra--vterm-render-queue
+        (concat ai-code-backends-infra--vterm-render-queue input))
+  (when ai-code-backends-infra--vterm-render-timer
+    (cancel-timer ai-code-backends-infra--vterm-render-timer))
+  (setq ai-code-backends-infra--vterm-render-timer
+        (run-at-time delay nil
+                     #'ai-code-backends-infra--vterm-render-queued-output
+                     orig-fun
+                     (current-buffer))))
+
+(defun ai-code-backends-infra--vterm-render-input-now (orig-fun process input)
+  "Render queued output followed by INPUT for PROCESS through ORIG-FUN."
+  (when ai-code-backends-infra--vterm-render-timer
+    (cancel-timer ai-code-backends-infra--vterm-render-timer)
+    (setq ai-code-backends-infra--vterm-render-timer nil))
+  (let ((data (concat ai-code-backends-infra--vterm-render-queue input)))
+    (setq ai-code-backends-infra--vterm-render-queue nil)
+    (ai-code-backends-infra--vterm-render-preserving-copy-mode-view
+     (lambda ()
+       (funcall orig-fun process data)))))
+
 (defun ai-code-backends-infra--vterm-smart-renderer (orig-fun process input)
   "Update vterm display via smart rendering around ORIG-FUN.
 Activity tracking for notifications is handled separately by
 `ai-code-backends-infra--vterm-notification-tracker'.
 When PROCESS receives INPUT in `vterm-copy-mode', rendering preserves
 the current viewport so scrollback continues updating without yanking
-navigation."
+navigation.
+libvterm does not hold DEC 2026 synchronized-output frames, so an open
+frame is queued until its end marker arrives and then rendered in one
+piece; rendering it in halves flickers with fullscreen TUIs."
   (if (or (not ai-code-backends-infra-vterm-anti-flicker)
           (not (ai-code-backends-infra--session-buffer-p (process-buffer process))))
       (funcall orig-fun process input)
     (with-current-buffer (process-buffer process)
-      (let* ((complex-redraw-detected
-              (string-match-p ai-code-backends-infra--vterm-redraw-regexp input))
-             (clear-count (1- (length (split-string input "\033\\[K"))))
-             (cr-count (cl-count ?\15 input))
-             (escape-count (cl-count ?\033 input))
-             (input-length (length input))
-             (escape-density (if (> input-length 0)
-                                 (/ (float escape-count) input-length)
-                               0)))
-        (if (or complex-redraw-detected
-                (>= cr-count 2)
-                (and (> escape-density 0.3) (>= clear-count 2))
-                ai-code-backends-infra--vterm-render-queue)
-            (let ((buffer (current-buffer)))
-              (setq ai-code-backends-infra--vterm-render-queue
-                    (concat ai-code-backends-infra--vterm-render-queue input))
-              (when ai-code-backends-infra--vterm-render-timer
-                (cancel-timer ai-code-backends-infra--vterm-render-timer))
-              (setq ai-code-backends-infra--vterm-render-timer
-                    (run-at-time ai-code-backends-infra-vterm-render-delay nil
-                                 #'ai-code-backends-infra--vterm-render-queued-output
-                                 orig-fun
-                                 buffer)))
-          (ai-code-backends-infra--vterm-render-preserving-copy-mode-view
-           (lambda ()
-             (funcall orig-fun process input))))))))
+      (cond
+       ((ai-code-backends-infra--vterm-track-sync-output input)
+        (if ai-code-backends-infra--vterm-sync-output-open
+            (ai-code-backends-infra--vterm-queue-input
+             orig-fun input ai-code-backends-infra--vterm-sync-frame-timeout)
+          (ai-code-backends-infra--vterm-render-input-now
+           orig-fun process input)))
+       ((or ai-code-backends-infra--vterm-render-queue
+            (ai-code-backends-infra--vterm-redraw-input-p input))
+        (ai-code-backends-infra--vterm-queue-input
+         orig-fun input ai-code-backends-infra-vterm-render-delay))
+       (t
+        (ai-code-backends-infra--vterm-render-input-now
+         orig-fun process input))))))
 
 (defun ai-code-backends-infra--vterm-flush-on-copy-mode-exit ()
   "Flush any pending render queue when exiting `vterm-copy-mode'.

@@ -30,6 +30,23 @@
   "123e4567-e89b-12d3-a456-426614174000"
   "UUID fixture used by resume command resolution tests.")
 
+(ert-deftest test-ai-code-backends-infra-default-terminal-is-ghostel ()
+  "The standard terminal selection should be Ghostel."
+  (let ((standard (eval (car (get 'ai-code-backends-infra-terminal-backend
+                                 'standard-value)) t)))
+    (should (eq standard 'ghostel))
+    (let ((ai-code-backends-infra-terminal-backend standard)
+          (called nil))
+      (cl-letf (((symbol-function 'ai-code-backends-infra-ghostel-ensure-backend)
+                 (lambda () (setq called t)))
+                ((symbol-function 'ai-code-backends-infra--sync-reflow-filter-advice)
+                 #'ignore))
+        (with-temp-buffer
+          (should (eq (ai-code-backends-infra--current-terminal-backend)
+                      'ghostel))
+          (ai-code-backends-infra--terminal-ensure-backend)
+          (should called))))))
+
 (ert-deftest test-ai-code-backends-infra-ghostel-session-preserves-argv-boundaries ()
   "Ghostel sessions should pass launch arguments to `ghostel-exec' verbatim."
   (let* ((buffer-name " *ai-code-ghostel-argv*")
@@ -3243,6 +3260,24 @@ BEL and ST both end a report; a repeated state is noted once."
             (should (= 1 (length confirmations)))))
       (kill-buffer other))))
 
+(ert-deftest test-ai-code-backends-infra-instance-name-dedicated-history ()
+  "Session label prompts should use their own minibuffer history."
+  (let ((ai-code-session-label-history '("previous-label"))
+        (ai-code-cli-args-history '("--resume"))
+        (minibuffer-history '("unrelated-input")))
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (_prompt &optional initial-input history default-value &rest _)
+                 (should (eq history 'ai-code-session-label-history))
+                 (should (equal (symbol-value history) '("previous-label")))
+                 (should (equal initial-input "branch-label"))
+                 (should (equal default-value "branch-label"))
+                 "previous-label")))
+      (should (equal (ai-code-backends-infra--prompt-for-instance-name
+                      '("active-label") nil "branch-label")
+                     "previous-label")))
+    (should (equal ai-code-cli-args-history '("--resume")))
+    (should (equal minibuffer-history '("unrelated-input")))))
+
 (ert-deftest test-ai-code-backends-infra-cross-label-decline-and-same-backend-conflict ()
   "Declining cross-backend reuse and same-backend conflicts reprompt."
   (let ((inputs '("review" "taken" "implementation"))
@@ -3666,13 +3701,13 @@ BEL and ST both end a report; a repeated state is noted once."
         (when (buffer-live-p buf)
           (kill-buffer buf))))))
 
-(ert-deftest test-readme-dependencies-mention-ghostel-as-backend-option ()
-  "README should list Ghostel in the native terminal backend dependency note."
+(ert-deftest test-readme-dependencies-mention-ghostel-as-default-backend ()
+  "README should identify Ghostel as the default native terminal backend."
   (with-temp-buffer
     (insert-file-contents
      (expand-file-name "README.org" default-directory))
     (should (re-search-forward
-             "One of vterm (default), eat, or .*ghostel.* needs to be installed"
+             "One of .*ghostel.* (default), vterm, eat.* needs to be installed"
              nil
              t))))
 
@@ -4426,6 +4461,29 @@ navigation mode."
   "Anything that is not a live window is never treated as scrolled away."
   (should-not (ai-code-backends-infra--vterm-window-scrolled-away-p nil))
   (should-not (ai-code-backends-infra--vterm-window-scrolled-away-p 'fake-window)))
+
+(ert-deftest test-ai-code-backends-infra-vterm-window-scrolled-away-p-ignores-trailing-newline ()
+  "A window showing every terminal row is not scrolled away.
+vterm ends every row, the last one included, with a newline, so
+`point-max' sits on an empty line below the last row.  When the
+terminal fills the window exactly, as with fullscreen TUIs in a text
+terminal frame, that empty line is off-screen even though the window
+still follows live output (issue #636).  Batch Emacs cannot compute
+real visibility, so the window is modelled as showing everything up to
+VISIBLE-END."
+  (with-temp-buffer
+    (insert "row 0\nrow 1\nrow 2\n")
+    (let* ((window (selected-window))
+           (last-row-end (1- (point-max)))
+           (visible-end last-row-end))
+      (cl-letf (((symbol-function 'pos-visible-in-window-p)
+                 (lambda (pos _window _partially) (<= pos visible-end))))
+        (should-not (ai-code-backends-infra--vterm-window-scrolled-away-p
+                     window))
+        ;; Rows below the window still mean the user scrolled away.
+        (setq visible-end (- last-row-end 6))
+        (should (ai-code-backends-infra--vterm-window-scrolled-away-p
+                 window))))))
 
 (ert-deftest test-ai-code-backends-infra-vterm-frozen-windows-freezes-all-in-copy-mode ()
   "`vterm-copy-mode' freezes every window, even one showing the buffer end."
@@ -5210,6 +5268,79 @@ exits with an error must still be reported as abnormal to keep its buffer."
         (should-not timer-scheduled)
         (should-not ai-code-backends-infra--vterm-render-queue)
         (should-not ai-code-backends-infra--vterm-render-timer)))))
+
+(defmacro test-ai-code-backends-infra--with-vterm-sync-renderer (&rest body)
+  "Run BODY in a fake vterm session buffer with timers recorded.
+BODY can use `rendered' (rendered chunks, newest first), `timers'
+\(delays passed to `run-at-time', newest first), `cancelled' (count of
+cancelled timers), `orig-fun' and `mock-process'."
+  (declare (indent 0) (debug t))
+  `(with-temp-buffer
+     (rename-buffer "*claude[test-sync-frame]*" t)
+     (setq-local ai-code-backends-infra--vterm-render-queue nil)
+     (setq-local ai-code-backends-infra--vterm-render-timer nil)
+     (setq-local ai-code-backends-infra--vterm-sync-output-open nil)
+     (setq-local vterm-copy-mode nil)
+     (let* ((rendered nil)
+            (timers nil)
+            (cancelled 0)
+            (orig-fun (lambda (_process input) (push input rendered)))
+            (mock-process 'mock-proc))
+       (cl-letf (((symbol-function 'process-buffer)
+                  (lambda (_proc) (current-buffer)))
+                 ((symbol-function 'get-buffer-process)
+                  (lambda (_buffer) mock-process))
+                 ((symbol-function 'process-live-p)
+                  (lambda (_proc) t))
+                 ((symbol-function 'run-at-time)
+                  (lambda (delay &rest _args)
+                    (push delay timers)
+                    'mock-timer))
+                 ((symbol-function 'cancel-timer)
+                  (lambda (&rest _args) (cl-incf cancelled))))
+         ,@body))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-smart-renderer-renders-complete-sync-frame ()
+  "A complete DEC 2026 frame renders at once instead of being batched.
+The frame is already whole, so batching would only delay keystroke echo."
+  (test-ai-code-backends-infra--with-vterm-sync-renderer
+    (let ((frame "\e[?2026h\e[1;1Hprompt> ab\e[K\e[?2026l"))
+      (ai-code-backends-infra--vterm-smart-renderer orig-fun mock-process frame)
+      (should (equal rendered (list frame)))
+      (should-not timers)
+      (should-not ai-code-backends-infra--vterm-render-queue)
+      (should-not ai-code-backends-infra--vterm-sync-output-open))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-smart-renderer-holds-split-sync-frame ()
+  "A DEC 2026 frame split across chunks renders in one piece (issue #636).
+libvterm does not hold synchronized frames, so rendering the first chunk
+alone would show half a repaint."
+  (test-ai-code-backends-infra--with-vterm-sync-renderer
+    (let ((head "\e[?2026h\e[1;1Hprompt> a")
+          (tail "b\e[K\e[?2026l"))
+      (ai-code-backends-infra--vterm-smart-renderer orig-fun mock-process head)
+      (should-not rendered)
+      (should (equal ai-code-backends-infra--vterm-render-queue head))
+      (should ai-code-backends-infra--vterm-sync-output-open)
+      (should (equal timers
+                     (list ai-code-backends-infra--vterm-sync-frame-timeout)))
+      (ai-code-backends-infra--vterm-smart-renderer orig-fun mock-process tail)
+      (should (equal rendered (list (concat head tail))))
+      (should (= 1 cancelled))
+      (should-not ai-code-backends-infra--vterm-render-queue)
+      (should-not ai-code-backends-infra--vterm-render-timer)
+      (should-not ai-code-backends-infra--vterm-sync-output-open))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-render-queued-output-closes-stale-sync-frame ()
+  "The hold timeout renders an unterminated frame and forgets it.
+Otherwise a lost end marker would keep batching every later chunk."
+  (test-ai-code-backends-infra--with-vterm-sync-renderer
+    (let ((head "\e[?2026h\e[1;1Hprompt> a"))
+      (ai-code-backends-infra--vterm-smart-renderer orig-fun mock-process head)
+      (ai-code-backends-infra--vterm-render-queued-output
+       orig-fun (current-buffer))
+      (should (equal rendered (list head)))
+      (should-not ai-code-backends-infra--vterm-sync-output-open))))
 
 (ert-deftest test-ai-code-backends-infra-default-instance-name-prefers-branch ()
   "Default instance name should prefer current git branch."

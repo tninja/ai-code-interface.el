@@ -45,6 +45,8 @@
 ;;   - ECA (Editor Code Assistant)
 ;;
 ;; New User Quick Start:
+;;   Install Ghostel (the default terminal backend) before starting a native
+;;   CLI session, or explicitly select another installed terminal backend.
 ;;   1) Minimal setup:
 ;;
 ;;      (use-package ai-code
@@ -71,8 +73,8 @@
 ;;   ;; Optional: use a narrower transient menu on smaller frames
 ;;   ;; (setq ai-code-menu-layout 'two-columns)
 ;;   (global-set-key (kbd "C-c a") #'ai-code-menu)
-;;   ;; Optional: Try ghostel or eat as an backend infra
-;;   ;; (setq ai-code-backends-infra-terminal-backend 'ghostel) ;; 'eat is another option
+;;   ;; Optional: Use vterm or eat instead of the default Ghostel terminal.
+;;   ;; (setq ai-code-backends-infra-terminal-backend 'vterm) ;; 'eat is another option
 ;;   ;; Optional: Disable @ file completion in comments and AI sessions
 ;;   ;; (ai-code-prompt-filepath-completion-mode -1)
 ;;   ;; Optional: Configure AI test prompting mode (e.g., ask about running tests/TDD) for a tighter build-test loop
@@ -564,9 +566,10 @@ Shows the current backend label to the right."
   (format "Select Backend (%s)" (ai-code-current-backend-label)))
 
 (defconst ai-code--terminal-backend-choices
-  '(("vterm" . vterm)
+  '(("ghostel" . ghostel)
+    ("vterm" . vterm)
     ("eat" . eat)
-    ("ghostel" . ghostel))
+    ("mistty" . mistty))
   "Display choices for `ai-code-backends-infra-terminal-backend'.")
 
 (defun ai-code--ordered-terminal-backend-choices ()
@@ -754,11 +757,11 @@ directly modify agent configurations."
   ("t" "Test Driven Development" ai-code-tdd-cycle)
   ("v" "GitHub PR AI Action" ai-code-pull-or-review-diff-file)
   ;; DONE: Move ai-code-derive-architecture-guardrails ai-code-file.el. Add a new menu item: "Derive architecture document", bind to D. It let user choose from complet-reading: Derive Architecture Guardrails, and Derive DDD Context for Repo. No need to keep other two separate menu items
-  ("A" "Derive document" ai-code-derive-architecture-document)
+  ("d" "Derive Repo Document" ai-code-derive-architecture-document)
   ("!" "Run Current File or Command" ai-code-run-current-file-or-shell-cmd)
   ("b" "Build/Test/Diagnostics (AI follow-up)" ai-code-build-or-test-project)
   ("e" "Investigate exception (C-u: clipboard)" ai-code-investigate-exception)
-  ("d" "Debug Emacs runtime" ai-code-debug-emacs-runtime)
+  ("j" "Debug Emacs runtime" ai-code-debug-emacs-runtime)
   ("w" "Git worktree actions" ai-code-git-worktree-action)
   )
 

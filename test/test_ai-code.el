@@ -44,7 +44,7 @@
                                _initial-input _hist def &rest _args)
                  (should (equal prompt "Select terminal: "))
                  (should require-match)
-                 (should (equal collection '("eat" "vterm" "ghostel")))
+                 (should (equal collection '("eat" "ghostel" "vterm" "mistty")))
                  (should (equal def "eat"))
                  "ghostel"))
               ((symbol-function 'ai-code-backends-infra--sync-reflow-filter-advice)
@@ -432,7 +432,7 @@
 
 (ert-deftest ai-code-test-menu-agile-development-includes-debug-emacs-runtime-entry ()
   "Test that the Agile Development menu exposes Emacs runtime debugging."
-  (let ((suffix (transient-get-suffix 'ai-code--menu-agile-development "d")))
+  (let ((suffix (transient-get-suffix 'ai-code--menu-agile-development "j")))
     (should suffix)
     (should (eq (plist-get (cdr suffix) :command)
                 'ai-code-debug-emacs-runtime))
