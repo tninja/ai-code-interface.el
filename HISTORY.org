@@ -2,7 +2,17 @@
 * Release history
 
 ** Main branch change
-- Chore: Default native CLI sessions to Ghostel; vterm and Eat remain selectable (#631)
+- Refactor: Reduce private MisTTY API usage for input dispatch and session keymaps (#641)
+- Fix: Stop vterm fullscreen TUI flicker and viewport jumps on keystrokes (#639)
+- Feat: Add experimental MisTTY terminal backend using the Alacritty module (#625)
+- Feat: Add evidence-backed repository improvement research to the Derive document menu (#638)
+- Feat: Derive a progressive repository learning document for readers with no prior knowledge (#633)
+- Chore: Default native CLI sessions to Ghostel; vterm and Eat remain selectable (#631, #632)
+- Feat: Copy a stable Org link to the current tab-bar tab, preserving navigation across renames and reordering (#604, #629)
+- Feat: Use dedicated minibuffer history for session labels (#628)
+- Chore: Refresh the apt package index before installing Emacs in melpazoid CI (#626)
+- Fix: Keep Ghostel output streaming during read-only selections (#620)
+- Perf: Fast-path Ghostel redraw hooks and disable bidi scanning and line numbers in session buffers by default (#619)
 
 ** 2.01
 - Feat: Cycle scoped session dashboard (task, branch, project, all) from the Transient menu and session buffers (#618)
