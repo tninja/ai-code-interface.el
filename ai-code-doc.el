@@ -31,6 +31,8 @@
     ("Derive DDD Context for Repo" . ai-code-derive-ddd-context)
     ("Derive Test Context Document" . ai-code-derive-test-context)
     ("Derive Unit Test to Help Understand the Topic" . ai-code-derive-topic-unit-tests)
+    ;; DONE: add "Derive Repository Learning document", it will as AI to use best way to generate a learning document for the repo, assuming user has 0 knowledge about it. It can contains graph, table, link to code, from high level to low level, from easy to hard, from common to edge case, etc, to help user to learn the repo step by step. It can be a combination of DDD context, C4 diagram, repo map, and test context, but more focused on learning and understanding the repo.
+    ("Derive Repository Learning Document" . ai-code-derive-repo-learning)
     ("Generate Deployment Verification Document" . ai-code-verify-generate-deployment-document))
   "Choices for `ai-code-derive-architecture-document'.")
 
@@ -150,6 +152,10 @@ asked before the prompt is edited."
 (defconst ai-code-repo-map-output-relative-path
   ".ai.code.files/architecture/repo-map.org"
   "Repository-relative path for the derived repository map document.")
+
+(defconst ai-code-repo-learning-output-relative-path
+  ".ai.code.files/architecture/repo-learning.org"
+  "Repository-relative path for the derived repository learning document.")
 
 (defconst ai-code-file--architecture-guardrails-file-name
   "guardrails.org"
@@ -409,6 +415,50 @@ selects how code references are linked."
    "* Source Evidence\n"
    "Provide a table mapping important claims to Org links pointing at source evidence."))
 
+(defun ai-code--derive-repo-learning-prompt (git-root &optional topic link-style)
+  "Build and return a repository learning document prompt for GIT-ROOT.
+TOPIC narrows the output file name when non-nil, and LINK-STYLE
+selects how code references are linked."
+  (concat
+   "Derive a step-by-step Repository Learning Document for this existing repository.\n"
+   "Assume the reader has zero prior knowledge about this repository and wants to learn and understand it thoroughly.\n"
+   "Organize the learning journey progressively: from high-level to low-level, from easy to hard, and from common use cases to edge and error cases.\n"
+   "Synthesize the most helpful perspectives from DDD domain context, C4 architecture views, repository map navigation, and test context, while staying focused on teaching and mental-model building rather than producing a dry reference dump.\n"
+   "Infer everything from actual source files, tests, README files, package metadata, scripts, and configuration.\n"
+   "If other derived documents already exist under .ai.code.files/architecture/, you may inspect and synthesize useful insights from them, but verify every claim against the current source code and tests.\n"
+   "Do not invent modules, external systems, workflows, or behavior unsupported by code or documentation.\n"
+   "Mark uncertain inferences explicitly.\n"
+   (ai-code--org-link-instruction ai-code-repo-learning-output-relative-path link-style)
+   "Use the best mix of plain-language explanations, tables, diagrams, and guided code walkthroughs for each topic.\n"
+   "When visual graphs improve understanding, embed focused PlantUML diagrams in Org Babel blocks like #+begin_src plantuml :file learning-overview.svg :exports both with @startuml / @enduml (using C4 includes when helpful), followed by explanatory notes summarizing what the diagram teaches and what remains uncertain; prefer tables or concise lists when a diagram would add noise.\n"
+   (format "Repository root: %s\n" git-root)
+   (format "Create or update the Org file at %s.\n\n"
+           (ai-code--topic-file-name ai-code-repo-learning-output-relative-path topic))
+   "Use this progressive Org structure (adapt section depth to fit the repository):\n"
+   "#+TITLE: Repository Learning Guide\n\n"
+   "* Purpose and How to Use This Guide\n"
+   "Explain the zero-background starting point, learning goals, and recommended study order.\n"
+   "* Big Picture and Mental Model\n"
+   "Explain what problem this repository solves, who uses it, and its core idea in plain language before diving into code.\n"
+   "* Core Vocabulary and Domain Concepts (DDD View)\n"
+   "Provide a beginner-friendly table of key domain terms, main concepts, and important business rules.\n"
+   "* Architecture Overview (C4 View)\n"
+   "Show high-level system context and major building blocks with small PlantUML diagrams and plain-language notes.\n"
+   "* Repository Map and Guided Reading Order\n"
+   "Provide a table of key directories and entry points, what to ignore initially, and an ordered reading path with reasons.\n"
+   "* Walkthroughs: From Easy to Hard\n"
+   "Trace concrete end-to-end flows starting from the simplest happy path, then common workflows, then deeper internal mechanics.\n"
+   "* Common Patterns vs. Edge Cases and Pitfalls\n"
+   "Contrast normal usage with tricky invariants, error handling, state transitions, and subtle edge cases.\n"
+   "* Learning Through Tests (Test Context)\n"
+   "Explain how to run the tests and highlight high-signal test cases that demonstrate real behavior and safeguard invariants.\n"
+   "* Hands-on Exploration Checklist\n"
+   "Provide small, safe reading or experimentation exercises to help the reader verify their understanding.\n"
+   "* Open Questions and Uncertainties\n"
+   "List areas that were inferred or need human confirmation.\n"
+   "* Source Evidence\n"
+   "Provide a table mapping major explanations to verified Org links pointing at source evidence."))
+
 (defun ai-code--read-unit-test-topic ()
   "Read the topic the derived unit tests must explain.
 An empty topic leaves the backend nothing to teach, so it is rejected
@@ -606,6 +656,30 @@ not already exist, so the backend has a concrete document to create or update."
                                                     initial-prompt)))
       (when final-prompt
         (ai-code--doc-emit-prompt "Derive Repository Map" final-prompt)))))
+
+;;;###autoload
+(defun ai-code-derive-repo-learning ()
+  "Ask AI to derive a repository learning document for the current repo.
+The target Org file under `.ai.code.files/architecture/' is created if it does
+not already exist, so the backend has a concrete document to create or update."
+  (interactive)
+  (let* ((git-root (or (ai-code--git-root)
+                       (user-error "Not inside a Git repository")))
+         (topic (ai-code--read-document-topic))
+         (link-style (ai-code--read-document-link-style)))
+    (ai-code--ensure-architecture-document-file
+     (ai-code--topic-file-name
+      (file-name-nondirectory ai-code-repo-learning-output-relative-path)
+      topic))
+    (let* ((base-prompt
+            (concat (ai-code--derive-repo-learning-prompt git-root topic link-style)
+                    (or (ai-code--format-repo-context-info) "")))
+           (initial-prompt (ai-code--finalize-document-prompt base-prompt topic))
+           (final-prompt (ai-code-plain-read-string "Derive repository learning prompt: "
+                                                    initial-prompt)))
+      (when final-prompt
+        (ai-code--doc-emit-prompt "Derive Repository Learning Document"
+                                  final-prompt)))))
 
 ;;;###autoload
 (defun ai-code-derive-topic-unit-tests ()
