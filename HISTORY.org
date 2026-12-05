@@ -2,6 +2,7 @@
 * Release history
 
 ** Main branch change
+- Chore: Default native CLI sessions to Ghostel; vterm and Eat remain selectable (#631)
 
 ** 2.01
 - Feat: Cycle scoped session dashboard (task, branch, project, all) from the Transient menu and session buffers (#618)
