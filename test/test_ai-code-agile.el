@@ -769,7 +769,8 @@
                          "Improve readability and testability"
                          "Reduce complexity"
                          "Remove duplication"
-                         "Clarify naming and responsibilities")))
+                         "Clarify naming and responsibilities"
+                         "Improve architectural coherence")))
         (should (equal captured-selected-description "Reduce complexity"))
         (should (equal captured-read-string-initial-input
                        "Analyze the code context below. Focus on reducing complexity and simplifying control flow. Do not change code logic. Suggest the most impactful refactoring technique and explain why."))
@@ -796,6 +797,49 @@
          nil)
         (should (string-match-p "easy to understand"
                                 captured-read-string-initial-input))))))
+
+(ert-deftest ai-code-test-architectural-coherence-suggestion ()
+  "Coherence analysis keeps editable input concise and appends shared guidance."
+  (with-temp-buffer
+    (let (captured initial)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt candidates &rest _)
+                   (should (member "Improve architectural coherence" candidates))
+                   "Improve architectural coherence"))
+                ((symbol-function 'ai-code-read-string)
+                 (lambda (_prompt &optional value &rest _)
+                   (setq initial value)))
+                ((symbol-function 'ai-code--refactoring-context-files-string)
+                 (lambda (_context) "\nFiles:\n@src/foo.el"))
+                ((symbol-function 'ai-code--insert-prompt)
+                 (lambda (prompt) (setq captured prompt) t)))
+        (ai-code--handle-ask-llm-suggestion
+         '(:region-active t :region-text "(foo)" :current-function "foo")
+         t)
+        (should (< (length initial) 300))
+        (should-not (string-match-p "\n" initial))
+        (dolist (text '("architectural coherence" "future change cost"
+                        "no change"))
+          (should (string-match-p (regexp-quote text) initial)))
+        (dolist (text '("future change cost" "competing models"
+                        "unfinished migrations" "intentional differences"
+                        "guardrails" "actual code" "no change"
+                        "do not edit code"
+                        "Selected code region" "@src/foo.el" "(foo)"
+                        "tests that would verify"))
+          (should (string-match-p (regexp-quote text) captured)))))))
+
+(ert-deftest ai-code-test-coherence-guidance-reused-in-value-simplification ()
+  "Value simplification reuses the same coherence lens and keeps human control."
+  (should (string-match-p
+           (regexp-quote ai-code--architectural-coherence-guidance)
+           ai-code--value-simplification-discussion))
+  (should (string-match-p "Ask ONE high-value question at a time"
+                          ai-code--value-simplification-discussion))
+  (should (string-match-p "user makes the keep/simplify/delete decision"
+                          ai-code--value-simplification-discussion))
+  (should (string-match-p "coherence"
+                          ai-code--refactoring-suggestion-default-instruction)))
 
 (provide 'test_ai-code-agile)
 ;;; test_ai-code-agile.el ends here
