@@ -17,13 +17,15 @@
 (declare-function mistty-alacritty-load "mistty-alacritty" (&optional noerror))
 (declare-function mistty-cursor "mistty" ())
 (declare-function mistty-long-running-command-p "mistty" ())
+(declare-function mistty-add-user-map "mistty" (secondary-mode map))
 (declare-function mistty-send-key "mistty-kbd" (&optional n key positional))
-(declare-function mistty-send-string "mistty" (str))
+(declare-function mistty-send-string "mistty" (str &optional direct))
 (declare-function mistty-translate-key "mistty-kbd" (key &optional n noerror))
 (declare-function mistty-terminal-size-tracks-window "mistty" ())
 (declare-function ai-code-backends-infra--configure-session-input-shortcuts "ai-code-backends-infra" ())
 (declare-function ai-code-backends-infra--install-navigation-cursor-sync "ai-code-backends-infra" ())
 (declare-function ai-code-backends-infra--session-keymap "ai-code-backends-infra" ())
+(declare-function ai-code-backends-infra--show-buffer-in-side-window "ai-code-backends-infra" (buffer))
 (declare-function ai-code-backends-infra--sync-terminal-cursor "ai-code-backends-infra" ())
 (declare-function ai-code-backends-infra--set-session-directory "ai-code-backends-infra" (buffer directory))
 (declare-function ai-code-backends-infra--reset-program-status-state "ai-code-backends-infra" ())
@@ -34,12 +36,12 @@
                   (string paste send-function paste-function paste-active-p backend-name))
 (declare-function ai-code-editor-viewport-filter-output "ai-code-editor-viewport-transport" (process output))
 
-(defvar mistty-proc)
 (defvar mistty-terminal-type)
 (defvar mistty-at-end)
 (defvar mistty-sync-marker)
 (defvar mistty-bracketed-paste)
-(defvar mistty--changesets)
+(defvar mistty-prompt-map)
+(defvar mistty-fullscreen-mode-map)
 (defvar evil-local-mode)
 (defvar evil-state)
 (defvar evil-toggle-key)
@@ -79,15 +81,25 @@ it only forwards arrow keys on top of `mistty-prompt-map'.")
 (defvar-local ai-code-backends-infra-mistty--evil-keymaps nil
   "List of (ALIAS ORIGINAL INPUT NAVIGATION) keymaps for this session.")
 
+(defun ai-code-backends-infra-mistty--send-string-direct-p ()
+  "Return non-nil when `mistty-send-string' supports the DIRECT argument."
+  (and (fboundp 'mistty-send-string)
+       (get 'mistty-error-busy 'error-conditions)
+       (let ((max-args (cdr (func-arity #'mistty-send-string))))
+         (or (eq max-args 'many)
+             (and (integerp max-args) (>= max-args 2))))))
+
 (defun ai-code-backends-infra-mistty-ensure-backend ()
   "Require MisTTY with the Alacritty module and its public input API."
   (unless (and (require 'mistty nil t)
                (fboundp 'mistty-exec)
-               (fboundp 'mistty-send-string)
+               (fboundp 'mistty-add-user-map)
+               (ai-code-backends-infra-mistty--send-string-direct-p)
                (fboundp 'mistty-long-running-command-p)
                (fboundp 'mistty-alacritty-load)
                (mistty-alacritty-load 'noerror))
-    (user-error "Install current MisTTY and its Alacritty module (M-x mistty-install-dwim)")))
+    (user-error
+     "Install current MisTTY (with mistty-add-user-map and direct mistty-send-string) and its Alacritty module (M-x mistty-install-dwim)")))
 
 (defun ai-code-backends-infra-mistty-navigation-mode-p ()
   "Return non-nil when point is in the MisTTY scrollback region."
@@ -101,19 +113,16 @@ it only forwards arrow keys on top of `mistty-prompt-map'.")
             #'ai-code-backends-infra--sync-terminal-cursor nil t))
 
 (defun ai-code-backends-infra-mistty--write (string)
-  "Queue STRING for the live MisTTY PTY with `mistty-send-string'.
-MisTTY sends queued strings in order, after any pending edit replay.
-Reject the write when MisTTY would instead insert STRING into the work
-buffer: during a long-running command or while an edit is unreplayed."
-  (unless (and (bound-and-true-p mistty-proc)
-               (process-live-p mistty-proc))
+  "Send STRING to the live MisTTY PTY via direct `mistty-send-string'.
+MisTTY still enqueues STRING in order when safe, and signals
+`mistty-error-busy' instead of inserting into the work buffer when a
+long-running command or active edit prevents sending."
+  (unless (process-live-p (get-buffer-process (current-buffer)))
     (user-error "MisTTY session is no longer running"))
-  ;; ponytail: `mistty--changesets' is private; switch to a public
-  ;; "safe to send" predicate once MisTTY provides one.
-  (when (or (mistty-long-running-command-p)
-            (bound-and-true-p mistty--changesets))
-    (user-error "MisTTY is synchronizing input; finish the edit and retry"))
-  (mistty-send-string string))
+  (condition-case nil
+      (mistty-send-string string t)
+    (mistty-error-busy
+     (user-error "MisTTY is synchronizing input; finish the edit and retry"))))
 
 (defun ai-code-backends-infra-mistty-send-string (string &optional paste)
   "Send STRING to MisTTY, using bracketed PASTE when requested."
@@ -262,58 +271,80 @@ state (use `C-<escape>' or `C-q <escape>' to send Escape to the CLI), and
              (fboundp command))
     command))
 
-(defun ai-code-backends-infra-mistty--overlay-override-map (overlay-map session-map)
-  "Return a keymap giving SESSION-MAP precedence over shadowed OVERLAY-MAP keys.
-Only keys actually bound in OVERLAY-MAP are lifted into the overlay layer so
-unshadowed keys preserve `emulation-mode-map-alists' precedence.  Evil
-navigation states use a keymap containing only MisTTY's `C-c' controls.
-Unbound arrow keys are forwarded to the terminal while
-`ai-code-backends-infra-mistty-forward-arrow-keys' is non-nil."
-  (let ((base-map (ai-code-backends-infra-mistty--overlay-keymap-alias
-                   overlay-map))
-        (lift (make-sparse-keymap))
-        (lifted nil))
+(defun ai-code-backends-infra-mistty--lookup-key-in-maps (maps key)
+  "Return the first valid binding for KEY across keymaps MAPS."
+  (cl-some (lambda (map)
+             (let ((def (lookup-key map key)))
+               (when (and def (not (integerp def)))
+                 def)))
+           maps))
+
+(defun ai-code-backends-infra-mistty--user-map (base-maps session-map)
+  "Build an additive MisTTY user keymap for BASE-MAPS and SESSION-MAP.
+Only session shortcuts actually shadowed by BASE-MAPS are lifted so
+unshadowed keys preserve `emulation-mode-map-alists' precedence.  When
+a lifted shortcut is inactive or yields to Evil, its `:filter' returns
+nil so lookup falls through to BASE-MAPS.  Arrow keys not bound in
+BASE-MAPS are forwarded to the terminal while
+`ai-code-backends-infra-mistty-forward-arrow-keys' is non-nil.  Return
+nil when no keys need to be added."
+  (let ((user-map (make-sparse-keymap))
+        (has-bindings nil))
     (dolist (key ai-code-backends-infra-mistty--overlay-lifted-keys)
-      (let ((existing (lookup-key overlay-map key)))
-        (when (and existing (not (integerp existing)))
-          (setq lifted t)
-          (let ((bound-key key)
-                (event (aref key 0))
-                (fallback existing))
-            (define-key lift bound-key
-                        `(menu-item "" nil
-                                    :filter
-                                    ,(lambda (_)
-                                       (unless (ai-code-backends-infra-mistty--evil-yield-event-p event)
-                                         (or (ai-code-backends-infra-mistty--resolve-binding
-                                              (lookup-key session-map bound-key))
-                                             (ai-code-backends-infra-mistty--resolve-binding
-                                              fallback))))))))))
+      (when (ai-code-backends-infra-mistty--lookup-key-in-maps base-maps key)
+        (setq has-bindings t)
+        (let ((bound-key key)
+              (event (aref key 0)))
+          (define-key user-map bound-key
+                      `(menu-item "" nil
+                                  :filter
+                                  ,(lambda (_)
+                                     (unless (ai-code-backends-infra-mistty--evil-yield-event-p event)
+                                       (ai-code-backends-infra-mistty--resolve-binding
+                                        (lookup-key session-map bound-key)))))))))
     (dolist (key ai-code-backends-infra-mistty--overlay-arrow-keys)
-      (let ((existing (lookup-key overlay-map key)))
-        (when (or (null existing) (integerp existing))
-          (setq lifted t)
-          (let ((event (aref key 0)))
-            (define-key lift key
-                        `(menu-item "" mistty-send-key :filter
-                                    ,(lambda (command)
-                                       (ai-code-backends-infra-mistty--forward-arrow-binding
-                                        command event))))))))
-    (if lifted
-        (make-composed-keymap (list lift base-map))
-      (make-composed-keymap base-map))))
+      (unless (ai-code-backends-infra-mistty--lookup-key-in-maps base-maps key)
+        (setq has-bindings t)
+        (let ((event (aref key 0)))
+          (define-key user-map key
+                      `(menu-item "" mistty-send-key :filter
+                                  ,(lambda (command)
+                                     (ai-code-backends-infra-mistty--forward-arrow-binding
+                                      command event)))))))
+    (when has-bindings
+      user-map)))
 
 (defun ai-code-backends-infra-mistty--install-session-keymaps ()
-  "Layer AI Code session shortcuts over MisTTY's public terminal keymaps.
-MisTTY reads these keymap variables in the work buffer whenever it
-installs the terminal-zone keymap, so buffer-local values apply only to
-this session and leave the shared keymaps untouched."
-  (let ((session-map (ai-code-backends-infra--session-keymap)))
+  "Install AI Code session keymaps for this MisTTY buffer.
+Register additive shortcut lifts and arrow-key forwarding with
+`mistty-add-user-map' for `prompt', `running', and `full' secondary
+modes.  Keep buffer-local Evil-yielding wrappers on MisTTY's public
+terminal keymaps because `mistty-add-user-map' composes user maps in
+list form above MisTTY's maps and cannot suppress underlying overlay
+bindings for `emulation-mode-map-alists'."
+  (let* ((session-map (ai-code-backends-infra--session-keymap))
+         (prompt-map (and (boundp 'mistty-prompt-map)
+                          (keymapp mistty-prompt-map)
+                          mistty-prompt-map))
+         (fullscreen-map (and (boundp 'mistty-fullscreen-mode-map)
+                              (keymapp mistty-fullscreen-mode-map)
+                              mistty-fullscreen-mode-map)))
+    (when prompt-map
+      (when-let* ((user-map (ai-code-backends-infra-mistty--user-map
+                             (list prompt-map) session-map)))
+        (mistty-add-user-map 'prompt user-map)
+        (mistty-add-user-map 'running user-map)))
+    (when (or fullscreen-map prompt-map)
+      (when-let* ((user-map (ai-code-backends-infra-mistty--user-map
+                             (delq nil (list fullscreen-map prompt-map))
+                             session-map)))
+        (mistty-add-user-map 'full user-map)))
     (dolist (variable ai-code-backends-infra-mistty--terminal-keymap-variables)
       (when (and (boundp variable) (keymapp (symbol-value variable)))
         (set (make-local-variable variable)
-             (ai-code-backends-infra-mistty--overlay-override-map
-              (symbol-value variable) session-map)))))
+             (make-composed-keymap
+              (ai-code-backends-infra-mistty--overlay-keymap-alias
+               (symbol-value variable)))))))
   (ai-code-backends-infra-mistty--sync-evil-keymaps))
 
 (defun ai-code-backends-infra-mistty-create-session
@@ -323,33 +354,47 @@ COMMAND is an argv list.  Require Alacritty rather than silently falling
 back to eterm, whose process belongs to a separate internal buffer."
   (let* ((working-dir (file-name-as-directory (expand-file-name working-dir)))
          (buffer (get-buffer-create buffer-name))
-         (process-environment (append env-vars process-environment)))
-    (with-current-buffer buffer
-      (setq-local default-directory working-dir)
-      (mistty-mode)
-      (setq-local default-directory working-dir)
-      (setq-local mistty-terminal-type 'alacritty)
-      (setq-local mistty-at-end nil)
-      (setq-local ai-code-backends-infra--session-terminal-backend 'mistty)
-      (ai-code-backends-infra--set-session-directory buffer working-dir)
-      (ai-code-backends-infra--reset-program-status-state)
-      (ai-code-backends-infra-mistty--install-session-keymaps)
-      (mistty-exec command)
-      (let ((proc mistty-proc))
-        (unless (and (processp proc) (eq proc (get-buffer-process buffer)))
-          (when (processp proc) (delete-process proc))
-          (user-error "MisTTY did not create an Alacritty work-buffer process"))
-        (setq-local ai-code-editor-viewport-source-cursor-function #'mistty-cursor)
-        (ai-code-backends-infra--configure-session-input-shortcuts)
-        (ai-code-backends-infra--install-navigation-cursor-sync)
-        (process-put proc 'ai-code-backends-infra--mistty-sentinel
-                     (process-sentinel proc))
-        (let ((original (process-filter proc)))
-          (set-process-filter
-           proc (lambda (process output)
-                  (ai-code-backends-infra-mistty--filter
-                   buffer original process output))))
-        (cons buffer proc)))))
+         (process-environment (append env-vars process-environment))
+         (existing-windows (window-list nil 'nomini))
+         pre-display-window
+         success)
+    (unwind-protect
+        (with-current-buffer buffer
+          (setq-local default-directory working-dir)
+          (mistty-mode)
+          (setq-local default-directory working-dir)
+          (setq-local mistty-terminal-type 'alacritty)
+          (setq-local mistty-at-end nil)
+          (setq-local ai-code-backends-infra--session-terminal-backend 'mistty)
+          (ai-code-backends-infra--set-session-directory buffer working-dir)
+          (ai-code-backends-infra--reset-program-status-state)
+          (ai-code-backends-infra-mistty--install-session-keymaps)
+          ;; Attach BUFFER to its target window before `mistty-exec' so
+          ;; MisTTY starts the PTY with the final dimensions instead of
+          ;; resizing after display.
+          (setq pre-display-window
+                (ai-code-backends-infra--show-buffer-in-side-window buffer))
+          (mistty-exec command)
+          (let ((proc (get-buffer-process buffer)))
+            (unless (processp proc)
+              (user-error "MisTTY did not create an Alacritty work-buffer process"))
+            (setq-local ai-code-editor-viewport-source-cursor-function #'mistty-cursor)
+            (ai-code-backends-infra--configure-session-input-shortcuts)
+            (ai-code-backends-infra--install-navigation-cursor-sync)
+            (process-put proc 'ai-code-backends-infra--mistty-sentinel
+                         (process-sentinel proc))
+            (let ((original (process-filter proc)))
+              (set-process-filter
+               proc (lambda (process output)
+                      (ai-code-backends-infra-mistty--filter
+                       buffer original process output))))
+            (setq success t)
+            (cons buffer proc)))
+      (unless success
+        (when (and (window-live-p pre-display-window)
+                   (not (memq pre-display-window existing-windows))
+                   (not (one-window-p t)))
+          (ignore-errors (delete-window pre-display-window)))))))
 
 (provide 'ai-code-backends-infra-mistty)
 ;;; ai-code-backends-infra-mistty.el ends here

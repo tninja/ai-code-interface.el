@@ -864,8 +864,10 @@ buffer is in scroll/copy mode, working around bug #1422."
       (cl-pushnew resize-handler ai-code-backends-infra--reflow-advised-handlers
                   :test #'eq))))
 
-(defun ai-code-backends-infra--display-buffer-in-side-window (buffer)
-  "Display BUFFER in a side window."
+(defun ai-code-backends-infra--show-buffer-in-side-window (buffer)
+  "Display BUFFER in the configured side window and fit its size.
+Leave window focus, last-accessed session tracking, and terminal
+dimensions unchanged.  Return the window displaying BUFFER."
   ;; Settle pending manual changes before displaying BUFFER can resize its
   ;; neighbors, so those programmatic changes do not become user targets.
   (when ai-code-backends-infra-use-side-window
@@ -887,6 +889,16 @@ buffer is in scroll/copy mode, working around bug #1422."
                         (window-parameters . ((no-delete-other-windows . t)))))))
                (display-buffer buffer))
            (display-buffer buffer))))
+    (when (and window (buffer-live-p buffer))
+      (ai-code-backends-infra--configure-side-window-size window)
+      (when (and ai-code-backends-infra-use-side-window
+                 (window-live-p window))
+        (ai-code-backends-infra--record-side-window-sizes (window-frame window))))
+    window))
+
+(defun ai-code-backends-infra--display-buffer-in-side-window (buffer)
+  "Display BUFFER in a side window."
+  (let ((window (ai-code-backends-infra--show-buffer-in-side-window buffer)))
     (setq ai-code-backends-infra--last-accessed-buffer buffer)
     (when (and window ai-code-backends-infra-focus-on-open)
       (select-window window))
@@ -894,10 +906,6 @@ buffer is in scroll/copy mode, working around bug #1422."
     ;; The buffer may have been created with different dimensions before
     ;; being displayed in this window.
     (when (and window (buffer-live-p buffer))
-      (ai-code-backends-infra--configure-side-window-size window)
-      (when (and ai-code-backends-infra-use-side-window
-                 (window-live-p window))
-        (ai-code-backends-infra--record-side-window-sizes (window-frame window)))
       (ai-code-backends-infra--sync-terminal-dimensions buffer window)
       (with-current-buffer buffer
         (when (eq ai-code-backends-infra--session-terminal-backend 'ghostel)

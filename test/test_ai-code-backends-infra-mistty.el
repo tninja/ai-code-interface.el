@@ -12,9 +12,7 @@
 (require 'cl-lib)
 (require 'ai-code-backends-infra)
 
-(defvar mistty-proc)
 (defvar mistty-sync-marker)
-(defvar mistty--changesets)
 (defvar mistty-bracketed-paste)
 (defvar mistty-prompt-map)
 (defvar mistty-special-prompt-map)
@@ -26,48 +24,53 @@
 (defvar test-ai-code-mistty--evil-insert-active nil)
 (defvar test-ai-code-mistty--evil-emacs-active nil)
 
+(unless (get 'mistty-error-busy 'error-conditions)
+  (define-error 'mistty-error-busy
+                "Sending process input disabled in this state."))
+
 (defmacro test-ai-code-mistty--with-live-session (&rest body)
   "Run BODY with an idle live MisTTY session and no real PTY writes."
   (declare (indent 0))
   `(with-temp-buffer
-     (let ((mistty-proc 'proc)
-           (mistty--changesets nil))
-       (cl-letf (((symbol-function 'process-live-p) (lambda (_) t))
-                 ((symbol-function 'mistty-long-running-command-p) #'ignore)
-                 ((symbol-function 'process-send-string)
-                  (lambda (&rest _) (ert-fail "Bypassed mistty-send-string"))))
-         ,@body))))
+     (cl-letf (((symbol-function 'get-buffer-process) (lambda (_) 'proc))
+               ((symbol-function 'process-live-p) (lambda (_) t))
+               ((symbol-function 'process-send-string)
+                (lambda (&rest _) (ert-fail "Bypassed mistty-send-string"))))
+       ,@body)))
 
 (ert-deftest test-ai-code-mistty--send-and-paste ()
   (test-ai-code-mistty--with-live-session
     (let ((mistty-bracketed-paste t)
           sent)
       (cl-letf (((symbol-function 'mistty-send-string)
-                 (lambda (str) (push str sent))))
+                 (lambda (str &optional direct)
+                   (push (list str direct) sent))))
         (ai-code-backends-infra-mistty-send-string "hello")
         (ai-code-backends-infra-mistty-send-string "a\nb" t)
         (should (equal (nreverse sent)
-                       '("hello" "\e[200~a\nb\e[201~")))))))
+                       '(("hello" t)
+                         ("\e[200~a\nb\e[201~" t))))))))
 
-(ert-deftest test-ai-code-mistty--reject-pending-edit ()
+(ert-deftest test-ai-code-mistty--reject-busy-error ()
   (test-ai-code-mistty--with-live-session
-    (let ((mistty--changesets '(pending)))
+    (let (calls)
       (cl-letf (((symbol-function 'mistty-send-string)
-                 (lambda (&rest _) (ert-fail "Unexpected write"))))
+                 (lambda (str &optional direct)
+                   (push (list str direct) calls)
+                   (signal 'mistty-error-busy nil))))
         (should-error (ai-code-backends-infra-mistty-send-string "hello")
-                      :type 'user-error)))))
-
-(ert-deftest test-ai-code-mistty--reject-long-running-command ()
-  (test-ai-code-mistty--with-live-session
-    (cl-letf (((symbol-function 'mistty-long-running-command-p) (lambda () t))
-              ((symbol-function 'mistty-send-string)
-               (lambda (&rest _) (ert-fail "Unexpected write"))))
-      (should-error (ai-code-backends-infra-mistty-send-string "hello")
-                    :type 'user-error))))
+                      :type 'user-error)
+        (should (equal calls '(("hello" t))))))))
 
 (ert-deftest test-ai-code-mistty--reject-dead-process ()
   (test-ai-code-mistty--with-live-session
     (cl-letf (((symbol-function 'process-live-p) #'ignore)
+              ((symbol-function 'mistty-send-string)
+               (lambda (&rest _) (ert-fail "Unexpected write"))))
+      (should-error (ai-code-backends-infra-mistty-send-string "hello")
+                    :type 'user-error)))
+  (with-temp-buffer
+    (cl-letf (((symbol-function 'get-buffer-process) #'ignore)
               ((symbol-function 'mistty-send-string)
                (lambda (&rest _) (ert-fail "Unexpected write"))))
       (should-error (ai-code-backends-infra-mistty-send-string "hello")
@@ -80,6 +83,28 @@
                  (lambda (&rest _) (ert-fail "Unexpected write"))))
         (should-error (ai-code-backends-infra-mistty-send-string "a\nb" t)
                       :type 'user-error)))))
+
+(ert-deftest test-ai-code-mistty--ensure-backend-gates-on-new-public-apis ()
+  (cl-letf (((symbol-function 'require)
+             (lambda (feature &rest _) (eq feature 'mistty)))
+            ((symbol-function 'mistty-exec) #'ignore)
+            ((symbol-function 'mistty-add-user-map) #'ignore)
+            ((symbol-function 'mistty-send-string)
+             (lambda (_str &optional _direct) nil))
+            ((symbol-function 'mistty-long-running-command-p) #'ignore)
+            ((symbol-function 'mistty-alacritty-load) (lambda (&optional _) t)))
+    (should-not (ai-code-backends-infra-mistty-ensure-backend))
+    ;; Older MisTTY with single-argument `mistty-send-string' is rejected.
+    (cl-letf (((symbol-function 'mistty-send-string) (lambda (_str) nil)))
+      (should-error (ai-code-backends-infra-mistty-ensure-backend)
+                    :type 'user-error))
+    ;; Missing `mistty-add-user-map' is rejected.
+    (cl-letf (((symbol-function 'fboundp)
+               (lambda (sym)
+                 (and (not (eq sym 'mistty-add-user-map))
+                      (not (null (symbol-function sym)))))))
+      (should-error (ai-code-backends-infra-mistty-ensure-backend)
+                    :type 'user-error))))
 
 (ert-deftest test-ai-code-mistty--translated-keys ()
   (let (keys writes)
@@ -127,9 +152,25 @@
     (forward-line 1)
     (point)))
 
-(defun test-ai-code-mistty--install-terminal-map (overlay &rest map-vars)
-  "Install buffer-local MAP-VARS on OVERLAY as MisTTY does."
-  (let ((maps (mapcar #'symbol-value map-vars)))
+(defun test-ai-code-mistty--install-mode-overlay (overlay secondary-mode user-maps)
+  "Install OVERLAY keymap for SECONDARY-MODE and USER-MAPS as MisTTY does."
+  (let (maps)
+    (pcase secondary-mode
+      ((or 'prompt 'running 'off)
+       (when (bound-and-true-p mistty-prompt-map)
+         (push mistty-prompt-map maps)))
+      ('special-prompt
+       (when (bound-and-true-p mistty-prompt-map)
+         (push mistty-prompt-map maps))
+       (when (bound-and-true-p mistty-special-prompt-map)
+         (push mistty-special-prompt-map maps)))
+      ('full
+       (when (bound-and-true-p mistty-prompt-map)
+         (push mistty-prompt-map maps))
+       (when (bound-and-true-p mistty-fullscreen-mode-map)
+         (push mistty-fullscreen-mode-map maps))))
+    (dolist (user-map (alist-get secondary-mode user-maps))
+      (push user-map maps))
     (overlay-put overlay 'keymap
                  (if (cdr maps) (make-composed-keymap maps) (car maps)))))
 
@@ -140,15 +181,26 @@
            (overlay (make-overlay prompt-start (point-max)))
            (ai-code-backends-infra--session-terminal-backend 'mistty)
            (prompt-map (make-sparse-keymap))
-           (fullscreen-map (make-sparse-keymap)))
+           (fullscreen-map (make-sparse-keymap))
+           (user-maps nil))
       (define-key prompt-map (kbd "S-<return>") 'mistty-newline)
-      (dolist (key '("@" "#" "S-<return>" "C-<return>" "C-<escape>"))
+      ;; Leave S-<return> only in prompt-map to verify `full' checks both maps.
+      (dolist (key '("@" "#" "C-<return>" "C-<escape>"))
         (define-key fullscreen-map (kbd key) 'mistty-send-key))
       (setq-local mistty-prompt-map prompt-map)
       (setq-local mistty-special-prompt-map (make-sparse-keymap))
       (setq-local mistty-fullscreen-mode-map fullscreen-map)
-      ;; Production order: layer keymaps before session shortcuts exist.
-      (ai-code-backends-infra-mistty--install-session-keymaps)
+      ;; Production order: install keymaps before session shortcuts exist.
+      (cl-letf (((symbol-function 'mistty-add-user-map)
+                 (lambda (mode map)
+                   (unless (memq map (alist-get mode user-maps))
+                     (push map (alist-get mode user-maps))))))
+        (ai-code-backends-infra-mistty--install-session-keymaps))
+      ;; User maps are registered for prompt, running, and full only.
+      (should (alist-get 'prompt user-maps))
+      (should (alist-get 'running user-maps))
+      (should (alist-get 'full user-maps))
+      (should-not (alist-get 'special-prompt user-maps))
       (ai-code-backends-infra--configure-session-buffer
        (current-buffer) 'test-escape-fn "\e\r")
       (define-key (ai-code-backends-infra--session-keymap) (kbd "@")
@@ -158,20 +210,21 @@
       ;; Shared MisTTY keymaps are never mutated.
       (should-not (lookup-key prompt-map (kbd "<up>")))
       (should (eq (lookup-key fullscreen-map (kbd "@")) 'mistty-send-key))
-      ;; Prompt map shadows S-<return>, not @.
-      (test-ai-code-mistty--install-terminal-map overlay 'mistty-prompt-map)
-      (should (eq (key-binding (kbd "S-<return>"))
-                  #'ai-code-backends-infra--terminal-send-multiline-input))
-      (should (eq (key-binding (kbd "@")) 'test-at-fn))
-      ;; Unshadowed @ stays out of the terminal map so emulation maps (e.g. Evil) win.
-      (should-not (lookup-key mistty-prompt-map (kbd "@")))
+      ;; Prompt and running modes shadow S-<return>, not @.
+      (dolist (mode '(prompt running))
+        (test-ai-code-mistty--install-mode-overlay overlay mode user-maps)
+        (should (eq (key-binding (kbd "S-<return>"))
+                    #'ai-code-backends-infra--terminal-send-multiline-input))
+        (should (eq (key-binding (kbd "@")) 'test-at-fn))
+        ;; Unshadowed @ stays out of the prompt user map so emulation maps win.
+        (should-not (lookup-key (car (alist-get mode user-maps)) (kbd "@"))))
       ;; Clearing multiline sequence lets S-<return> fall back to MisTTY.
+      (test-ai-code-mistty--install-mode-overlay overlay 'prompt user-maps)
       (ai-code-backends-infra--configure-multiline-input nil)
       (should (eq (key-binding (kbd "S-<return>")) 'mistty-newline))
-      ;; Fullscreen map shadows all five shortcuts; lifting restores them in live area.
+      ;; Fullscreen mode shadows all five shortcuts across full + prompt maps.
       (ai-code-backends-infra--configure-multiline-input "\e\r")
-      (test-ai-code-mistty--install-terminal-map
-       overlay 'mistty-fullscreen-mode-map 'mistty-prompt-map)
+      (test-ai-code-mistty--install-mode-overlay overlay 'full user-maps)
       (should (eq (key-binding (kbd "@")) 'test-at-fn))
       (should (eq (key-binding (kbd "S-<return>"))
                   #'ai-code-backends-infra--terminal-send-multiline-input))
@@ -205,21 +258,29 @@
            (overlay (make-overlay prompt-start (point-max)))
            (ai-code-backends-infra--session-terminal-backend 'mistty)
            (ai-code-backends-infra-mistty-forward-arrow-keys t)
-           (special-map (make-sparse-keymap)))
+           (special-map (make-sparse-keymap))
+           (user-maps nil))
       (define-key special-map (kbd "<up>") 'mistty-send-last-key)
       (setq-local mistty-prompt-map (make-sparse-keymap))
       (setq-local mistty-special-prompt-map special-map)
       (setq-local mistty-fullscreen-mode-map (make-sparse-keymap))
-      (ai-code-backends-infra-mistty--install-session-keymaps)
+      (cl-letf (((symbol-function 'mistty-add-user-map)
+                 (lambda (mode map)
+                   (unless (memq map (alist-get mode user-maps))
+                     (push map (alist-get mode user-maps))))))
+        (ai-code-backends-infra-mistty--install-session-keymaps))
       ;; Special prompts (e.g. backward i-search) are left to MisTTY.
       (should (eq mistty-special-prompt-map special-map))
+      (should-not (alist-get 'special-prompt user-maps))
       (cl-letf (((symbol-function 'mistty-send-key) (lambda (&rest _) nil))
                 ((symbol-function 'mistty-long-running-command-p) #'ignore))
-        (test-ai-code-mistty--install-terminal-map overlay 'mistty-prompt-map)
-        ;; Live terminal area forwards all four arrow keys to MisTTY.
-        (goto-char prompt-start)
-        (dolist (key '("<up>" "<down>" "<left>" "<right>"))
-          (should (eq (key-binding (kbd key)) 'mistty-send-key)))
+        ;; Live terminal area forwards all four arrow keys in prompt and running.
+        (dolist (mode '(prompt running))
+          (test-ai-code-mistty--install-mode-overlay overlay mode user-maps)
+          (goto-char prompt-start)
+          (dolist (key '("<up>" "<down>" "<left>" "<right>"))
+            (should (eq (key-binding (kbd key)) 'mistty-send-key))))
+        (test-ai-code-mistty--install-mode-overlay overlay 'prompt user-maps)
         ;; Scrollback area keeps normal Emacs movement.
         (goto-char (point-min))
         (should (eq (key-binding (kbd "<up>")) #'previous-line))
@@ -245,8 +306,7 @@
             (should (eq (key-binding (kbd "<up>")) 'test-evil-toggle))
             (should (eq (key-binding (kbd "<down>")) 'mistty-send-key))))
         ;; Existing MisTTY arrow bindings (e.g. special-prompt-map) are kept.
-        (test-ai-code-mistty--install-terminal-map
-         overlay 'mistty-special-prompt-map 'mistty-prompt-map)
+        (test-ai-code-mistty--install-mode-overlay overlay 'special-prompt user-maps)
         (should (eq (key-binding (kbd "<up>")) 'mistty-send-last-key))))))
 
 (ert-deftest test-ai-code-mistty--terminal-keymaps-preserve-shared-prefixes ()
@@ -256,14 +316,19 @@
            (higher (make-sparse-keymap))
            (lower (make-sparse-keymap))
            (evil-local-mode nil)
-           (evil-state nil))
+           (evil-state nil)
+           (user-maps nil))
       (define-key higher (kbd "C-] x") #'beginning-of-line)
       (define-key lower (kbd "C-] x") #'forward-char)
       (define-key lower (kbd "C-] y") #'end-of-line)
       (setq-local mistty-fullscreen-mode-map
                   (make-composed-keymap (list higher lower)))
-      (ai-code-backends-infra-mistty--install-session-keymaps)
-      (test-ai-code-mistty--install-terminal-map overlay 'mistty-fullscreen-mode-map)
+      (cl-letf (((symbol-function 'mistty-add-user-map)
+                 (lambda (mode map)
+                   (unless (memq map (alist-get mode user-maps))
+                     (push map (alist-get mode user-maps))))))
+        (ai-code-backends-infra-mistty--install-session-keymaps))
+      (test-ai-code-mistty--install-mode-overlay overlay 'full user-maps)
       (goto-char prompt-start)
       (should (eq (key-binding (kbd "C-] x")) #'beginning-of-line))
       (should (eq (key-binding (kbd "C-] y")) #'end-of-line))
@@ -279,11 +344,16 @@
            (overlay (make-overlay prompt-start (point-max)))
            (fullscreen-map (make-sparse-keymap))
            (evil-local-mode nil)
-           (evil-state nil))
+           (evil-state nil)
+           (user-maps nil))
       (define-key fullscreen-map "j" 'mistty-send-key)
       (setq-local mistty-fullscreen-mode-map fullscreen-map)
-      (ai-code-backends-infra-mistty--install-session-keymaps)
-      (test-ai-code-mistty--install-terminal-map overlay 'mistty-fullscreen-mode-map)
+      (cl-letf (((symbol-function 'mistty-add-user-map)
+                 (lambda (mode map)
+                   (unless (memq map (alist-get mode user-maps))
+                     (push map (alist-get mode user-maps))))))
+        (ai-code-backends-infra-mistty--install-session-keymaps))
+      (test-ai-code-mistty--install-mode-overlay overlay 'full user-maps)
       (goto-char prompt-start)
       (should (eq (key-binding "j") 'mistty-send-key))
       (define-key fullscreen-map "j" #'beginning-of-line)
@@ -317,6 +387,7 @@
            (evil-local-mode nil)
            (evil-state nil)
            (evil-toggle-key "C-z")
+           (user-maps nil)
            (test-ai-code-mistty--evil-normal-active nil)
            (test-ai-code-mistty--evil-insert-active nil)
            (test-ai-code-mistty--evil-emacs-active nil)
@@ -352,7 +423,11 @@
       (define-key evil-emacs-map (kbd "C-z") 'test-evil-exit-emacs-state)
       (setq-local mistty-prompt-map prompt-map)
       (setq-local mistty-fullscreen-mode-map fullscreen-map)
-      (ai-code-backends-infra-mistty--install-session-keymaps)
+      (cl-letf (((symbol-function 'mistty-add-user-map)
+                 (lambda (mode map)
+                   (unless (memq map (alist-get mode user-maps))
+                     (push map (alist-get mode user-maps))))))
+        (ai-code-backends-infra-mistty--install-session-keymaps))
       (ai-code-backends-infra--configure-session-buffer
        (current-buffer) 'test-escape-fn "\e\r")
       (define-key (ai-code-backends-infra--session-keymap) (kbd "@")
@@ -362,8 +437,7 @@
       (cl-letf (((symbol-function 'mistty-send-key) (lambda (&rest _) nil))
                 ((symbol-function 'mistty-long-running-command-p) #'ignore))
         ;; Fullscreen map without Evil: all terminal keys go to MisTTY.
-        (test-ai-code-mistty--install-terminal-map
-         overlay 'mistty-fullscreen-mode-map 'mistty-prompt-map)
+        (test-ai-code-mistty--install-mode-overlay overlay 'full user-maps)
         (should (eq (key-binding (kbd "j")) 'mistty-send-key))
         (should (eq (key-binding (kbd "<escape>")) 'mistty-send-key))
         (should (eq (key-binding (kbd "C-z")) 'mistty-send-key))
@@ -409,32 +483,108 @@
         (should (eq (key-binding (kbd "j")) 'mistty-send-key))
         (should (eq (key-binding (kbd "<escape>")) 'mistty-send-key))
         (should (eq (key-binding (kbd "C-z")) 'test-evil-exit-emacs-state))
-        ;; Prompt map in Evil normal state: prompt keys, arrows, and remap yield.
-        (test-ai-code-mistty--install-terminal-map overlay 'mistty-prompt-map)
-        (setq evil-state 'normal
-              test-ai-code-mistty--evil-normal-active t
-              test-ai-code-mistty--evil-emacs-active nil)
-        (ai-code-backends-infra-mistty--sync-evil-keymaps)
-        (should (eq (key-binding (kbd "RET")) 'test-evil-ret))
-        (should (eq (key-binding (kbd "C-d")) 'test-evil-scroll-down))
-        (should (eq (key-binding (kbd "<up>")) 'test-evil-previous-line))
-        (should (eq (key-binding "a") 'self-insert-command))
-        ;; Prompt map in Evil insert state: prompt keys, arrows, and remap work.
-        (setq evil-state 'insert
-              test-ai-code-mistty--evil-normal-active nil
-              test-ai-code-mistty--evil-insert-active t)
-        (ai-code-backends-infra-mistty--sync-evil-keymaps)
-        (should (eq (key-binding (kbd "RET")) 'mistty-send-command))
-        (should (eq (key-binding (kbd "C-d")) 'mistty-delete-char))
-        (should (eq (key-binding (kbd "<up>")) 'mistty-send-key))
-        (should (eq (key-binding "a") 'mistty-self-insert))
+        ;; Prompt and running maps in Evil normal state: prompt keys, arrows, and remap yield.
+        (dolist (mode '(prompt running))
+          (test-ai-code-mistty--install-mode-overlay overlay mode user-maps)
+          (setq evil-state 'normal
+                test-ai-code-mistty--evil-normal-active t
+                test-ai-code-mistty--evil-emacs-active nil)
+          (ai-code-backends-infra-mistty--sync-evil-keymaps)
+          (should (eq (key-binding (kbd "RET")) 'test-evil-ret))
+          (should (eq (key-binding (kbd "C-d")) 'test-evil-scroll-down))
+          (should (eq (key-binding (kbd "<up>")) 'test-evil-previous-line))
+          (should (eq (key-binding "a") 'self-insert-command))
+          ;; Prompt and running maps in Evil insert state: prompt keys, arrows, and remap work.
+          (setq evil-state 'insert
+                test-ai-code-mistty--evil-normal-active nil
+                test-ai-code-mistty--evil-insert-active t)
+          (ai-code-backends-infra-mistty--sync-evil-keymaps)
+          (should (eq (key-binding (kbd "RET")) 'mistty-send-command))
+          (should (eq (key-binding (kbd "C-d")) 'mistty-delete-char))
+          (should (eq (key-binding (kbd "<up>")) 'mistty-send-key))
+          (should (eq (key-binding "a") 'mistty-self-insert)))
         ;; Custom evil-toggle-key is respected.
         (let ((evil-toggle-key "C-q"))
-          (test-ai-code-mistty--install-terminal-map
-           overlay 'mistty-fullscreen-mode-map 'mistty-prompt-map)
+          (test-ai-code-mistty--install-mode-overlay overlay 'full user-maps)
           (define-key evil-insert-map (kbd "C-q") 'test-evil-custom-toggle)
           (should (eq (key-binding (kbd "C-q")) 'test-evil-custom-toggle))
           (should (eq (key-binding (kbd "C-z")) 'mistty-send-key)))))))
+
+(ert-deftest test-ai-code-mistty--create-session-attaches-window-before-exec ()
+  (let ((buffer-name "*test-mistty[create]*")
+        (events nil)
+        (fake-proc 'fake-proc)
+        (saved-sentinel nil)
+        (installed-filter nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'mistty-mode)
+                   (lambda () (push 'mistty-mode events)))
+                  ((symbol-function 'ai-code-backends-infra-mistty--install-session-keymaps)
+                   (lambda () (push 'install-keymaps events)))
+                  ((symbol-function 'ai-code-backends-infra--show-buffer-in-side-window)
+                   (lambda (buf)
+                     (push (list 'show-window (buffer-name buf)) events)
+                     'pre-win))
+                  ((symbol-function 'mistty-exec)
+                   (lambda (cmd)
+                     (push (list 'mistty-exec cmd) events)))
+                  ((symbol-function 'get-buffer-process)
+                   (lambda (buf)
+                     (when (equal (buffer-name buf) buffer-name)
+                       fake-proc)))
+                  ((symbol-function 'processp)
+                   (lambda (obj) (eq obj fake-proc)))
+                  ((symbol-function 'process-sentinel)
+                   (lambda (_) 'orig-sentinel))
+                  ((symbol-function 'process-put)
+                   (lambda (_proc prop val)
+                     (when (eq prop 'ai-code-backends-infra--mistty-sentinel)
+                       (setq saved-sentinel val))))
+                  ((symbol-function 'process-filter)
+                   (lambda (_) 'orig-filter))
+                  ((symbol-function 'set-process-filter)
+                   (lambda (_proc fn) (setq installed-filter fn)))
+                  ((symbol-function 'ai-code-backends-infra--configure-session-input-shortcuts)
+                   #'ignore)
+                  ((symbol-function 'ai-code-backends-infra--install-navigation-cursor-sync)
+                   #'ignore))
+          (let ((result (ai-code-backends-infra-mistty-create-session
+                         buffer-name temporary-file-directory '("claude") nil)))
+            (should (equal (buffer-name (car result)) buffer-name))
+            (should (eq (cdr result) fake-proc))
+            (should (eq saved-sentinel 'orig-sentinel))
+            (should (functionp installed-filter))
+            (should (equal (nreverse events)
+                           (list 'mistty-mode
+                                 'install-keymaps
+                                 (list 'show-window buffer-name)
+                                 (list 'mistty-exec '("claude")))))))
+      (when (get-buffer buffer-name)
+        (kill-buffer buffer-name)))))
+
+(ert-deftest test-ai-code-mistty--create-session-cleans-up-window-on-failure ()
+  (let ((buffer-name "*test-mistty[fail]*")
+        (deleted-windows nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'mistty-mode) #'ignore)
+                  ((symbol-function 'ai-code-backends-infra-mistty--install-session-keymaps)
+                   #'ignore)
+                  ((symbol-function 'ai-code-backends-infra--show-buffer-in-side-window)
+                   (lambda (_buf) 'new-win))
+                  ((symbol-function 'mistty-exec) #'ignore)
+                  ((symbol-function 'get-buffer-process) #'ignore)
+                  ((symbol-function 'window-live-p)
+                   (lambda (win) (eq win 'new-win)))
+                  ((symbol-function 'one-window-p) #'ignore)
+                  ((symbol-function 'delete-window)
+                   (lambda (win) (push win deleted-windows))))
+          (should-error
+           (ai-code-backends-infra-mistty-create-session
+            buffer-name temporary-file-directory '("claude") nil)
+           :type 'user-error)
+          (should (equal deleted-windows '(new-win))))
+      (when (get-buffer buffer-name)
+        (kill-buffer buffer-name)))))
 
 (ert-deftest test-ai-code-mistty--dispatch-is-buffer-local ()
   (with-temp-buffer
