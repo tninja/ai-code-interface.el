@@ -386,20 +386,26 @@
   "General refactoring analysis"
   "Default short description for refactoring suggestion prompts.")
 
+(defconst ai-code--architectural-coherence-label
+  "Improve architectural coherence"
+  "Short description for architectural coherence refactoring suggestions.")
+
 (defconst ai-code--refactoring-suggestion-presets
   `((,ai-code--refactoring-suggestion-default-label . ,ai-code--refactoring-suggestion-default-instruction)
     ("Improve readability and testability" . "Analyze the code context below. Focus on making the code easier to understand, improving readability, and increasing testability. Do not change code logic. Suggest the most impactful refactoring technique and explain why.")
     ("Reduce complexity" . "Analyze the code context below. Focus on reducing complexity and simplifying control flow. Do not change code logic. Suggest the most impactful refactoring technique and explain why.")
     ("Remove duplication" . "Analyze the code context below. Focus on removing duplication and consolidating repeated logic. Do not change code logic. Suggest the most impactful refactoring technique and explain why.")
     ("Clarify naming and responsibilities" . "Analyze the code context below. Focus on clarifying naming and separating responsibilities more cleanly. Do not change code logic. Suggest the most impactful refactoring technique and explain why.")
-    ("Improve architectural coherence" .
-     ,(concat ai-code--architectural-coherence-guidance
-              " Identify up to three consequential findings with file and symbol "
-              "references, affected behavior, and the cost of maintaining the "
-              "competing models. Recommend one small, independently verifiable "
-              "next step, including risks and relevant tests, or explain why "
-              "no change is warranted. Discuss only; do not edit code.")))
+    (,ai-code--architectural-coherence-label . "Analyze the code context below for architectural coherence and future change cost. Identify up to three consequential findings and recommend one small, independently verifiable next step, or explain why no change is warranted."))
   "Preset refactoring suggestion prompts keyed by short description.")
+
+(defconst ai-code--refactoring-suggestion-extra-guidance
+  `((,ai-code--architectural-coherence-label .
+     ,(concat ai-code--architectural-coherence-guidance
+              " For each finding, cite file and symbol references, affected "
+              "behavior, and the cost of maintaining the competing models; "
+              "include risks and relevant tests in any recommended next step.")))
+  "Additional guidance appended after reading specific refactoring goals.")
 
 (defun ai-code--read-refactoring-suggestion-instruction ()
   "Read a refactoring suggestion instruction with editable completion."
@@ -409,8 +415,14 @@
                            nil t nil nil ai-code--refactoring-suggestion-default-label))
          (default-instruction
           (or (cdr (assoc selected-description ai-code--refactoring-suggestion-presets))
-              ai-code--refactoring-suggestion-default-instruction)))
-    (ai-code-read-string "Edit suggestion request: " default-instruction)))
+              ai-code--refactoring-suggestion-default-instruction))
+         (user-instruction
+          (ai-code-read-string "Edit suggestion request: " default-instruction))
+         (extra-guidance
+          (cdr (assoc selected-description ai-code--refactoring-suggestion-extra-guidance))))
+    (if extra-guidance
+        (concat user-instruction "\n\n" extra-guidance)
+      user-instruction)))
 
 (defun ai-code--refactoring--ensure-string (value)
   "Return VALUE coerced to a string when appropriate."
@@ -717,23 +729,22 @@ If TDD-MODE is non-nil, adds TDD constraints to the prompt."
     ;; Execution suffixes would contradict a suggestion-only request.
     (ai-code-with-prompt-policy ()
       (when (ai-code--insert-prompt prompt)
-      ;; Inform the user
-      (message "Requesting refactoring suggestion from AI Code Interface%s. If you are happy with the suggestion, use 'go ahead' to accept the change"
+        ;; Inform the user
+        (message "Requesting refactoring suggestion from AI Code Interface%s. If you are happy with the suggestion, use 'go ahead' to accept the change"
                  message-suffix)))))
 
 (defconst ai-code--value-simplification-discussion
   (concat
    "Value-driven Simplification: investigate before recommending changes. "
-   "Start with a bounded search of the relevant diff or topic, then inspect "
-   "callers, tests, and documented constraints as needed. Do not read the "
-   "entire repository or paste a large diff into the response. "
+   "Start with a bounded search of the relevant diff or topic; do not read "
+   "the entire repository or paste a large diff into the response. "
    ai-code--architectural-coherence-guidance " "
    "Briefly identify one consequential source of complexity with file/line "
    "evidence, distinguish code facts from guesses about business intent, "
    "and identify affected core paths and behavior that may need protection. "
    "Ask ONE high-value question at a time about business value, historical "
-   "constraints, what the user would keep, and how the user would simplify. "
-   "Do not assume that fewer lines are better or prescribe a full plan. "
+   "constraints, what the user would keep, and how the user would simplify; "
+   "do not prescribe a full plan. "
    "Wait for the user's answer. Challenge their proposal with concrete "
    "dependencies, invariants, and risks; invite revisions. The user makes "
    "the keep/simplify/delete decision. Only after the user's direction, "

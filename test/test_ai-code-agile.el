@@ -799,7 +799,7 @@
                                 captured-read-string-initial-input))))))
 
 (ert-deftest ai-code-test-architectural-coherence-suggestion ()
-  "Coherence analysis uses the existing editable suggestion and context flow."
+  "Coherence analysis keeps editable input concise and appends shared guidance."
   (with-temp-buffer
     (let (captured initial)
       (cl-letf (((symbol-function 'completing-read)
@@ -816,12 +816,16 @@
         (ai-code--handle-ask-llm-suggestion
          '(:region-active t :region-text "(foo)" :current-function "foo")
          t)
+        (should (< (length initial) 300))
+        (should-not (string-match-p "\n" initial))
+        (dolist (text '("architectural coherence" "future change cost"
+                        "no change"))
+          (should (string-match-p (regexp-quote text) initial)))
         (dolist (text '("future change cost" "competing models"
                         "unfinished migrations" "intentional differences"
                         "guardrails" "actual code" "no change"
-                        "do not edit code"))
-          (should (string-match-p (regexp-quote text) initial)))
-        (dolist (text '("Selected code region" "@src/foo.el" "(foo)"
+                        "do not edit code"
+                        "Selected code region" "@src/foo.el" "(foo)"
                         "tests that would verify"))
           (should (string-match-p (regexp-quote text) captured)))))))
 
