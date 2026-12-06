@@ -84,10 +84,11 @@
         (should-error (ai-code-backends-infra-mistty-send-string "a\nb" t)
                       :type 'user-error)))))
 
-(ert-deftest test-ai-code-mistty--ensure-backend-requires-direct-send ()
+(ert-deftest test-ai-code-mistty--ensure-backend-gates-on-new-public-apis ()
   (cl-letf (((symbol-function 'require)
              (lambda (feature &rest _) (eq feature 'mistty)))
             ((symbol-function 'mistty-exec) #'ignore)
+            ((symbol-function 'mistty-add-user-map) #'ignore)
             ((symbol-function 'mistty-send-string)
              (lambda (_str &optional _direct) nil))
             ((symbol-function 'mistty-long-running-command-p) #'ignore)
@@ -96,7 +97,11 @@
     ;; Older MisTTY with single-argument `mistty-send-string' is rejected.
     (cl-letf (((symbol-function 'mistty-send-string) (lambda (_str) nil)))
       (should-error (ai-code-backends-infra-mistty-ensure-backend)
-                    :type 'user-error))))
+                    :type 'user-error))
+    ;; Missing `mistty-add-user-map' is rejected.
+    (fmakunbound 'mistty-add-user-map)
+    (should-error (ai-code-backends-infra-mistty-ensure-backend)
+                  :type 'user-error)))
 
 (ert-deftest test-ai-code-mistty--translated-keys ()
   (let (keys writes)
@@ -144,9 +149,22 @@
     (forward-line 1)
     (point)))
 
+(defvar-local test-ai-code-mistty--user-maps nil
+  "Alist of secondary mode to user keymaps registered in this buffer.")
+
+(defun test-ai-code-mistty--install-session-keymaps ()
+  "Install session keymaps, recording `mistty-add-user-map' calls."
+  (cl-letf (((symbol-function 'mistty-add-user-map)
+             (lambda (mode map)
+               (unless (memq map (alist-get mode test-ai-code-mistty--user-maps))
+                 (push map (alist-get mode test-ai-code-mistty--user-maps))))))
+    (ai-code-backends-infra-mistty--install-session-keymaps)))
+
 (defun test-ai-code-mistty--install-mode-overlay
     (overlay secondary-mode &optional override)
-  "Install OVERLAY for SECONDARY-MODE with optional keymap OVERRIDE."
+  "Install OVERLAY for SECONDARY-MODE with optional keymap OVERRIDE.
+Mirror MisTTY: OVERRIDE selects the terminal keymaps while user maps
+follow SECONDARY-MODE and take precedence."
   (let (maps)
     (pcase (or override secondary-mode)
       ((or 'prompt 'running 'off)
@@ -162,6 +180,8 @@
          (push mistty-prompt-map maps))
        (when (bound-and-true-p mistty-fullscreen-mode-map)
          (push mistty-fullscreen-mode-map maps))))
+    (dolist (user-map (alist-get secondary-mode test-ai-code-mistty--user-maps))
+      (push user-map maps))
     (overlay-put overlay 'keymap
                  (if (cdr maps) (make-composed-keymap maps) (car maps)))))
 
@@ -181,7 +201,7 @@
       (setq-local mistty-special-prompt-map (make-sparse-keymap))
       (setq-local mistty-fullscreen-mode-map fullscreen-map)
       ;; Production order: install keymaps before session shortcuts exist.
-      (ai-code-backends-infra-mistty--install-session-keymaps)
+      (test-ai-code-mistty--install-session-keymaps)
       (ai-code-backends-infra--configure-session-buffer
        (current-buffer) 'test-escape-fn "\e\r")
       (define-key (ai-code-backends-infra--session-keymap) (kbd "@")
@@ -191,8 +211,8 @@
       ;; Shared MisTTY keymaps are never mutated.
       (should-not (lookup-key prompt-map (kbd "<up>")))
       (should (eq (lookup-key fullscreen-map (kbd "@")) 'mistty-send-key))
-      ;; Prompt and running modes shadow S-<return>, not @.
-      (dolist (mode '(prompt running))
+      ;; Every prompt-map mode shadows S-<return>, not @.
+      (dolist (mode '(prompt running off special-prompt))
         (test-ai-code-mistty--install-mode-overlay overlay mode)
         (should (eq (key-binding (kbd "S-<return>"))
                     #'ai-code-backends-infra--terminal-send-multiline-input))
@@ -210,10 +230,13 @@
       (should (eq (key-binding (kbd "C-<return>"))
                   #'ai-code-backends-infra--terminal-send-multiline-input))
       (should (eq (key-binding (kbd "C-<escape>")) 'test-escape-fn))
-      ;; MisTTY can use its fullscreen map without entering the alt screen.
+      ;; Known limitation: user maps follow the secondary mode, so a
+      ;; `mistty-toggle-keymap' override to the fullscreen map keeps the
+      ;; running-mode lifts and fullscreen-only keys go to MisTTY.
       (test-ai-code-mistty--install-mode-overlay overlay 'running 'full)
-      (should (eq (key-binding (kbd "@")) 'test-at-fn))
-      (should (eq (key-binding (kbd "C-<return>"))
+      (should (eq (key-binding (kbd "@")) 'mistty-send-key))
+      (should (eq (key-binding (kbd "C-<return>")) 'mistty-send-key))
+      (should (eq (key-binding (kbd "S-<return>"))
                   #'ai-code-backends-infra--terminal-send-multiline-input))
       (test-ai-code-mistty--install-mode-overlay overlay 'full)
       ;; In read-only navigation mode, @ yields back to the MisTTY keymap.
@@ -231,9 +254,12 @@
           (should (eq (key-binding (kbd "C-<return>")) 'test-evil-toggle))
           (should (eq (key-binding (kbd "S-<return>"))
                       #'ai-code-backends-infra--terminal-send-multiline-input)))
-        ;; With the prompt map forced, an unshadowed shortcut yields to Evil.
+        ;; Known limitation: with the prompt map forced in fullscreen, the
+        ;; fullscreen user map still lifts @ above Evil's insert binding.
         (define-key evil-map (kbd "@") 'test-evil-at)
         (test-ai-code-mistty--install-mode-overlay overlay 'full 'prompt)
+        (should (eq (key-binding (kbd "@")) 'test-at-fn))
+        (test-ai-code-mistty--install-mode-overlay overlay 'prompt)
         (should (eq (key-binding (kbd "@")) 'test-evil-at))
         (test-ai-code-mistty--install-mode-overlay overlay 'full)
         (let ((evil-state 'insert)
@@ -253,7 +279,7 @@
       (setq-local mistty-prompt-map (make-sparse-keymap))
       (setq-local mistty-special-prompt-map special-map)
       (setq-local mistty-fullscreen-mode-map (make-sparse-keymap))
-      (ai-code-backends-infra-mistty--install-session-keymaps)
+      (test-ai-code-mistty--install-session-keymaps)
       ;; Special prompts (e.g. backward i-search) are left to MisTTY.
       (should (eq mistty-special-prompt-map special-map))
       (cl-letf (((symbol-function 'mistty-send-key) (lambda (&rest _) nil))
@@ -306,7 +332,7 @@
       (define-key lower (kbd "C-] y") #'end-of-line)
       (setq-local mistty-fullscreen-mode-map
                   (make-composed-keymap (list higher lower)))
-      (ai-code-backends-infra-mistty--install-session-keymaps)
+      (test-ai-code-mistty--install-session-keymaps)
       (test-ai-code-mistty--install-mode-overlay overlay 'full)
       (goto-char prompt-start)
       (should (eq (key-binding (kbd "C-] x")) #'beginning-of-line))
@@ -326,7 +352,7 @@
            (evil-state nil))
       (define-key fullscreen-map "j" 'mistty-send-key)
       (setq-local mistty-fullscreen-mode-map fullscreen-map)
-      (ai-code-backends-infra-mistty--install-session-keymaps)
+      (test-ai-code-mistty--install-session-keymaps)
       (test-ai-code-mistty--install-mode-overlay overlay 'full)
       (goto-char prompt-start)
       (should (eq (key-binding "j") 'mistty-send-key))
@@ -396,7 +422,7 @@
       (define-key evil-emacs-map (kbd "C-z") 'test-evil-exit-emacs-state)
       (setq-local mistty-prompt-map prompt-map)
       (setq-local mistty-fullscreen-mode-map fullscreen-map)
-      (ai-code-backends-infra-mistty--install-session-keymaps)
+      (test-ai-code-mistty--install-session-keymaps)
       (ai-code-backends-infra--configure-session-buffer
        (current-buffer) 'test-escape-fn "\e\r")
       (define-key (ai-code-backends-infra--session-keymap) (kbd "@")

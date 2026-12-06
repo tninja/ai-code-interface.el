@@ -17,6 +17,7 @@
 (declare-function mistty-alacritty-load "mistty-alacritty" (&optional noerror))
 (declare-function mistty-cursor "mistty" ())
 (declare-function mistty-long-running-command-p "mistty" ())
+(declare-function mistty-add-user-map "mistty" (secondary-mode map))
 (declare-function mistty-send-key "mistty-kbd" (&optional n key positional))
 (declare-function mistty-send-string "mistty" (str &optional direct))
 (declare-function mistty-translate-key "mistty-kbd" (key &optional n noerror))
@@ -75,6 +76,16 @@ Emacs movement (`C-p', `C-n', `C-b', `C-f') and scrollback navigation intact."
 `mistty-special-prompt-map' (e.g. backward i-search) is left untouched:
 it only forwards arrow keys on top of `mistty-prompt-map'.")
 
+(defconst ai-code-backends-infra-mistty--user-map-modes
+  '(((prompt running off) mistty-prompt-map)
+    ((special-prompt) mistty-special-prompt-map mistty-prompt-map)
+    ((full) mistty-fullscreen-mode-map mistty-prompt-map))
+  "MisTTY secondary modes paired with the terminal keymaps they install.
+Mirror the `:map' of each MisTTY secondary mode so its user map lifts only
+the session shortcuts those keymaps shadow.  A `mistty-toggle-keymap'
+override swaps keymaps without changing the secondary mode and is not
+tracked.")
+
 (defvar-local ai-code-backends-infra-mistty--evil-keymaps nil
   "List of (ALIAS ORIGINAL INPUT NAVIGATION) keymaps for this session.")
 
@@ -90,12 +101,13 @@ it only forwards arrow keys on top of `mistty-prompt-map'.")
   "Require MisTTY with the Alacritty module and its public input API."
   (unless (and (require 'mistty nil t)
                (fboundp 'mistty-exec)
+               (fboundp 'mistty-add-user-map)
                (ai-code-backends-infra-mistty--send-string-direct-p)
                (fboundp 'mistty-long-running-command-p)
                (fboundp 'mistty-alacritty-load)
                (mistty-alacritty-load 'noerror))
     (user-error
-     "Install current MisTTY (with direct mistty-send-string) and its Alacritty module (M-x mistty-install-dwim)")))
+     "Install current MisTTY (with mistty-add-user-map and direct mistty-send-string) and its Alacritty module (M-x mistty-install-dwim)")))
 
 (defun ai-code-backends-infra-mistty-navigation-mode-p ()
   "Return non-nil when point is in the MisTTY scrollback region."
@@ -267,45 +279,67 @@ state (use `C-<escape>' or `C-q <escape>' to send Escape to the CLI), and
              (fboundp command))
     command))
 
-(defun ai-code-backends-infra-mistty--overlay-keymap (overlay-map session-map)
-  "Layer SESSION-MAP shortcuts over the keys shadowed by OVERLAY-MAP.
-Keep unshadowed shortcuts below Evil's emulation maps.  Forward arrows
-that OVERLAY-MAP leaves unbound when forwarding is enabled."
-  (let ((overrides (make-sparse-keymap))
-        (base (make-composed-keymap
-               (ai-code-backends-infra-mistty--overlay-keymap-alias overlay-map))))
+(defun ai-code-backends-infra-mistty--keymap-values (variables)
+  "Return the keymap values of the bound keymap VARIABLES."
+  (cl-remove-if-not #'keymapp
+                    (mapcar (lambda (variable)
+                              (and (boundp variable) (symbol-value variable)))
+                            variables)))
+
+(defun ai-code-backends-infra-mistty--bound-in-maps-p (maps key)
+  "Return non-nil when KEY has a command binding in any keymap in MAPS."
+  (cl-some (lambda (map)
+             (let ((def (lookup-key map key)))
+               (and def (not (integerp def)))))
+           maps))
+
+(defun ai-code-backends-infra-mistty--user-map (base-maps session-map)
+  "Return a MisTTY user keymap layering SESSION-MAP over BASE-MAPS.
+Lift only session shortcuts that BASE-MAPS shadow so unshadowed keys keep
+`emulation-mode-map-alists' precedence.  A lifted key whose shortcut is
+inactive or yields to Evil falls through to BASE-MAPS.  Forward arrows
+that BASE-MAPS leave unbound when forwarding is enabled."
+  (let ((user-map (make-sparse-keymap)))
     (dolist (key ai-code-backends-infra-mistty--overlay-lifted-keys)
-      (let ((existing (lookup-key overlay-map key))
-            (event (aref key 0)))
-        (when (and existing (not (integerp existing)))
-          (define-key overrides key
+      (when (ai-code-backends-infra-mistty--bound-in-maps-p base-maps key)
+        (let ((event (aref key 0)))
+          (define-key user-map key
                       `(menu-item "" nil :filter
                                   ,(lambda (_)
                                      (unless (ai-code-backends-infra-mistty--evil-yield-event-p event)
                                        (ai-code-backends-infra-mistty--resolve-binding
                                         (lookup-key session-map key)))))))))
     (dolist (key ai-code-backends-infra-mistty--overlay-arrow-keys)
-      (let ((existing (lookup-key overlay-map key))
-            (event (aref key 0)))
-        (when (or (null existing) (integerp existing))
-          (define-key overrides key
+      (unless (ai-code-backends-infra-mistty--bound-in-maps-p base-maps key)
+        (let ((event (aref key 0)))
+          (define-key user-map key
                       `(menu-item "" mistty-send-key :filter
                                   ,(lambda (command)
                                      (ai-code-backends-infra-mistty--forward-arrow-binding
                                       command event)))))))
-    (make-composed-keymap (list overrides base))))
+    user-map))
 
 (defun ai-code-backends-infra-mistty--install-session-keymaps ()
-  "Install buffer-local session bindings on MisTTY's terminal keymaps.
-Keep the bindings with the prompt and fullscreen keymaps because
-`mistty-toggle-keymap' can switch these maps without changing the
-secondary state used by `mistty-add-user-map'."
+  "Install AI Code session keymaps for this MisTTY buffer.
+Register shortcut lifts and arrow forwarding with `mistty-add-user-map'
+for each secondary mode in `ai-code-backends-infra-mistty--user-map-modes'.
+Also make MisTTY's prompt and fullscreen keymaps buffer-local
+Evil-yielding aliases: user maps sit above MisTTY's keymaps and cannot
+make their bindings fall through to `emulation-mode-map-alists'."
   (let ((session-map (ai-code-backends-infra--session-keymap)))
-    (dolist (variable ai-code-backends-infra-mistty--terminal-keymap-variables)
-      (when (and (boundp variable) (keymapp (symbol-value variable)))
-        (set (make-local-variable variable)
-             (ai-code-backends-infra-mistty--overlay-keymap
-              (symbol-value variable) session-map)))))
+    (pcase-dolist (`(,modes . ,variables)
+                   ai-code-backends-infra-mistty--user-map-modes)
+      (let ((user-map (ai-code-backends-infra-mistty--user-map
+                       (ai-code-backends-infra-mistty--keymap-values variables)
+                       session-map)))
+        (dolist (mode modes)
+          (mistty-add-user-map mode user-map)))))
+  (dolist (variable ai-code-backends-infra-mistty--terminal-keymap-variables)
+    (when-let* ((map (car (ai-code-backends-infra-mistty--keymap-values
+                           (list variable)))))
+      (set (make-local-variable variable)
+           (make-composed-keymap
+            (ai-code-backends-infra-mistty--overlay-keymap-alias map)))))
   (ai-code-backends-infra-mistty--sync-evil-keymaps))
 
 (defun ai-code-backends-infra-mistty--display-before-start (buffer)
