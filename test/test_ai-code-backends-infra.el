@@ -15,6 +15,9 @@
 (require 'ai-code-notifications)
 
 (defvar vterm-copy-mode-hook)
+(defvar vterm-copy-mode-remove-fake-newlines)
+(defvar vterm-mode-map)
+(defvar vterm--redraw-timer)
 (defvar vterm--term)
 (defvar vterm-shell)
 (defvar eat-term-name)
@@ -4784,6 +4787,70 @@ line; resizing for that sends SIGWINCH and the CLI repaints its screen."
                             #'ai-code-backends-infra--vterm-preserve-viewport-on-redraw)
                       installed)))))
 
+(ert-deftest test-ai-code-backends-infra-configure-vterm-buffer-installs-safe-copy-mode-exit ()
+  "Configuring a vterm buffer should guard copy-mode exit and cursor reset (#637)."
+  (with-temp-buffer
+    (setq-local ai-code-backends-infra--session-terminal-backend 'vterm)
+    (let ((ai-code-backends-infra--vterm-advices-installed nil)
+          (installed nil))
+      (cl-letf (((symbol-function 'advice-add)
+                 (lambda (symbol _how function &rest _args)
+                   (push (cons symbol function) installed))))
+        (ai-code-backends-infra--configure-vterm-buffer))
+      (should (member (cons 'vterm--exit-copy-mode
+                            #'ai-code-backends-infra--vterm-safe-exit-copy-mode)
+                      installed))
+      (should (member (cons 'vterm-reset-cursor-point
+                            #'ai-code-backends-infra--vterm-safe-reset-cursor-point)
+                      installed)))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-resize-flushes-pending-redraw ()
+  "Resizing a session buffer flushes pending delayed redraws before set-size.
+Flushing drains pending scrollback rows before `vterm--set-size' so
+growing height cannot desynchronize vterm's line count (#637)."
+  (let* ((buffer (generate-new-buffer "*testclaude[resize-flush]*"))
+         (process (make-pipe-process :name "ai-code-resize-flush-test"
+                                     :buffer buffer :noquery t))
+         (window-adjust-process-window-size-function
+          (lambda (_process _windows) '(80 . 40)))
+         (events nil))
+    (unwind-protect
+        (with-current-buffer buffer
+          (setq-local vterm-copy-mode nil)
+          (setq-local vterm--redraw-timer 'mock-redraw-timer)
+          (cl-letf (((symbol-function 'cancel-timer)
+                     (lambda (timer) (push (list :cancel timer) events)))
+                    ((symbol-function 'vterm--delayed-redraw)
+                     (lambda (buf) (push (list :redraw buf) events))))
+            (ai-code-backends-infra--vterm-preserve-viewport-on-resize
+             (lambda (_process _windows)
+               (push :resize events)
+               '(80 . 40))
+             process nil)
+            (should (null vterm--redraw-timer))
+            (should (equal (nreverse events)
+                           (list (list :cancel 'mock-redraw-timer)
+                                 (list :redraw buffer)
+                                 :resize))))
+          ;; Copy mode must not flush redraws during resize checks.
+          (setq events nil
+                vterm-copy-mode t
+                vterm--redraw-timer 'copy-mode-timer)
+          (cl-letf (((symbol-function 'cancel-timer)
+                     (lambda (timer) (push (list :cancel timer) events)))
+                    ((symbol-function 'vterm--delayed-redraw)
+                     (lambda (buf) (push (list :redraw buf) events))))
+            (ai-code-backends-infra--vterm-preserve-viewport-on-resize
+             (lambda (_process _windows)
+               (push :resize events)
+               nil)
+             process nil)
+            (should (eq vterm--redraw-timer 'copy-mode-timer))
+            (should (equal events '(:resize)))))
+      (delete-process process)
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
 (ert-deftest test-ai-code-backends-infra-vterm-render-queued-output-skips-dead-process ()
   "Queued output should be dropped when the buffer has no live process."
   (with-temp-buffer
@@ -4843,21 +4910,37 @@ line; resizing for that sends SIGWINCH and the CLI repaints its screen."
         (should-not ai-code-backends-infra--vterm-render-queue)))))
 
 (ert-deftest test-ai-code-backends-infra-vterm-flush-on-copy-mode-exit ()
-  "Pending render queue is flushed when exiting vterm-copy-mode."
+  "Pending render queue, timer, and sync state are flushed on copy-mode exit."
   (with-temp-buffer
     (rename-buffer "*testclaude[test-dir3]*" t)
     (setq-local ai-code-backends-infra--vterm-render-queue "queued-output")
+    (setq-local ai-code-backends-infra--vterm-render-timer 'mock-timer)
+    (setq-local ai-code-backends-infra--vterm-sync-output-open t)
     (setq-local vterm-copy-mode nil)   ; copy mode is now OFF (just exited)
-    (let* ((flushed-data nil)
+    (let* ((ai-code-backends-infra-vterm-anti-flicker t)
+           (flushed-data nil)
+           (anti-flicker-during-flush :unset)
+           (cancelled-timer nil)
            (mock-process 'mock-proc))
       (cl-letf (((symbol-function 'get-buffer-process)
                  (lambda (_buf) mock-process))
+                ((symbol-function 'process-live-p)
+                 (lambda (proc) (eq proc mock-process)))
+                ((symbol-function 'cancel-timer)
+                 (lambda (timer) (setq cancelled-timer timer)))
                 ((symbol-function 'vterm--filter)
-                 (lambda (_proc data) (setq flushed-data data))))
+                 (lambda (_proc data)
+                   (setq flushed-data data
+                         anti-flicker-during-flush
+                         ai-code-backends-infra-vterm-anti-flicker))))
         (ai-code-backends-infra--vterm-flush-on-copy-mode-exit)
-        ;; Queue should have been flushed.
+        ;; Queue, timer, and DEC 2026 state should all be cleared.
         (should (equal flushed-data "queued-output"))
-        (should (null ai-code-backends-infra--vterm-render-queue))))))
+        (should-not anti-flicker-during-flush)
+        (should (eq cancelled-timer 'mock-timer))
+        (should (null ai-code-backends-infra--vterm-render-queue))
+        (should (null ai-code-backends-infra--vterm-render-timer))
+        (should-not ai-code-backends-infra--vterm-sync-output-open)))))
 
 (ert-deftest test-ai-code-backends-infra-vterm-flush-on-copy-mode-exit-noop-when-active ()
   "Flush function does nothing when vterm-copy-mode is still active."
@@ -4871,6 +4954,165 @@ line; resizing for that sends SIGWINCH and the CLI repaints its screen."
         ;; Still in copy mode: flush should be a no-op.
         (should-not flush-called)
         (should (equal ai-code-backends-infra--vterm-render-queue "queued-output"))))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-exit-copy-mode-recovers-from-reset-error ()
+  "A failed cursor reset on copy-mode exit still restores keymap and output.
+Regression test for issue #637."
+  (with-temp-buffer
+    (rename-buffer "*claude[test-637]*" t)
+    (let ((vterm-mode-map (make-sparse-keymap))
+          (send-start-called nil))
+      (insert "terminal output")
+      (goto-char (point-min))
+      (use-local-map nil)
+      (cl-letf (((symbol-function 'vterm-send-start)
+                 (lambda () (setq send-start-called t)))
+                ((symbol-function 'message) #'ignore))
+        ;; Mimic `vterm--exit-copy-mode': reset point, then restore keymap.
+        (ai-code-backends-infra--vterm-safe-exit-copy-mode
+         (lambda ()
+           (signal 'end-of-buffer nil)
+           (use-local-map vterm-mode-map)
+           (vterm-send-start))))
+      (should (eq (current-local-map) vterm-mode-map))
+      (should send-start-called)
+      (should (= (point) (point-max))))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-exit-copy-mode-passthrough ()
+  "Copy-mode exit runs untouched when the cursor reset succeeds."
+  (with-temp-buffer
+    (rename-buffer "*claude[test-637-ok]*" t)
+    (let ((calls 0))
+      (ai-code-backends-infra--vterm-safe-exit-copy-mode
+       (lambda () (setq calls (1+ calls))))
+      (should (= calls 1)))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-exit-copy-mode-handles-send-start-error ()
+  "Recovery stays intact when `vterm-send-start' also errors, avoiding the trailing newline."
+  (with-temp-buffer
+    (rename-buffer "*claude[test-637-start-err]*" t)
+    (let ((vterm-mode-map (make-sparse-keymap))
+          (logged nil))
+      (insert "row 0\nrow 1\n")
+      (goto-char (point-min))
+      (use-local-map nil)
+      (cl-letf (((symbol-function 'vterm-send-start)
+                 (lambda () (signal 'end-of-buffer nil)))
+                ((symbol-function 'message)
+                 (lambda (fmt &rest args)
+                   (setq logged (apply #'format fmt args)))))
+        (ai-code-backends-infra--vterm-safe-exit-copy-mode
+         (lambda () (signal 'end-of-buffer nil))))
+      (should (eq (current-local-map) vterm-mode-map))
+      (should (= (point) (1- (point-max))))
+      (should (string-match-p "vterm-send-start" logged)))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-exit-copy-mode-preserves-send-start-point-and-flushes ()
+  "Copy-mode exit flushes redraws first and keeps any point set by `vterm-send-start'."
+  (with-temp-buffer
+    (rename-buffer "*claude[test-637-order]*" t)
+    (let ((vterm-mode-map (make-sparse-keymap))
+          (events nil))
+      (insert "row 0\nrow 1\n")
+      (goto-char (point-min))
+      (use-local-map nil)
+      (setq-local vterm--redraw-timer 'exit-redraw-timer)
+      (setq-local vterm-copy-mode-remove-fake-newlines nil)
+      (cl-letf (((symbol-function 'cancel-timer)
+                 (lambda (timer) (push (list :cancel timer) events)))
+                ((symbol-function 'vterm--delayed-redraw)
+                 (lambda (buf) (push (list :redraw buf) events)))
+                ((symbol-function 'vterm-send-start)
+                 (lambda ()
+                   (push (list :send-start (point)) events)
+                   ;; Mimic synchronous redraw placing point at the prompt.
+                   (goto-char 4)))
+                ((symbol-function 'message) #'ignore))
+        (ai-code-backends-infra--vterm-safe-exit-copy-mode
+         (lambda ()
+           (push :orig events)
+           (signal 'end-of-buffer nil))))
+      (should (eq (current-local-map) vterm-mode-map))
+      (should (= (point) 4))
+      (should (equal (nreverse events)
+                     (list (list :cancel 'exit-redraw-timer)
+                           (list :redraw (current-buffer))
+                           :orig
+                           (list :send-start (1- (point-max))))))
+      ;; When fake newlines were removed, do not flush before `orig-fun'.
+      (setq events nil
+            vterm--redraw-timer 'fake-newline-timer
+            vterm-copy-mode-remove-fake-newlines t)
+      (cl-letf (((symbol-function 'cancel-timer)
+                 (lambda (timer) (push (list :cancel timer) events)))
+                ((symbol-function 'vterm--delayed-redraw)
+                 (lambda (buf) (push (list :redraw buf) events))))
+        (ai-code-backends-infra--vterm-safe-exit-copy-mode
+         (lambda () (push :orig events))))
+      (should (eq vterm--redraw-timer 'fake-newline-timer))
+      (should (equal events '(:orig))))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-safe-reset-cursor-point-recovers ()
+  "Session cursor resets recover from `end-of-buffer' and return an integer point."
+  (with-temp-buffer
+    (rename-buffer "*claude[test-637-reset]*" t)
+    (insert "row 0\nrow 1\n")
+    (goto-char (point-min))
+    (let ((result (ai-code-backends-infra--vterm-safe-reset-cursor-point
+                   (lambda () (signal 'end-of-buffer nil)))))
+      (should (integerp result))
+      (should (= result (1- (point-max))))
+      (should (= (point) result))))
+  ;; Plain vterm buffers are left untouched.
+  (with-temp-buffer
+    (rename-buffer " *plain-vterm-reset*" t)
+    (should-error
+     (ai-code-backends-infra--vterm-safe-reset-cursor-point
+      (lambda () (signal 'end-of-buffer nil)))
+     :type 'end-of-buffer)))
+
+(ert-deftest test-ai-code-backends-infra-vterm-safe-reset-cursor-point-flushes-and-retries ()
+  "Cursor reset flushes a pending redraw and retries once before falling back."
+  (with-temp-buffer
+    (rename-buffer "*claude[test-637-retry]*" t)
+    (insert "row 0\n")
+    (setq-local vterm--redraw-timer 'retry-redraw-timer)
+    (setq-local vterm-copy-mode nil)
+    (let ((attempts 0)
+          (redrawn nil))
+      (cl-letf (((symbol-function 'cancel-timer) #'ignore)
+                ((symbol-function 'vterm--delayed-redraw)
+                 (lambda (_buf)
+                   (setq redrawn t)
+                   (save-excursion
+                     (goto-char (point-max))
+                     (insert "prompt> \n")))))
+        (let ((result (ai-code-backends-infra--vterm-safe-reset-cursor-point
+                       (lambda ()
+                         (setq attempts (1+ attempts))
+                         (if (= attempts 1)
+                             (signal 'end-of-buffer nil)
+                           (goto-char 14)
+                           (point))))))
+          (should redrawn)
+          (should (= attempts 2))
+          (should (= result 14))
+          (should (= (point) 14))))
+      ;; If the retry still overshoots, fall back safely instead of signalling.
+      (setq attempts 0
+            redrawn nil
+            vterm--redraw-timer 'retry-still-fails-timer)
+      (cl-letf (((symbol-function 'cancel-timer) #'ignore)
+                ((symbol-function 'vterm--delayed-redraw)
+                 (lambda (_buf) (setq redrawn t))))
+        (let ((result (ai-code-backends-infra--vterm-safe-reset-cursor-point
+                       (lambda ()
+                         (setq attempts (1+ attempts))
+                         (signal 'end-of-buffer nil)))))
+          (should redrawn)
+          (should (= attempts 2))
+          (should (= result (1- (point-max))))
+          (should (= (point) (1- (point-max)))))))))
 
 (ert-deftest test-ai-code-backends-infra-finalize-started-session-configures-and-displays ()
   "Successful startup finalization should wire buffer state and UI updates."
