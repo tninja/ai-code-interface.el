@@ -128,7 +128,7 @@
     (point)))
 
 (defun test-ai-code-mistty--install-terminal-map (overlay &rest map-vars)
-  "Mimic MisTTY: put MAP-VARS' current-buffer values on OVERLAY."
+  "Install buffer-local MAP-VARS on OVERLAY as MisTTY does."
   (let ((maps (mapcar #'symbol-value map-vars)))
     (overlay-put overlay 'keymap
                  (if (cdr maps) (make-composed-keymap maps) (car maps)))))
@@ -180,7 +180,23 @@
       (should (eq (key-binding (kbd "C-<escape>")) 'test-escape-fn))
       ;; In read-only navigation mode, @ yields back to the MisTTY keymap.
       (let ((buffer-read-only t))
-        (should (eq (key-binding (kbd "@")) 'mistty-send-key))))))
+        (should (eq (key-binding (kbd "@")) 'mistty-send-key)))
+      (let* ((evil-local-mode t)
+             (evil-toggle-key "C-<return>")
+             (evil-map (make-sparse-keymap))
+             (test-ai-code-mistty--evil-insert-active t)
+             (emulation-mode-map-alists
+              (list (list (cons 'test-ai-code-mistty--evil-insert-active evil-map)))))
+        (define-key evil-map (kbd evil-toggle-key) 'test-evil-toggle)
+        (dolist (evil-state '(insert emacs))
+          (ai-code-backends-infra-mistty--sync-evil-keymaps)
+          (should (eq (key-binding (kbd "C-<return>")) 'test-evil-toggle))
+          (should (eq (key-binding (kbd "S-<return>"))
+                      #'ai-code-backends-infra--terminal-send-multiline-input)))
+        (let ((evil-state 'insert)
+              (evil-toggle-key "C-<escape> z"))
+          (define-key evil-map (kbd evil-toggle-key) 'test-evil-toggle)
+          (should (eq (key-binding (kbd "C-<escape> z")) 'test-evil-toggle)))))))
 
 (ert-deftest test-ai-code-mistty--terminal-keymaps-forward-arrow-keys ()
   (with-temp-buffer
@@ -217,10 +233,73 @@
         (cl-letf (((symbol-function 'mistty-long-running-command-p)
                    (lambda () t)))
           (should (eq (key-binding (kbd "<down>")) #'next-line)))
+        (let* ((evil-local-mode t)
+               (evil-toggle-key "<up>")
+               (evil-map (make-sparse-keymap))
+               (test-ai-code-mistty--evil-insert-active t)
+               (emulation-mode-map-alists
+                (list (list (cons 'test-ai-code-mistty--evil-insert-active evil-map)))))
+          (define-key evil-map (kbd evil-toggle-key) 'test-evil-toggle)
+          (dolist (evil-state '(insert emacs))
+            (ai-code-backends-infra-mistty--sync-evil-keymaps)
+            (should (eq (key-binding (kbd "<up>")) 'test-evil-toggle))
+            (should (eq (key-binding (kbd "<down>")) 'mistty-send-key))))
         ;; Existing MisTTY arrow bindings (e.g. special-prompt-map) are kept.
         (test-ai-code-mistty--install-terminal-map
          overlay 'mistty-special-prompt-map 'mistty-prompt-map)
         (should (eq (key-binding (kbd "<up>")) 'mistty-send-last-key))))))
+
+(ert-deftest test-ai-code-mistty--terminal-keymaps-preserve-shared-prefixes ()
+  (with-temp-buffer
+    (let* ((prompt-start (test-ai-code-mistty--prompt-start))
+           (overlay (make-overlay prompt-start (point-max)))
+           (higher (make-sparse-keymap))
+           (lower (make-sparse-keymap))
+           (evil-local-mode nil)
+           (evil-state nil))
+      (define-key higher (kbd "C-] x") #'beginning-of-line)
+      (define-key lower (kbd "C-] x") #'forward-char)
+      (define-key lower (kbd "C-] y") #'end-of-line)
+      (setq-local mistty-fullscreen-mode-map
+                  (make-composed-keymap (list higher lower)))
+      (ai-code-backends-infra-mistty--install-session-keymaps)
+      (test-ai-code-mistty--install-terminal-map overlay 'mistty-fullscreen-mode-map)
+      (goto-char prompt-start)
+      (should (eq (key-binding (kbd "C-] x")) #'beginning-of-line))
+      (should (eq (key-binding (kbd "C-] y")) #'end-of-line))
+      (setq evil-local-mode t
+            evil-state 'insert)
+      (ai-code-backends-infra-mistty--sync-evil-keymaps)
+      (should (eq (key-binding (kbd "C-] x")) #'beginning-of-line))
+      (should (eq (key-binding (kbd "C-] y")) #'end-of-line)))))
+
+(ert-deftest test-ai-code-mistty--terminal-keymaps-see-live-rebindings ()
+  (with-temp-buffer
+    (let* ((prompt-start (test-ai-code-mistty--prompt-start))
+           (overlay (make-overlay prompt-start (point-max)))
+           (fullscreen-map (make-sparse-keymap))
+           (evil-local-mode nil)
+           (evil-state nil))
+      (define-key fullscreen-map "j" 'mistty-send-key)
+      (setq-local mistty-fullscreen-mode-map fullscreen-map)
+      (ai-code-backends-infra-mistty--install-session-keymaps)
+      (test-ai-code-mistty--install-terminal-map overlay 'mistty-fullscreen-mode-map)
+      (goto-char prompt-start)
+      (should (eq (key-binding "j") 'mistty-send-key))
+      (define-key fullscreen-map "j" #'beginning-of-line)
+      (define-key fullscreen-map [f9] #'end-of-line)
+      (should (eq (key-binding "j") #'beginning-of-line))
+      (should (eq (key-binding [f9]) #'end-of-line))
+      (setq evil-local-mode t
+            evil-state 'normal)
+      (ai-code-backends-infra-mistty--sync-evil-keymaps)
+      (should-not (eq (key-binding [f9]) #'end-of-line))
+      (setq evil-state 'insert)
+      (ai-code-backends-infra-mistty--sync-evil-keymaps)
+      (should (eq (key-binding "j") #'beginning-of-line))
+      (should (eq (key-binding [f9]) #'end-of-line))
+      (define-key fullscreen-map "j" nil)
+      (should (eq (key-binding "j") #'self-insert-command)))))
 
 (ert-deftest test-ai-code-mistty--evil-states-in-fullscreen-and-prompt-maps ()
   (with-temp-buffer
@@ -252,6 +331,7 @@
       (define-key prompt-map [remap self-insert-command] 'mistty-self-insert)
       (define-key esc-map "a" 'mistty-send-key)
       (define-key fullscreen-map (kbd "ESC") esc-map)
+      (define-key fullscreen-map (kbd "C-q") '(keymap (t . mistty-send-last-key)))
       (define-key fullscreen-map (kbd "C-c C-j") 'mistty-toggle)
       (dolist (key '("j" "k" "i" "@" "#" "Z" "SPC" "RET" "C-d" "C-z"
                      "<escape>" "<up>" "<down>"
@@ -297,6 +377,7 @@
               test-ai-code-mistty--evil-emacs-active nil)
         (dolist (state '(normal visual motion operator))
           (setq evil-state state)
+          (ai-code-backends-infra-mistty--sync-evil-keymaps)
           (should (eq (key-binding (kbd "j")) 'test-evil-next-line))
           (should (eq (key-binding (kbd "i")) 'test-evil-insert))
           (should (eq (key-binding (kbd "@")) 'test-evil-macro))
@@ -311,8 +392,10 @@
         (setq evil-state 'insert
               test-ai-code-mistty--evil-normal-active nil
               test-ai-code-mistty--evil-insert-active t)
+        (ai-code-backends-infra-mistty--sync-evil-keymaps)
         (should (eq (key-binding (kbd "j")) 'mistty-send-key))
         (should (eq (key-binding (kbd "ESC a")) 'mistty-send-key))
+        (should (eq (key-binding (kbd "C-q a") t) 'mistty-send-last-key))
         (should (eq (key-binding (kbd "@")) 'test-at-fn))
         (should (eq (key-binding (kbd "C-<escape>")) 'test-escape-fn))
         (should (eq (key-binding (kbd "<up>")) 'mistty-send-key))
@@ -322,6 +405,7 @@
         (setq evil-state 'emacs
               test-ai-code-mistty--evil-insert-active nil
               test-ai-code-mistty--evil-emacs-active t)
+        (ai-code-backends-infra-mistty--sync-evil-keymaps)
         (should (eq (key-binding (kbd "j")) 'mistty-send-key))
         (should (eq (key-binding (kbd "<escape>")) 'mistty-send-key))
         (should (eq (key-binding (kbd "C-z")) 'test-evil-exit-emacs-state))
@@ -330,6 +414,7 @@
         (setq evil-state 'normal
               test-ai-code-mistty--evil-normal-active t
               test-ai-code-mistty--evil-emacs-active nil)
+        (ai-code-backends-infra-mistty--sync-evil-keymaps)
         (should (eq (key-binding (kbd "RET")) 'test-evil-ret))
         (should (eq (key-binding (kbd "C-d")) 'test-evil-scroll-down))
         (should (eq (key-binding (kbd "<up>")) 'test-evil-previous-line))
@@ -338,15 +423,13 @@
         (setq evil-state 'insert
               test-ai-code-mistty--evil-normal-active nil
               test-ai-code-mistty--evil-insert-active t)
+        (ai-code-backends-infra-mistty--sync-evil-keymaps)
         (should (eq (key-binding (kbd "RET")) 'mistty-send-command))
         (should (eq (key-binding (kbd "C-d")) 'mistty-delete-char))
         (should (eq (key-binding (kbd "<up>")) 'mistty-send-key))
         (should (eq (key-binding "a") 'mistty-self-insert))
         ;; Custom evil-toggle-key is respected.
         (let ((evil-toggle-key "C-q"))
-          (define-key fullscreen-map (kbd "C-q") 'mistty-send-key)
-          (setq-local mistty-fullscreen-mode-map fullscreen-map)
-          (ai-code-backends-infra-mistty--install-session-keymaps)
           (test-ai-code-mistty--install-terminal-map
            overlay 'mistty-fullscreen-mode-map 'mistty-prompt-map)
           (define-key evil-insert-map (kbd "C-q") 'test-evil-custom-toggle)
