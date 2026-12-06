@@ -39,6 +39,9 @@
 (defvar mistty-sync-marker)
 (defvar mistty-bracketed-paste)
 (defvar mistty--changesets)
+(defvar evil-local-mode)
+(defvar evil-state)
+(defvar evil-toggle-key)
 (defvar ai-code-editor-viewport-source-cursor-function)
 
 (defcustom ai-code-backends-infra-mistty-forward-arrow-keys t
@@ -172,10 +175,88 @@ alternate-screen transitions: MisTTY uses them to manage edit replay."
         (nth 2 def))))
    (t def)))
 
+(defun ai-code-backends-infra-mistty--evil-navigation-state-p ()
+  "Return non-nil when Evil is active in a non-insert, non-emacs state."
+  (and (bound-and-true-p evil-local-mode)
+       (bound-and-true-p evil-state)
+       (not (memq evil-state '(insert emacs)))))
+
+(defun ai-code-backends-infra-mistty--evil-toggle-event-p (event)
+  "Return non-nil when EVENT matches Evil's emacs-state toggle key."
+  (let ((toggle-key (or (bound-and-true-p evil-toggle-key) "C-z")))
+    (cond
+     ((equal toggle-key "C-z") (eq event ?\C-z))
+     ((stringp toggle-key)
+      (let ((seq (ignore-errors (kbd toggle-key))))
+        (and (arrayp seq) (= (length seq) 1) (equal event (aref seq 0)))))
+     ((and (arrayp toggle-key) (= (length toggle-key) 1))
+      (equal event (aref toggle-key 0))))))
+
+(defun ai-code-backends-infra-mistty--evil-yield-event-p (event)
+  "Return non-nil when MisTTY's overlay binding for EVENT should yield to Evil.
+In Evil navigation states (`normal', `visual', `motion', `operator', etc.),
+all terminal-zone bindings yield so Evil's `emulation-mode-map-alists' takes
+effect.  In Evil `insert' state, `<escape>' yields so it returns to normal
+state (use `C-<escape>' or `C-q <escape>' to send Escape to the CLI), and
+`evil-toggle-key' (default `C-z') yields in all Evil states."
+  (and (bound-and-true-p evil-local-mode)
+       (let ((state (bound-and-true-p evil-state)))
+         (or (and state (not (memq state '(insert emacs))))
+             (and (eq event 'escape)
+                  (eq state 'insert))
+             (ai-code-backends-infra-mistty--evil-toggle-event-p event)))))
+
+(defun ai-code-backends-infra-mistty--wrap-evil-binding (event def)
+  "Wrap MisTTY overlay binding DEF for EVENT so it yields to Evil when needed.
+Keep `C-c' prefix bindings (such as `mistty-toggle' and
+`mistty-capture-keyboard') active in all states, and wrap `<remap>' targets
+individually."
+  (cond
+   ((eq event ?\C-c) def)
+   ((and (eq event 'remap) (keymapp def))
+    (let ((remap-map (make-sparse-keymap))
+          entries)
+      (map-keymap (lambda (cmd target)
+                    (push (cons cmd target) entries))
+                  def)
+      (dolist (entry entries)
+        (let ((target (cdr entry)))
+          (define-key remap-map (vector (car entry))
+                      `(menu-item "" ,target
+                                  :filter
+                                  ,(lambda (binding)
+                                     (unless (ai-code-backends-infra-mistty--evil-navigation-state-p)
+                                       (ai-code-backends-infra-mistty--resolve-binding
+                                        binding)))))))
+      remap-map))
+   (t
+    (let ((ev event))
+      `(menu-item "" ,def
+                  :filter
+                  ,(lambda (binding)
+                     (unless (ai-code-backends-infra-mistty--evil-yield-event-p ev)
+                       (ai-code-backends-infra-mistty--resolve-binding
+                        binding))))))))
+
+(defun ai-code-backends-infra-mistty--wrap-overlay-map-for-evil (overlay-map)
+  "Return a copy of OVERLAY-MAP whose bindings yield to Evil when appropriate.
+Does not mutate OVERLAY-MAP."
+  (let ((wrapped (make-sparse-keymap))
+        entries)
+    (map-keymap (lambda (event def)
+                  (push (cons event def) entries))
+                overlay-map)
+    (dolist (entry entries)
+      (define-key wrapped (vector (car entry))
+                  (ai-code-backends-infra-mistty--wrap-evil-binding
+                   (car entry) (cdr entry))))
+    wrapped))
+
 (defun ai-code-backends-infra-mistty--forward-arrow-binding (command)
   "Return COMMAND when live MisTTY arrow-key forwarding should be active."
   (when (and ai-code-backends-infra-mistty-forward-arrow-keys
              (not (ai-code-backends-infra-mistty-navigation-mode-p))
+             (not (ai-code-backends-infra-mistty--evil-navigation-state-p))
              (not (mistty-long-running-command-p))
              (fboundp command))
     command))
@@ -183,11 +264,14 @@ alternate-screen transitions: MisTTY uses them to manage edit replay."
 (defun ai-code-backends-infra-mistty--overlay-override-map (overlay-map session-map)
   "Return a keymap giving SESSION-MAP precedence over shadowed OVERLAY-MAP keys.
 Only keys actually bound in OVERLAY-MAP are lifted into the overlay layer so
-unshadowed keys preserve `emulation-mode-map-alists' precedence (for example,
-Evil normal-state bindings in prompt mode).  Unbound arrow keys are forwarded
-to the terminal while `ai-code-backends-infra-mistty-forward-arrow-keys' is
-non-nil."
-  (let ((lift (make-sparse-keymap))
+unshadowed keys preserve `emulation-mode-map-alists' precedence.  Existing
+OVERLAY-MAP bindings are wrapped so Evil navigation states (such as normal,
+visual, motion, and operator) take precedence over MisTTY's overlay keymap in
+both prompt and fullscreen modes.  Unbound arrow keys are forwarded to the
+terminal while `ai-code-backends-infra-mistty-forward-arrow-keys' is non-nil."
+  (let ((base-map (ai-code-backends-infra-mistty--wrap-overlay-map-for-evil
+                   overlay-map))
+        (lift (make-sparse-keymap))
         (lifted nil))
     (dolist (key ai-code-backends-infra-mistty--overlay-lifted-keys)
       (let ((existing (lookup-key overlay-map key)))
@@ -199,10 +283,11 @@ non-nil."
                         `(menu-item "" nil
                                     :filter
                                     ,(lambda (_)
-                                       (or (ai-code-backends-infra-mistty--resolve-binding
-                                            (lookup-key session-map bound-key))
-                                           (ai-code-backends-infra-mistty--resolve-binding
-                                            fallback)))))))))
+                                       (unless (ai-code-backends-infra-mistty--evil-navigation-state-p)
+                                         (or (ai-code-backends-infra-mistty--resolve-binding
+                                              (lookup-key session-map bound-key))
+                                             (ai-code-backends-infra-mistty--resolve-binding
+                                              fallback))))))))))
     (dolist (key ai-code-backends-infra-mistty--overlay-arrow-keys)
       (let ((existing (lookup-key overlay-map key)))
         (when (or (null existing) (integerp existing))
@@ -212,8 +297,8 @@ non-nil."
                                   :filter
                                   ai-code-backends-infra-mistty--forward-arrow-binding)))))
     (if lifted
-        (make-composed-keymap lift overlay-map)
-      overlay-map)))
+        (make-composed-keymap lift base-map)
+      base-map)))
 
 (defun ai-code-backends-infra-mistty--install-session-keymaps ()
   "Layer AI Code session shortcuts over MisTTY's public terminal keymaps.
