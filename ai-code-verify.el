@@ -355,12 +355,13 @@ description, and CONTEXT is selected editor text or an Org subtree."
     "implementation as separate actions. If requested, provide a final "
     "assessment that distinguishes demonstrated behavior from uncertainty.")))
 
-(defun ai-code-verify--confirm-and-send (prompt &optional code-state)
+(defun ai-code-verify--confirm-and-send (prompt &optional code-state extra-rule)
   "Let the user edit the complete Verify PROMPT, then send if accepted.
 Always append mandatory read-only and original-source rules after editing.
 Cancellation does not send anything or update task or repository state.
 When CODE-STATE is supplied, reobserve that checkout after Compose and
-remember it in the invoking buffer only after the prompt is actually sent."
+remember it in the invoking buffer only after the prompt is actually sent.
+EXTRA-RULE, when non-nil, is also appended after editing."
   (let* ((origin (current-buffer))
          current
          (sent
@@ -381,6 +382,7 @@ remember it in the invoking buffer only after the prompt is actually sent."
                                (unless (ai-code-verify--same-code-state-p code-state current)
                                  "Code changed while Compose was open, or its identity is unavailable.\n")
                                (ai-code-verify--code-state-text current)))
+                     extra-rule
                      ai-code-verify--mandatory-read-only-suffix
                      ai-code-verify--mandatory-source-rule)))))
     ;; Sending selects the session window, so store in the invoking buffer.
@@ -429,6 +431,75 @@ without changing code, PR metadata, or Org task state."
        (ai-code-verify--prompt target-scope requirements context)
        (when (eq target 'branch)
          (ai-code-verify--capture-code-state (ai-code--git-root)))))))
+
+(defconst ai-code-verify--mandatory-deployment-rule
+  (concat
+   "\n\nDEPLOYMENT VERIFICATION RULE (mandatory): Focus on the actual "
+   "deployment of the requested change in the user-selected environment. "
+   "If the change or environment is ambiguous, ask before probing. "
+   "Report three independent findings with timestamps and source links:\n"
+   "1. Merge status: verify from authoritative PR or repository metadata "
+   "whether the change is merged; identify the target branch and merged "
+   "revision, accounting for squash or rebase merges.\n"
+   "2. Deployment status: trace the merged change to the deployed revision "
+   "or artifact using release, rollout, deployment or runtime version "
+   "evidence for the specified environment. Check for partial rollout, "
+   "rollback or mixed versions. A merge, green CI or a successful build "
+   "alone is not proof of deployment.\n"
+   "3. Runtime behavior: trace original human requirements and compare "
+   "expected behavior with actual environment-specific observations "
+   "(for example safe requests, logs, metrics or existing test results). "
+   "Do not attribute behavior to the change without evidence of its "
+   "deployment. Cite the environment, revision, time, checks and results; "
+   "distinguish observed facts from inference. Mark missing evidence or "
+   "inaccessible checks UNVERIFIED, not PASS.\n"
+   "Use read-only, non-destructive checks only. Never merge, deploy, "
+   "redeploy, roll back, modify infrastructure or change remote data. "
+   "Do not probe production or access sensitive data without explicit "
+   "permission; never run load tests in this workflow. Redact secrets "
+   "and ask for missing access or evidence instead of guessing. "
+   "Continue the verification as a discussion, not an automatic release gate.")
+  "Deployment-specific evidence and safety rules for Verify.")
+
+;;;###autoload
+(defun ai-code-verify-deployment (&optional initial-url)
+  "Discuss deployment verification of a PR or change in a target environment.
+INITIAL-URL is the optional default for the change URL.  Reuse selected
+requirements or the enclosing Org task section, the Verify Compose
+flow and its optional result summary.  Do not perform deployment actions."
+  (interactive)
+  (let* ((ai-code--org-summary-anchor nil)
+         (context (ai-code-verify--requirement-context t))
+         (url (ai-code-verify--read-change-url initial-url))
+         (environment (ai-code-verify--read-optional
+                       "Target deployment environment / hosts: ")))
+    (unless environment
+      (user-error "Provide the target deployment environment or hosts"))
+    (ai-code-with-prompt-policy (:org-summary t)
+      (ai-code-verify--confirm-and-send
+       (concat
+        "Verify the deployment, not just the implementation.\n\n"
+        (ai-code-verify--prompt
+         (concat
+          "PR or change URL: " url "\n"
+          "Target environment: " environment "\n"
+          "Inspect merge metadata using "
+          (pcase ai-code-default-review-source
+            ('github-mcp "GitHub MCP")
+            ('gh-cli "gh CLI")
+            (_ "GitHub MCP or gh CLI"))
+          " when available. Use the actual merged and deployed revisions.")
+         nil context)
+        ai-code-verify--mandatory-deployment-rule)
+       nil ai-code-verify--mandatory-deployment-rule))))
+
+(defun ai-code-verify--read-change-url (initial-url)
+  "Read a required change URL, defaulting to INITIAL-URL."
+  (let ((url (string-trim
+              (or (ai-code-read-string "PR or change URL: " initial-url) ""))))
+    (when (string-empty-p url)
+      (user-error "Provide a PR or change URL"))
+    url))
 
 (defun ai-code-verify--document-prompt (file environment context documents)
   "Build a prompt asking the AI to write and run a deployment verification doc.
