@@ -2138,12 +2138,21 @@ TASK-FILE and SOURCE-BUFFER preserve file-to-session binding."
              (ai-code-backends-infra--cleanup-failed-launch cleanup-fn)
              (signal (car err) (cdr err)))))
          (new-buffer (car buffer-and-process))
-         (process (cdr buffer-and-process)))
-    (puthash session-key process process-table)
-    ;; Wait for initialization before checking process status
-    (sleep-for ai-code-backends-infra-terminal-initialization-delay)
-    ;; Check if process is still alive after initialization delay
-    (if (and process (process-live-p process))
+         (process (cdr buffer-and-process))
+         started)
+    (unwind-protect
+        (progn
+          (puthash session-key process process-table)
+          (sleep-for ai-code-backends-infra-terminal-initialization-delay)
+          (setq started (and process (process-live-p process))))
+      ;; Roll back a failed pre-display before startup diagnostics are shown.
+      (when-let* (((processp process))
+                  (restore-window
+                   (process-get process 'ai-code-backends-infra--restore-startup-window)))
+        (process-put process 'ai-code-backends-infra--restore-startup-window nil)
+        (unless started
+          (funcall restore-window))))
+    (if started
         (progn
           (ai-code-backends-infra--finalize-started-session
            new-buffer
