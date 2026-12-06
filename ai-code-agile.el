@@ -356,8 +356,30 @@
            :description "Introduce a new hierarchy to clarify different responsibilities and support future extension."))
   "Catalog of refactoring techniques curated from Martin Fowler's \"Refactoring\".")
 
+;; Inspired by Martin Fowler, Fragments: December 5 (2026), and
+;; Kristen Maevyn, The Decoherence Trap (2026):
+;; https://martinfowler.com/fragments/2026-12-05.html
+;; https://maevyn.codes/decoherence
+(defconst ai-code--architectural-coherence-guidance
+  (concat
+   "Assess architectural coherence and future change cost, not just code size. "
+   "Within the requested scope, look for competing models of the same concept, "
+   "duplicate state ownership, translation layers, conflicting conventions, "
+   "cross-boundary coupling, and unfinished migrations. Trace relevant callers, "
+   "dependencies, and tests to establish concrete evidence. "
+   "Consult relevant existing project guidance, including architecture "
+   "guardrails, domain vocabulary, and test context in .ai.code.files/architecture/ "
+   "when available within the selected scope and revision. Check it against "
+   "actual code; report discrepancies rather than assuming the documents are current. "
+   "Distinguish intentional differences and necessary compatibility from "
+   "accidental divergence. Prefer reuse, consolidation, or completing a migration "
+   "over new mechanisms, but do not force uniformity or speculative abstraction. "
+   "Balance the cost and risk of refactoring against the future change cost; "
+   "no change may be the best outcome.")
+  "Shared architectural coherence lens for refactoring discussions.")
+
 (defconst ai-code--refactoring-suggestion-default-instruction
-  "Analyze the code context below. Identify potential refactoring opportunities (e.g., complexity, duplication, clarity) and make the code easy to understand. Do not change code logic. Suggest the most impactful refactoring technique and explain why."
+  "Analyze the code context below. Identify potential refactoring opportunities (e.g., complexity, duplication, clarity) and make the code easy to understand. Do not change code logic. Suggest the most impactful refactoring technique and explain why. Consider architectural coherence: prefer existing mechanisms and consistent domain concepts when they fit."
   "Default instruction for refactoring suggestion prompts.")
 
 (defconst ai-code--refactoring-suggestion-default-label
@@ -369,7 +391,14 @@
     ("Improve readability and testability" . "Analyze the code context below. Focus on making the code easier to understand, improving readability, and increasing testability. Do not change code logic. Suggest the most impactful refactoring technique and explain why.")
     ("Reduce complexity" . "Analyze the code context below. Focus on reducing complexity and simplifying control flow. Do not change code logic. Suggest the most impactful refactoring technique and explain why.")
     ("Remove duplication" . "Analyze the code context below. Focus on removing duplication and consolidating repeated logic. Do not change code logic. Suggest the most impactful refactoring technique and explain why.")
-    ("Clarify naming and responsibilities" . "Analyze the code context below. Focus on clarifying naming and separating responsibilities more cleanly. Do not change code logic. Suggest the most impactful refactoring technique and explain why."))
+    ("Clarify naming and responsibilities" . "Analyze the code context below. Focus on clarifying naming and separating responsibilities more cleanly. Do not change code logic. Suggest the most impactful refactoring technique and explain why.")
+    ("Improve architectural coherence" .
+     ,(concat ai-code--architectural-coherence-guidance
+              " Identify up to three consequential findings with file and symbol "
+              "references, affected behavior, and the cost of maintaining the "
+              "competing models. Recommend one small, independently verifiable "
+              "next step, including risks and relevant tests, or explain why "
+              "no change is warranted. Discuss only; do not edit code.")))
   "Preset refactoring suggestion prompts keyed by short description.")
 
 (defun ai-code--read-refactoring-suggestion-instruction ()
@@ -506,7 +535,9 @@ otherwise falls back to absolute paths."
 (defconst ai-code--refactoring-code-change-boundaries
   (concat
    "Preserve existing behavior. Make only the requested refactoring. "
-   "Avoid unrelated cleanup, feature changes, or broad rewrites.")
+   "Avoid unrelated cleanup, feature changes, or broad rewrites. "
+   "Prefer reusing existing mechanisms within the requested scope; "
+   "report wider architectural issues separately instead of fixing them unasked.")
   "Boundaries for structured refactoring code-change briefs.")
 
 (defun ai-code--agile-current-scope-string (&optional function-name file-info)
@@ -669,7 +700,7 @@ If TDD-MODE is non-nil, adds TDD constraints to the prompt."
                 ;; Get the main instruction from the user
                  (user-instruction (ai-code--read-refactoring-suggestion-instruction))
                  ;; Add TDD constraint if in TDD mode
-                 (tdd-constraint (if tdd-mode " Ensure all tests still pass after refactoring." ""))
+                 (tdd-constraint (if tdd-mode " Identify the tests that would verify behavior after refactoring." ""))
                  ;; Add file information to context
                  (file-info (ai-code--refactoring-context-files-string context))
                  ;; Construct the prompt using user input and context
@@ -678,13 +709,17 @@ If TDD-MODE is non-nil, adds TDD constraints to the prompt."
                               context-info
                               file-info
                              code-snippet))
-        (prompt (concat base-prompt tdd-constraint))
+        (prompt (concat base-prompt tdd-constraint
+                         "\nDiscuss only: do not edit code or run mutating commands "
+                         "until the user approves."))
         (message-suffix (if tdd-mode " during TDD refactor stage" "")))
     ;; Send the prompt using the ai-code--insert-prompt function
-    (when (ai-code--insert-prompt prompt)
+    ;; Execution suffixes would contradict a suggestion-only request.
+    (ai-code-with-prompt-policy ()
+      (when (ai-code--insert-prompt prompt)
       ;; Inform the user
       (message "Requesting refactoring suggestion from AI Code Interface%s. If you are happy with the suggestion, use 'go ahead' to accept the change"
-               message-suffix))))
+                 message-suffix)))))
 
 (defconst ai-code--value-simplification-discussion
   (concat
@@ -692,6 +727,7 @@ If TDD-MODE is non-nil, adds TDD constraints to the prompt."
    "Start with a bounded search of the relevant diff or topic, then inspect "
    "callers, tests, and documented constraints as needed. Do not read the "
    "entire repository or paste a large diff into the response. "
+   ai-code--architectural-coherence-guidance " "
    "Briefly identify one consequential source of complexity with file/line "
    "evidence, distinguish code facts from guesses about business intent, "
    "and identify affected core paths and behavior that may need protection. "
