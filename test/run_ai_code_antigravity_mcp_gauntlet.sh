@@ -56,7 +56,7 @@ run_focused_tests() {
     -l "$source_dir/test_ai-code-mcp-agent.el" \
     -l "$source_dir/test_ai-code-mcp-http-server.el" \
     --eval '(ert-run-tests-batch-and-exit
-             "\\`\\(ai-code-test-antigravity-cli-start\\|ai-code-test-mcp-agent-\\(antigravity\\|enables-antigravity\\|kill-emacs-hook\\|skips-remote\\)\\|ai-code-test-mcp-http-server-scopes-modern-protocol-opt-out\\|test-ai-code-backends-infra-\\(create-new-session-cleans-\\|start-cli-session-\\(skips\\|runs\\)-prepare-launch\\)\\)")'
+             "\\`\\(ai-code-test-antigravity-cli-start\\|ai-code-test-mcp-agent-\\(antigravity\\|enables-antigravity\\|kill-emacs-hook\\|skips-remote\\)\\|ai-code-test-mcp-http-server-discovers-modern-protocol-over-socket\\|test-ai-code-backends-infra-\\(create-new-session-cleans-\\|start-cli-session-\\(skips\\|runs\\)-prepare-launch\\)\\)")'
 }
 
 run_byte_compile_gate() {
@@ -267,9 +267,9 @@ run_mutant "omit the Bearer authorization scheme" \
 run_mutant "omit the --add-dir flag for Antigravity" \
   "ai-code-mcp-agent.el" \
   's/\Q(append argv (list "--add-dir" config-dir))\E/argv/'
-run_mutant "ignore the session modern-protocol opt-out" \
-  "ai-code-mcp-http-server.el" \
-  's/\Q(not (ai-code-mcp-http-server--modern-protocol-enabled-p context))\E/nil/'
+run_mutant "skip deleting Antigravity temporary config directories" \
+  "ai-code-mcp-agent.el" \
+  's/\Q(delete-directory path t)\E/nil/'
 run_mutant "skip cleanup on terminal startup failures" \
   "ai-code-backends-infra.el" \
   's/\Q(ai-code-backends-infra--cleanup-failed-launch cleanup-fn)\E/nil/g'
