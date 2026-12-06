@@ -589,11 +589,15 @@ code evolution and the reasoning behind changes."
          (code-sample (if has-region
                           (concat "Selected code:\n```\n" region-text "\n```\n\n")
                         ""))
-         (default-analysis "Please provide the following analysis:\n1. Code evolution patterns and timeline\n2. Key changes and their purpose\n3. Potential design decisions and thought processes\n4. Possible refactoring or improvement opportunities\n5. Insights about code architecture or design")
-         (analysis-instructions (ai-code-read-string "Analysis instructions: " default-analysis))
-         (prompt (format "Analyze the Git commit history for this code:\n\n%s%s%sCommit history information:\n```\n%s\n```\n\n%s"
-                         context files-context-string code-sample blame-output analysis-instructions)))
-    (ai-code--insert-prompt prompt))))
+         (default-analysis "Please provide the following analysis:\n1. Code evolution patterns and timeline\n2. Key changes and their purpose\n3. Potential design decisions and thought processes\n4. Possible refactoring or improvement opportunities\n5. Insights about code architecture or design"))
+    (ai-code--confirm-and-send
+     "Analysis instructions: "
+     default-analysis
+     :after-edit
+     (lambda (analysis-instructions)
+       (format "Analyze the Git commit history for this code:\n\n%s%s%sCommit history information:\n```\n%s\n```\n\n%s"
+               context files-context-string code-sample
+               blame-output analysis-instructions))))))
 
 (defun ai-code--ensure-git-log (git-root repo-name keyword)
   "Fetch commits from the last X months under GIT-ROOT for REPO-NAME.
@@ -657,10 +661,13 @@ optionally a keyword, generate the log, save it to
   (let* ((git-root (ai-code--validate-git-repository))
          (repo-name (file-name-nondirectory (directory-file-name git-root)))
          (keyword (ai-code-read-string "Optional: Keyword to filter commits (leave empty for no filter): "))
-         (default-analysis (ai-code--default-log-analysis-instructions keyword))
-         (analysis-instructions (ai-code-read-string "Analysis instructions for repository log: " default-analysis))
-         (prompt (ai-code--build-log-prompt repo-name analysis-instructions)))
-    (ai-code--insert-prompt prompt)))
+         (default-analysis (ai-code--default-log-analysis-instructions keyword)))
+    (ai-code--confirm-and-send
+     "Analysis instructions for repository log: "
+     default-analysis
+     :after-edit
+     (lambda (analysis-instructions)
+       (ai-code--build-log-prompt repo-name analysis-instructions)))))
 
 ;;;###autoload
 (defun ai-code-magit-blame-or-log-analyze (&optional arg)
