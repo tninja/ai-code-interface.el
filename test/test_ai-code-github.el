@@ -87,7 +87,9 @@ Return (CAPTURED-PROMPT DIFF-CALLED)."
                           "confidence"
                           "Pre-existing"
                           "needs confirmation"
-                          "no actionable findings"))
+                          "no actionable findings"
+                          "prior findings" "same PR" "old and current base/head"
+                          "affected paths" "full review" "historical evidence"))
         (should (string-match-p (regexp-quote required) prompt)))
       (should (string-match-p
                (regexp-quote "https://github.com/acme/demo/pull/123")
