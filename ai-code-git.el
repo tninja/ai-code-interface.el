@@ -589,15 +589,19 @@ code evolution and the reasoning behind changes."
          (code-sample (if has-region
                           (concat "Selected code:\n```\n" region-text "\n```\n\n")
                         ""))
-         (default-analysis "Please provide the following analysis:\n1. Code evolution patterns and timeline\n2. Key changes and their purpose\n3. Potential design decisions and thought processes\n4. Possible refactoring or improvement opportunities\n5. Insights about code architecture or design"))
-    (ai-code--confirm-and-send
-     "Analysis instructions: "
-     default-analysis
-     :after-edit
-     (lambda (analysis-instructions)
-       (format "Analyze the Git commit history for this code:\n\n%s%s%sCommit history information:\n```\n%s\n```\n\n%s"
-               context files-context-string code-sample
-               blame-output analysis-instructions))))))
+         (default-analysis "Please provide the following analysis:\n1. Code evolution patterns and timeline\n2. Key changes and their purpose\n3. Potential design decisions and thought processes\n4. Possible refactoring or improvement opportunities\n5. Insights about code architecture or design")
+         (build-prompt
+          (lambda (analysis-instructions)
+            (format "Analyze the Git commit history for this code:\n\n%s%s%sCommit history information:\n```\n%s\n```\n\n%s"
+                    context files-context-string code-sample
+                    blame-output analysis-instructions))))
+    ;; Compose edits the complete prompt, blame output included; without
+    ;; compose, edit only the instructions to keep blame out of the minibuffer.
+    (if ai-code-use-compose-buffer
+        (ai-code--confirm-and-send "Edit analysis prompt: "
+                                   (funcall build-prompt default-analysis))
+      (ai-code--confirm-and-send "Analysis instructions: " default-analysis
+                                 :after-edit build-prompt)))))
 
 (defun ai-code--ensure-git-log (git-root repo-name keyword)
   "Fetch commits from the last X months under GIT-ROOT for REPO-NAME.

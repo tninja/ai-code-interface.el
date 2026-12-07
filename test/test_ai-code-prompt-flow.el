@@ -334,7 +334,7 @@ Return the editor preview, final prompt, edit count and suffix count."
     (ai-code-magit-log-analyze)))
 
 (ert-deftest ai-code-flow-test-git-analysis-prompts-edit-once-and-preserve-context ()
-  "Blame and log analysis edit instructions once and wrap context after edit."
+  "Blame and log analysis open compose once and keep their context."
   (dolist (spec '((ai-code-flow-test--git-blame-analyze . "Commit history information:")
                   (ai-code-flow-test--git-log-analyze . "The detailed Git log content")))
     (let ((flow (car spec))
@@ -351,13 +351,31 @@ Return the editor preview, final prompt, edit count and suffix count."
                                        flow label)))
                    ""))
                 ((symbol-function 'ai-code-compose-read)
-                 (lambda (&rest _) (cl-incf edits) "Edited\nanalysis\ninstructions"))
+                 (lambda (_label initial &rest _)
+                   (cl-incf edits)
+                   (concat initial "\nEdited\nanalysis\ninstructions")))
                 ((symbol-function 'ai-code--get-ai-code-prompt-file-path) (lambda () nil))
                 ((symbol-function 'ai-code--send-prompt) (lambda (text) (setq sent text))))
         (with-temp-buffer (funcall flow)))
       (should (equal (list flow edits) (list flow 1)))
       (should (string-match-p (regexp-quote expected-wrapper) sent))
       (should (string-match-p "Edited\nanalysis\ninstructions" sent)))))
+
+(ert-deftest ai-code-flow-test-git-blame-compose-shows-complete-prompt ()
+  "With compose enabled, blame analysis edits the prompt including blame output."
+  (let ((ai-code-use-compose-buffer t)
+        (ai-code-prompt-preprocess-filepaths nil)
+        (ai-code-prompt-suffix-functions nil)
+        (ai-code--suppress-org-summary-prompt t)
+        composed sent)
+    (cl-letf (((symbol-function 'ai-code-compose-read)
+               (lambda (_label initial &rest _) (setq composed initial) "Trimmed\nblame\nprompt"))
+              ((symbol-function 'ai-code--get-ai-code-prompt-file-path) (lambda () nil))
+              ((symbol-function 'ai-code--send-prompt) (lambda (text) (setq sent text))))
+      (with-temp-buffer (ai-code-flow-test--git-blame-analyze)))
+    (should (string-match-p "abc1234 (Alice" composed))
+    (should (string-match-p "Please provide the following analysis:" composed))
+    (should (equal sent "Trimmed\nblame\nprompt\n"))))
 
 (ert-deftest ai-code-flow-test-git-analysis-cancel-sends-nothing ()
   "Cancelling blame or log analysis compose skips sending and history."
