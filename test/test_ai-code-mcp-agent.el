@@ -382,8 +382,8 @@
           (let ((context
                  (ai-code-mcp-get-session-context
                   (plist-get launch :mcp-session-id))))
-            (should (ai-code-mcp-http-server--modern-protocol-enabled-p
-                     context)))
+            (should (eq 'antigravity (plist-get context :backend)))
+            (should (equal secret (plist-get context :token))))
           (funcall (plist-get launch :cleanup-fn))
           (funcall (plist-get launch :cleanup-fn))
           (setq launch nil)
@@ -510,6 +510,62 @@
       (when (and created-dir (file-directory-p created-dir))
         (delete-directory created-dir t))
       (delete-directory working-dir t))))
+
+(ert-deftest ai-code-test-mcp-agent-antigravity-cleanup-retries-temp-dir-deletion ()
+  "Antigravity cleanup should retry temp dir deletion after a transient failure."
+  (let* ((ai-code-mcp-agent-enabled-backends '(antigravity))
+         (ai-code-mcp-agent--active-cleanups (make-hash-table :test 'equal))
+         (ai-code-mcp--sessions (make-hash-table :test 'equal))
+         (working-dir (make-temp-file "ai-code-mcp-antigravity-retry-" t))
+         (delete-attempts 0)
+         (unregister-count 0)
+         (real-delete-directory (symbol-function 'delete-directory))
+         launch
+         config-dir)
+    (unwind-protect
+        (cl-letf (((symbol-function 'ai-code-mcp-builtins-setup) #'ignore)
+                  ((symbol-function 'ai-code-mcp-http-server-ensure)
+                   (lambda () 8765))
+                  ((symbol-function 'ai-code-mcp-http-server-stop) #'ignore)
+                  ((symbol-function 'ai-code-mcp-agent--make-session-id)
+                   (lambda (_backend) "antigravity-retry-session"))
+                  ((symbol-function 'ai-code-mcp-unregister-session)
+                   (lambda (_session-id)
+                     (cl-incf unregister-count))))
+          (setq launch
+                (ai-code-mcp-agent-prepare-launch
+                 'antigravity working-dir '("agy"))
+                config-dir (ai-code-test-mcp-agent--antigravity-add-dir launch))
+          (should (file-directory-p config-dir))
+          (cl-letf (((symbol-function 'delete-directory)
+                     (lambda (directory &optional recursive trash)
+                       (if (equal (directory-file-name directory)
+                                  (directory-file-name config-dir))
+                           (progn
+                             (cl-incf delete-attempts)
+                             (if (= delete-attempts 1)
+                                 (signal 'file-error
+                                         (list "Transient deletion failure"
+                                               directory))
+                               (funcall real-delete-directory
+                                        directory recursive trash)))
+                         (funcall real-delete-directory
+                                  directory recursive trash))))
+                    ((symbol-function 'display-warning) #'ignore))
+            (let ((cleanup-fn (plist-get launch :cleanup-fn)))
+              (funcall cleanup-fn)
+              (should (file-directory-p config-dir))
+              (should (= unregister-count 1))
+              (should (= 1 (hash-table-count ai-code-mcp-agent--active-cleanups)))
+              (funcall cleanup-fn)
+              (should-not (file-exists-p config-dir))
+              (should (= delete-attempts 2))
+              (should (= unregister-count 1))
+              (should (zerop (hash-table-count ai-code-mcp-agent--active-cleanups))))))
+      (when (and config-dir (file-directory-p config-dir))
+        (funcall real-delete-directory config-dir t))
+      (when (file-directory-p working-dir)
+        (funcall real-delete-directory working-dir t)))))
 
 (ert-deftest ai-code-test-mcp-agent-kill-emacs-hook-cleans-active-sessions ()
   "The `kill-emacs-hook' handler should clean up active Antigravity temp dirs."

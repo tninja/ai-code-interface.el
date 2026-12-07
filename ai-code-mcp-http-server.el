@@ -327,7 +327,7 @@ When NO-RENEW is non-nil, do not extend the session's token expiry yet."
           (unless envelope-error
             (if modern
                 (ai-code-mcp-http-server--modern-transport-error
-                 method params request context)
+                 method params request)
               (ai-code-mcp-http-server--legacy-transport-error
                method request context)))))
     (cond
@@ -384,8 +384,8 @@ When NO-RENEW is non-nil, do not extend the session's token expiry yet."
         (equal body-version ai-code-mcp--modern-protocol-version))))
 
 (defun ai-code-mcp-http-server--modern-transport-error
-    (method params request context)
-  "Return a modern transport error for METHOD, PARAMS, REQUEST, and CONTEXT."
+    (method params request)
+  "Return a modern transport error for METHOD, PARAMS, and REQUEST."
   (let* ((headers (plist-get request :headers))
          (header-version (cdr (assoc "mcp-protocol-version" headers)))
          (header-method (cdr (assoc "mcp-method" headers)))
@@ -404,11 +404,6 @@ When NO-RENEW is non-nil, do not extend the session's token expiry yet."
          (requires-name
           (member method '("tools/call" "resources/read" "prompts/get"))))
     (cond
-     ((not (ai-code-mcp-http-server--modern-protocol-enabled-p context))
-      (list :code -32022
-            :message "Unsupported protocol version"
-            :data `((supported . [])
-                    (requested . ,(or body-version header-version)))))
      ((or (null version-entry) (not (stringp body-version))
           (null capabilities-entry))
       (list :code -32602
@@ -430,11 +425,6 @@ When NO-RENEW is non-nil, do not extend the session's token expiry yet."
                        body-name)))
       (list :code -32020
             :message "Header mismatch: Mcp-Name")))))
-
-(defun ai-code-mcp-http-server--modern-protocol-enabled-p (context)
-  "Return whether CONTEXT permits the stateless modern MCP protocol."
-  (or (not (plist-member context :modern-protocol-enabled))
-      (plist-get context :modern-protocol-enabled)))
 
 (defun ai-code-mcp-http-server--decode-header-value (value)
   "Decode modern MCP header VALUE, including its Base64 sentinel form."

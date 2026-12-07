@@ -153,8 +153,7 @@ Skip local MCP injection when BACKEND is disabled or WORKING-DIR is remote."
               (let ((cleanup-fn
                      (ai-code-mcp-agent--make-cleanup-function
                       session-id
-                      (plist-get launch-metadata :runtime-files)
-                      (plist-get launch-metadata :runtime-cleanup-functions))))
+                      (plist-get launch-metadata :runtime-paths))))
                 (puthash session-id cleanup-fn ai-code-mcp-agent--active-cleanups)
                 (list :argv (plist-get launch-metadata :argv)
                       :env-vars
@@ -173,46 +172,52 @@ Skip local MCP injection when BACKEND is disabled or WORKING-DIR is remote."
           session-id launch-metadata server-was-live)
          (signal (car err) (cdr err)))))))
 
-(defun ai-code-mcp-agent--make-cleanup-function
-    (session-id runtime-files &optional runtime-cleanup-functions)
-  "Return a repeat-safe cleanup function for SESSION-ID and runtime resources.
-RUNTIME-FILES are removed and RUNTIME-CLEANUP-FUNCTIONS are called.  Failed
-resource cleanup is retried; session unregistration occurs at most once."
-  (let ((remaining-files (copy-sequence runtime-files))
-        (remaining-cleanups (copy-sequence runtime-cleanup-functions))
+(defun ai-code-mcp-agent--delete-runtime-path (path)
+  "Delete temporary MCP runtime PATH, whether file or directory.
+Return non-nil when PATH is removed or already absent, or nil on error."
+  (if (not (stringp path))
+      t
+    (condition-case err
+        (progn
+          (cond
+           ((file-symlink-p path)
+            (delete-file path))
+           ((file-directory-p path)
+            (delete-directory path t))
+           ((file-exists-p path)
+            (delete-file path)))
+          t)
+      (error
+       (display-warning
+        'ai-code-mcp-agent
+        (format "Failed to delete MCP runtime path %s: %s"
+                path (error-message-string err)))
+       nil))))
+
+(defun ai-code-mcp-agent--delete-runtime-paths (paths)
+  "Delete temporary MCP runtime PATHS and return any that failed."
+  (let (failed-paths)
+    (dolist (path paths)
+      (unless (ai-code-mcp-agent--delete-runtime-path path)
+        (push path failed-paths)))
+    (nreverse failed-paths)))
+
+(defun ai-code-mcp-agent--make-cleanup-function (session-id runtime-paths)
+  "Return a repeat-safe cleanup function for SESSION-ID and RUNTIME-PATHS.
+Each entry in RUNTIME-PATHS may be a temporary file or directory.  Failed
+deletions are retried on subsequent calls; session unregistration occurs at
+most once."
+  (let ((remaining-paths (copy-sequence runtime-paths))
         (unregistered nil))
     (lambda ()
-      (let (failed-files failed-cleanups)
-        (dolist (path remaining-files)
-          (when (stringp path)
-            (condition-case err
-                (when (file-exists-p path)
-                  (delete-file path))
-              (error
-               (push path failed-files)
-               (display-warning
-                'ai-code-mcp-agent
-                (format "Failed to delete runtime file %s: %s"
-                        path (error-message-string err)))))))
-        (dolist (cleanup remaining-cleanups)
-          (condition-case err
-              (funcall cleanup)
-            (error
-             (push cleanup failed-cleanups)
-             (display-warning
-              'ai-code-mcp-agent
-              (format "Failed to clean up an MCP runtime resource: %s"
-                      (error-message-string err))))))
-        (setq remaining-files (nreverse failed-files)
-              remaining-cleanups (nreverse failed-cleanups)))
+      (setq remaining-paths
+            (ai-code-mcp-agent--delete-runtime-paths remaining-paths))
       (unless unregistered
         (ai-code-mcp-unregister-session session-id)
         (setq unregistered t)
         (when (zerop (ai-code-mcp-session-count))
           (ai-code-mcp-http-server-stop)))
-      (when (and unregistered
-                 (null remaining-files)
-                 (null remaining-cleanups))
+      (when (and unregistered (null remaining-paths))
         (remhash session-id ai-code-mcp-agent--active-cleanups)))))
 
 (defun ai-code-mcp-agent--cleanup-all-sessions ()
@@ -303,20 +308,16 @@ MCP headers and instead receive a private per-session config directory."
     ('claude-code
      (let ((config-file (ai-code-mcp-agent--claude-code-config-file url token-env-var)))
        (list :argv (append argv (list "--mcp-config" config-file))
-             :runtime-files (list config-file))))
+             :runtime-paths (list config-file))))
     ('pi
      (let ((extension-file
             (ai-code-mcp-agent--pi-extension-file url token-env-var)))
        (list :argv (append argv (list "--extension" extension-file))
-             :runtime-files (list extension-file))))
+             :runtime-paths (list extension-file))))
     ('antigravity
      (let ((config-dir (ai-code-mcp-agent--antigravity-config-dir url token)))
-       (list
-        :argv (append argv (list "--add-dir" config-dir))
-        :runtime-cleanup-functions
-        (list (lambda ()
-                (when (file-directory-p config-dir)
-                  (delete-directory config-dir t)))))))
+       (list :argv (append argv (list "--add-dir" config-dir))
+             :runtime-paths (list config-dir))))
     (_ (list :argv argv))))
 
 (defun ai-code-mcp-agent--antigravity-config-json (url token)
@@ -377,23 +378,8 @@ workspace's `.agents/mcp_config.json'."
     (session-id launch-metadata server-was-live)
   "Discard failed SESSION-ID resources described by LAUNCH-METADATA.
 SERVER-WAS-LIVE records whether this launch started the shared HTTP server."
-  (dolist (path (plist-get launch-metadata :runtime-files))
-    (when (and (stringp path) (file-exists-p path))
-      (condition-case err
-          (delete-file path)
-        (error
-         (display-warning
-          'ai-code-mcp-agent
-          (format "Failed to discard MCP runtime file %s: %s"
-                  path (error-message-string err)))))))
-  (dolist (cleanup (plist-get launch-metadata :runtime-cleanup-functions))
-    (condition-case err
-        (funcall cleanup)
-      (error
-       (display-warning
-        'ai-code-mcp-agent
-        (format "Failed to discard an MCP runtime resource: %s"
-                (error-message-string err))))))
+  (ai-code-mcp-agent--delete-runtime-paths
+   (plist-get launch-metadata :runtime-paths))
   (when (ai-code-mcp-get-session-context session-id)
     (ai-code-mcp-unregister-session session-id))
   (when (and (not server-was-live)
