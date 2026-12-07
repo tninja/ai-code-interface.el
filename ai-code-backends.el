@@ -873,7 +873,7 @@ ACTION should be the symbol `install' or `uninstall'."
 Prompt for whether to install or uninstall first.
 When installing, if the backend defines an :install-skills property, use it:
   - string: run as a shell command via `compile'.
-  - symbol: call the function.
+  - symbol: call the function, interactively when it is a command.
 When uninstalling, if the backend defines an :uninstall-skills property,
 use it in the same way.  Otherwise, fall back to prompting the AI session
 to manage skills from a skills repository URL."
@@ -903,7 +903,9 @@ to manage skills from a skills repository URL."
           (compile handler)
           (message "Running skills %s for %s" noun label))
          ((and handler (symbolp handler) (fboundp handler))
-          (funcall handler)
+          (if (commandp handler)
+              (call-interactively handler)
+            (funcall handler))
           (message "Running skills %s for %s" noun label))
          ((and handler (symbolp handler) (not (fboundp handler)))
           (user-error "Backend '%s' declares %s function '%s' but it is not callable"

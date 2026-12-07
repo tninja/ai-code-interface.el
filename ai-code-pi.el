@@ -373,10 +373,11 @@ skills for WORKING-DIR."
 
 (defun ai-code-pi--focus-session-buffer (buffer)
   "Display and focus live Pi session BUFFER."
-  (when (buffer-live-p buffer)
-    (if-let* ((window (get-buffer-window buffer)))
-        (select-window window)
-      (ai-code-backends-infra--display-buffer-in-side-window buffer))))
+  (when-let* (((buffer-live-p buffer))
+              (window (or (get-buffer-window buffer)
+                          (ai-code-backends-infra--display-buffer-in-side-window
+                           buffer))))
+    (select-window window)))
 
 (defun ai-code-pi--live-project-sessions (&optional working-dir)
   "Return live Pi session buffers registered in `ai-code-pi--processes'.
@@ -690,6 +691,16 @@ When LOCAL is non-nil, pass `--local'."
             (if local "--local " "")
             (shell-quote-argument trimmed))))
 
+(defun ai-code-pi--run-package-command (subcommand source &optional local)
+  "Run Pi package SUBCOMMAND on SOURCE from the project root.
+When LOCAL is non-nil, pass `--local'.  Pi resolves `--local' settings
+from its working directory, so run from the session project root rather
+than the current buffer's directory."
+  (let ((command (ai-code-pi--package-command subcommand source local))
+        (default-directory (or (ai-code-pi--local-working-directory)
+                               default-directory)))
+    (compile command)))
+
 ;;;###autoload
 (defun ai-code-pi-install-skills (&optional source local)
   "Install a Pi package or skills repository SOURCE via `pi install'.
@@ -702,7 +713,7 @@ the package in `.pi/settings.json' instead of `~/.pi/agent/settings.json'."
                     (if local-p " locally" ""))
             nil nil ai-code-pi--default-skills-source)
            local-p)))
-  (compile (ai-code-pi--package-command "install" source local)))
+  (ai-code-pi--run-package-command "install" source local))
 
 ;;;###autoload
 (defun ai-code-pi-uninstall-skills (&optional source local)
@@ -717,7 +728,7 @@ With prefix argument LOCAL (or non-nil LOCAL), pass `--local' to update
                     (if local-p " (project-local)" ""))
             candidates nil nil nil nil (car candidates))
            local-p)))
-  (compile (ai-code-pi--package-command "remove" source local)))
+  (ai-code-pi--run-package-command "remove" source local))
 
 (provide 'ai-code-pi)
 

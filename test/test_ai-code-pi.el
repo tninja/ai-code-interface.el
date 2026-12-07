@@ -667,6 +667,43 @@
                           :type 'user-error)))
       (delete-directory root t))))
 
+(ert-deftest ai-code-test-pi-package-commands-run-from-project-root ()
+  "Pi package commands should run in the project root, where --local writes."
+  (let* ((root (file-name-as-directory (make-temp-file "ai-code-pi-pkg-root-" t)))
+         (sub (file-name-as-directory (expand-file-name "src/deep" root)))
+         dirs)
+    (unwind-protect
+        (progn
+          (make-directory sub t)
+          (with-temp-buffer
+            (setq default-directory sub)
+            (cl-letf (((symbol-function 'ai-code-pi--local-working-directory)
+                       (lambda () root))
+                      ((symbol-function 'compile)
+                       (lambda (_cmd) (push default-directory dirs))))
+              (ai-code-pi-install-skills "npm:foo" t)
+              (ai-code-pi-uninstall-skills "npm:foo" t)))
+          (should (equal dirs (list root root))))
+      (delete-directory root t))))
+
+(ert-deftest ai-code-test-pi-focus-selects-hidden-session-window ()
+  "Focusing a hidden Pi session selects it even when focus-on-open is nil."
+  (let ((session-buffer (generate-new-buffer " *pi[test-hidden-focus]*"))
+        (ai-code-backends-infra-focus-on-open nil))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (cl-letf (((symbol-function 'ai-code-backends-infra--show-buffer-in-side-window)
+                     (lambda (buffer)
+                       (let ((window (split-window)))
+                         (set-window-buffer window buffer)
+                         window)))
+                    ((symbol-function 'ai-code-backends-infra--sync-terminal-dimensions)
+                     #'ignore))
+            (ai-code-pi--focus-session-buffer session-buffer)
+            (should (eq (window-buffer (selected-window)) session-buffer))))
+      (kill-buffer session-buffer))))
+
 (provide 'test_ai-code-pi)
 
 ;;; test_ai-code-pi.el ends here

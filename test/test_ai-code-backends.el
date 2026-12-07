@@ -818,6 +818,26 @@
   (let ((widget (widget-convert (get 'ai-code-backends 'custom-type))))
     (should (widget-apply widget :match (default-value 'ai-code-backends)))))
 
+(ert-deftest test-ai-code-backends--skills-handler-runs-interactive-form ()
+  "Interactive skills handlers should read their own arguments and prefix."
+  (let ((received nil)
+        (ai-code-backends '((int-backend
+                             :label "Int Backend"
+                             :install-skills ai-code-test-interactive-skills-fn
+                             :uninstall-skills ai-code-test-interactive-skills-fn)))
+        (ai-code-selected-backend 'int-backend))
+    (cl-letf (((symbol-function 'ai-code-test-interactive-skills-fn)
+               (lambda (source local)
+                 (interactive (list (read-string "Source: ") current-prefix-arg))
+                 (push (list source local) received)))
+              ((symbol-function 'read-string) (lambda (&rest _) "npm:foo"))
+              ((symbol-function 'message) #'ignore))
+      (dolist (action '("install" "uninstall"))
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) action)))
+          (let ((current-prefix-arg '(4)))
+            (ai-code-install-backend-skills))))
+      (should (equal received '(("npm:foo" (4)) ("npm:foo" (4))))))))
+
 (provide 'test_ai-code-backends)
 
 ;;; test_ai-code-backends.el ends here
