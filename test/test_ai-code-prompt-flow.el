@@ -278,13 +278,23 @@ Return the editor preview, final prompt, edit count and suffix count."
   "Send a multi-line speech transcription."
   (ai-code--speech-to-text-send-prompt (current-buffer) "Spoken\nmulti-line\nrequest"))
 
+(defun ai-code-flow-test--run-test ()
+  "Run AI-assisted test runner with stubbed scope and file context."
+  (setq buffer-file-name "/tmp/project/service.py")
+  (cl-letf (((symbol-function 'ai-code--current-line-scope-context)
+             (lambda () (list :function-name "run")))
+            ((symbol-function 'ai-code--format-scope-context) (lambda (_ctx) ""))
+            ((symbol-function 'ai-code--get-context-files-string) (lambda () "")))
+    (ai-code--run-test-ai-assisted)))
+
 (ert-deftest ai-code-flow-test-self-confirmed-prompts-open-one-editor ()
   "Commands that confirm their complete prompt open compose exactly once."
   (dolist (flow '(ai-code-flow-test--flycheck-fix
                   ai-code-flow-test--send-region
                   ai-code-flow-test--search-notes
                   ai-code-flow-test--search-tasks
-                  ai-code-flow-test--speech))
+                  ai-code-flow-test--speech
+                  ai-code-flow-test--run-test))
     (let ((ai-code-use-compose-buffer t)
           (ai-code-prompt-preprocess-filepaths nil)
           (ai-code-prompt-suffix-functions nil)
@@ -303,6 +313,107 @@ Return the editor preview, final prompt, edit count and suffix count."
         (with-temp-buffer (funcall flow)))
       (should (equal (list flow edits) (list flow 1)))
       (should (equal (list flow sent) (list flow "Edited\ncomplete\nprompt\n"))))))
+
+(defun ai-code-flow-test--git-blame-analyze ()
+  "Run `ai-code-magit-blame-analyze' with stubbed buffer and git blame."
+  (insert "line 1\nline 2\n")
+  (setq buffer-file-name "/tmp/project/app.el")
+  (cl-letf (((symbol-function 'ai-code--validate-buffer-file) (lambda () t))
+            ((symbol-function 'use-region-p) (lambda () nil))
+            ((symbol-function 'process-file)
+             (lambda (_prog _infile _buf _display &rest _args)
+               (insert "abc1234 (Alice 2026-01-01 1) line 1\n")
+               0))
+            ((symbol-function 'ai-code--get-context-files-string) (lambda () "")))
+    (ai-code-magit-blame-analyze)))
+
+(defun ai-code-flow-test--git-log-analyze ()
+  "Run `ai-code-magit-log-analyze' with stubbed repository context."
+  (cl-letf (((symbol-function 'ai-code--validate-git-repository)
+             (lambda () "/tmp/project/")))
+    (ai-code-magit-log-analyze)))
+
+(ert-deftest ai-code-flow-test-git-analysis-prompts-edit-once-and-preserve-context ()
+  "Blame and log analysis open compose once and keep their context."
+  (dolist (spec '((ai-code-flow-test--git-blame-analyze . "Commit history information:")
+                  (ai-code-flow-test--git-log-analyze . "The detailed Git log content")))
+    (let ((flow (car spec))
+          (expected-wrapper (cdr spec))
+          (ai-code-use-compose-buffer t)
+          (ai-code-prompt-preprocess-filepaths nil)
+          (ai-code-prompt-suffix-functions nil)
+          (ai-code--suppress-org-summary-prompt t)
+          (edits 0) sent)
+      (cl-letf (((symbol-function 'ai-code-read-string)
+                 (lambda (label &optional initial _candidates)
+                   (when (ai-code--long-prompt-p initial)
+                     (ert-fail (format "%s edited long instructions in Helm/minibuffer: %s"
+                                       flow label)))
+                   ""))
+                ((symbol-function 'ai-code-compose-read)
+                 (lambda (_label initial &rest _)
+                   (cl-incf edits)
+                   (concat initial "\nEdited\nanalysis\ninstructions")))
+                ((symbol-function 'ai-code--get-ai-code-prompt-file-path) (lambda () nil))
+                ((symbol-function 'ai-code--send-prompt) (lambda (text) (setq sent text))))
+        (with-temp-buffer (funcall flow)))
+      (should (equal (list flow edits) (list flow 1)))
+      (should (string-match-p (regexp-quote expected-wrapper) sent))
+      (should (string-match-p "Edited\nanalysis\ninstructions" sent)))))
+
+(ert-deftest ai-code-flow-test-git-blame-compose-shows-complete-prompt ()
+  "With compose enabled, blame analysis edits the prompt including blame output."
+  (let ((ai-code-use-compose-buffer t)
+        (ai-code-prompt-preprocess-filepaths nil)
+        (ai-code-prompt-suffix-functions nil)
+        (ai-code--suppress-org-summary-prompt t)
+        composed sent)
+    (cl-letf (((symbol-function 'ai-code-compose-read)
+               (lambda (_label initial &rest _) (setq composed initial) "Trimmed\nblame\nprompt"))
+              ((symbol-function 'ai-code--get-ai-code-prompt-file-path) (lambda () nil))
+              ((symbol-function 'ai-code--send-prompt) (lambda (text) (setq sent text))))
+      (with-temp-buffer (ai-code-flow-test--git-blame-analyze)))
+    (should (string-match-p "abc1234 (Alice" composed))
+    (should (string-match-p "Please provide the following analysis:" composed))
+    (should (equal sent "Trimmed\nblame\nprompt\n"))))
+
+(ert-deftest ai-code-flow-test-git-analysis-cancel-sends-nothing ()
+  "Cancelling blame or log analysis compose skips sending and history."
+  (dolist (flow '(ai-code-flow-test--git-blame-analyze
+                  ai-code-flow-test--git-log-analyze))
+    (let ((ai-code-use-compose-buffer t))
+      (cl-letf (((symbol-function 'ai-code-read-string) (lambda (&rest _) ""))
+                ((symbol-function 'ai-code-compose-read) (lambda (&rest _) nil))
+                ((symbol-function 'ai-code--insert-prompt)
+                 (lambda (&rest _)
+                   (ert-fail (format "%s sent cancelled prompt" flow)))))
+        (with-temp-buffer (should-not (funcall flow)))))))
+
+(ert-deftest ai-code-flow-test-multiline-prompts-bypass-helm-when-compose-off ()
+  "With compose disabled, long multiline prompts use `read-string' not `ai-code-read-string'."
+  (dolist (flow '(ai-code-flow-test--run-test
+                  ai-code-flow-test--git-blame-analyze
+                  ai-code-flow-test--git-log-analyze))
+    (let ((ai-code-use-compose-buffer nil)
+          (ai-code-prompt-preprocess-filepaths nil)
+          (ai-code-prompt-suffix-functions nil)
+          (ai-code--suppress-org-summary-prompt t)
+          (plain-reads 0) sent)
+      (cl-letf (((symbol-function 'ai-code-read-string)
+                 (lambda (label &optional initial _candidates)
+                   (when (ai-code--long-prompt-p initial)
+                     (ert-fail (format "%s sent long prompt to ai-code-read-string: %s"
+                                       flow label)))
+                   ""))
+                ((symbol-function 'read-string)
+                 (lambda (_label &optional initial &rest _)
+                   (cl-incf plain-reads)
+                   initial))
+                ((symbol-function 'ai-code--get-ai-code-prompt-file-path) (lambda () nil))
+                ((symbol-function 'ai-code--send-prompt) (lambda (text) (setq sent text))))
+        (with-temp-buffer (funcall flow)))
+      (should (equal (list flow plain-reads) (list flow 1)))
+      (should sent))))
 
 (provide 'test_ai-code-prompt-flow)
 

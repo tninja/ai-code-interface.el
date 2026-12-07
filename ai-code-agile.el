@@ -1225,9 +1225,8 @@ to fix code."
             (format "Run the tests for the current file using appropriate test runner.%s%s%s"
                     scope-details
                     file-info
-                    error-handling-instruction))))
-         (prompt (ai-code-read-string "Send to AI: " initial-input)))
-    (ai-code--insert-prompt prompt)))
+                    error-handling-instruction)))))
+    (ai-code--confirm-and-send "Send to AI: " initial-input)))
 
 ;;;###autoload
 (defun ai-code-run-test ()
