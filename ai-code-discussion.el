@@ -42,6 +42,8 @@
 (declare-function org-roam-db-sync "org-roam-db" (&optional force))
 (declare-function ai-code-implement-todo
                   "ai-code-change" (arg &optional default-action))
+(declare-function ai-code--implement-todo--build-and-send-prompt
+                  "ai-code-change" (arg &optional default-action))
 
 (defvar ai-code--repo-context-info)
 (defvar org-roam-directory)
@@ -178,7 +180,10 @@ Argument ARG is the prefix argument."
     (let ((todo-info (when buffer-file-name
                        (ai-code--detect-todo-info (region-active-p)))))
       (if todo-info
-          (ai-code-implement-todo arg "Ask question")
+          (if ai-code--cross-validation-p
+              ;; Skip TODO/DONE editing actions for a comparison.
+              (ai-code--implement-todo--build-and-send-prompt arg "Ask question")
+            (ai-code-implement-todo arg "Ask question"))
         (let ((clipboard-context (when arg (ai-code--get-clipboard-text))))
           (ai-code--ask-question-file clipboard-context)))))))
 
