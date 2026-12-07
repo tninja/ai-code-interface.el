@@ -54,6 +54,15 @@ the terminal backend infrastructure.")
 (declare-function ai-code-backends-infra--submit-prompt
                   "ai-code-backends-infra" (buffer prompt &optional source-buffer))
 (declare-function ai-code-backends-infra--display-buffer-in-side-window "ai-code-backends-infra" (buffer))
+(declare-function ai-code-backends-infra-session-buffers "ai-code-backends-infra" ())
+(declare-function ai-code-session-get "ai-code-session" (id-or-buffer))
+(declare-function ai-code-session-metadata "ai-code-session" (session))
+
+(defvar ai-code--cross-validation-p nil
+  "Non-nil for an explicitly requested, one-shot read-only comparison.")
+
+(defvar ai-code--cross-validation-targets nil
+  "Intended recipient names for the current cross-validation history entry.")
 
 (cl-defstruct (ai-code-prompt-context
                (:constructor ai-code--make-prompt-context))
@@ -449,9 +458,11 @@ Only works when gptel package is installed, otherwise shows error message."
 
 (defun ai-code--insert-backend-label-drawer ()
   "Insert an Org drawer recording the current AI backend label."
-  (let ((label (condition-case nil
-                   (ai-code-current-backend-label)
-                (error "Unknown"))))
+  (let ((label (or (and ai-code--cross-validation-targets
+                        (mapconcat #'identity ai-code--cross-validation-targets ", "))
+                   (condition-case nil
+                       (ai-code-current-backend-label)
+                     (error "Unknown")))))
     (insert ":PROPERTIES:\n")
     (insert (format ":AGENT: %s\n" label))
     (insert ":END:\n")))
@@ -801,6 +812,93 @@ let the user choose the target section via `ai-code--org-select-section'."
                            (plist-get section :heading-line))
                     :end-line (plist-get section :end-line))))))))
 
+(defconst ai-code--cross-validation-read-only-rule
+  (concat "\n\nCROSS-VALIDATION (mandatory): Analyze independently; do not "
+          "consult the other agent's answer. Report findings, concrete evidence, "
+          "source links or file locations, and remaining uncertainty. "
+          "Do not modify source, tests, task files, Git state, PRs, or any "
+          "local or remote data. Do not post comments or apply fixes. "
+          "Use read-only, non-destructive checks; ask before anything "
+          "that would write or mutate state. Return the analysis in chat.")
+  "Read-only instruction appended after editing a cross-validation prompt.")
+
+(defun ai-code--cross-validation-candidates (root)
+  "Return live registered terminal sessions in ROOT not known to be busy.
+Status is advisory; the user must confirm the recipients are ready."
+  (cl-remove-if-not
+   (lambda (buffer)
+     (let* ((session (ai-code-session-get buffer))
+            (metadata (and session (ai-code-session-metadata session))))
+       (and session
+            (ai-code-backends-infra--session-buffer-matches-directory-p
+             buffer root)
+            (not (plist-get metadata :working))
+            (not (eq (plist-get metadata :attention) 'waiting)))))
+   (ai-code-backends-infra-session-buffers)))
+
+(defun ai-code--cross-validation-select (root)
+  "Select two distinct available sessions from ROOT."
+  (let* ((candidates (ai-code--cross-validation-candidates root))
+         (names (mapcar #'buffer-name candidates)))
+    (unless (cdr candidates)
+      (user-error "Start two idle terminal AI sessions in this worktree first"))
+    (let* ((first (completing-read "First comparison session: " names nil t))
+           (second (completing-read "Second comparison session: "
+                                    (remove first names) nil t))
+           (targets (list (cl-find first candidates :key #'buffer-name :test #'equal)
+                          (cl-find second candidates :key #'buffer-name :test #'equal))))
+      (unless (and (car targets) (cadr targets)
+                   (not (eq (car targets) (cadr targets))))
+        (user-error "Select two distinct AI sessions"))
+      targets)))
+
+(defun ai-code--cross-validation-submit (prompt targets root source)
+  "Submit identical PROMPT to TARGETS in ROOT, using SOURCE for context.
+Recheck readiness before each attempt.  Never select a window or retry.
+Return non-nil when at least one submission completes; report all outcomes."
+  (let (sent problems)
+    (dolist (buffer targets)
+      (let ((name (or (buffer-name buffer) "<closed session>")))
+        (condition-case err
+            (if (memq buffer (ai-code--cross-validation-candidates root))
+                (progn
+                  (ai-code-backends-infra--submit-prompt buffer prompt source)
+                  (push name sent))
+              (push (format "%s: unavailable or busy (not sent)" name) problems))
+          (error
+           (push (format "%s: submission not confirmed (%s)"
+                         name (error-message-string err))
+                 problems)))))
+    (let ((report (format "Cross-validation submitted to: %s%s"
+                          (if sent (mapconcat #'identity (nreverse sent) ", ") "none")
+                          (if problems
+                              (concat "; " (mapconcat #'identity
+                                                      (nreverse problems) "; "))
+                            ""))))
+      (if sent
+          (progn (message "%s" report) t)
+        (user-error "%s" report)))))
+
+(defun ai-code--cross-validation-send (prompt)
+  "Select two recipients and send the edited read-only PROMPT once to each."
+  (let* ((source (current-buffer))
+         (root (or (ai-code--session-project-root)
+                   (user-error "No current worktree")))
+         (targets (ai-code--cross-validation-select root))
+         (ai-code--cross-validation-targets (mapcar #'buffer-name targets)))
+    (when (y-or-n-p
+           (format "Send to %s? Confirm both are idle with empty inputs: "
+                   (mapconcat #'identity ai-code--cross-validation-targets ", ")))
+      (unless (cl-every (lambda (buffer)
+                          (memq buffer (ai-code--cross-validation-candidates root)))
+                        targets)
+        (user-error "A selected session is no longer available or idle"))
+      (ai-code-with-prompt-policy ()
+        (ai-code--write-prompt-to-file-and-send
+         (concat prompt ai-code--cross-validation-read-only-rule)
+         (lambda (final-prompt)
+           (ai-code--cross-validation-submit final-prompt targets root source)))))))
+
 (defun ai-code--insert-prompt (prompt-text &optional send-function)
   "Preprocess and insert PROMPT-TEXT into the AI prompt file.
 With compose enabled, edit the complete generated prompt before adding
@@ -808,16 +906,27 @@ notes, suffixes, or history, unless it was already edited for this send.
 SEND-FUNCTION selects an alternate transport.  Direct slash commands
 use the command path when no alternate transport is supplied."
   (when (and (not ai-code--prompt-already-edited)
-             (bound-and-true-p ai-code-use-compose-buffer))
+             (or ai-code--cross-validation-p
+                 (bound-and-true-p ai-code-use-compose-buffer)))
     (require 'ai-code-input)
-    (when (ai-code--long-prompt-p prompt-text)
-      (setq prompt-text (ai-code--read-prompt "Edit complete prompt: " prompt-text))))
+    (when (or ai-code--cross-validation-p (ai-code--long-prompt-p prompt-text))
+      (setq prompt-text
+            (if ai-code--cross-validation-p
+                (ai-code--read-prompt "Edit comparison prompt: " prompt-text t)
+              (ai-code--read-prompt "Edit complete prompt: " prompt-text)))))
   (when prompt-text
     (let ((processed-prompt (if ai-code-prompt-preprocess-filepaths
                                 (ai-code--preprocess-prompt-text prompt-text)
                               prompt-text)))
-      (if (and (not send-function) (ai-code--direct-command-p processed-prompt))
-          (ai-code--execute-command processed-prompt)
+      (cond
+       (ai-code--cross-validation-p
+        (unless (string-blank-p processed-prompt)
+          (when (or send-function (ai-code--direct-command-p processed-prompt))
+            (user-error "Cross-validation requires a read-only analysis prompt"))
+          (ai-code--cross-validation-send processed-prompt)))
+       ((and (not send-function) (ai-code--direct-command-p processed-prompt))
+        (ai-code--execute-command processed-prompt))
+       (t
         (let* ((append-summary-p (and (not ai-code--suppress-org-summary-prompt)
                                       (derived-mode-p 'org-mode)
                                       (ignore-errors (save-excursion (org-back-to-heading t) t))
@@ -839,7 +948,7 @@ use the command path when no alternate transport is supplied."
                   processed-prompt)))
           (if send-function
               (ai-code--write-prompt-to-file-and-send final-prompt send-function)
-            (ai-code--write-prompt-to-file-and-send final-prompt)))))))
+            (ai-code--write-prompt-to-file-and-send final-prompt))))))))
 
 ;; Define the AI Prompt Mode (derived from org-mode)
 ;;;###autoload
