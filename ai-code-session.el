@@ -339,7 +339,7 @@ comment their Scope points at; other prompts use their first line."
   "Buffer name used by the AI session dashboard.")
 
 (defconst ai-code-session-dashboard-shortcuts-hint
-  "Keys: Z cycle   RET visit session   r/g refresh   k kill session   D magit status"
+  "Keys: Z cycle   RET visit   o alongside   r/g refresh   k kill   D magit"
   "Shortcut hint shown in the dashboard mode line.")
 
 (defun ai-code-session-dashboard--repo-name (session)
@@ -690,6 +690,20 @@ without creating a full-screen tab."
     (select-window window)
     (ai-code-session-dashboard--show-task (ai-code-session-task-file session))))
 
+(declare-function ai-code-backends-infra--display-session-alongside
+                  "ai-code-backends-infra" (buffer))
+
+(defun ai-code-session-dashboard-open-alongside ()
+  "Display the selected session alongside the current AI panel.
+Keep the current tab, task associations, and existing windows intact."
+  (interactive)
+  (let* ((session (or (ai-code-session-dashboard--session-at-point)
+                      (user-error "No live AI session on this line")))
+         (buffer (ai-code-session-buffer session)))
+    (unless (fboundp 'ai-code-backends-infra--display-session-alongside)
+      (user-error "AI terminal infrastructure is unavailable"))
+    (ai-code-backends-infra--display-session-alongside buffer)))
+
 (defun ai-code-session-dashboard-kill-session ()
   "Kill the session on the current line, after confirmation when needed."
   (interactive)
@@ -724,6 +738,7 @@ without creating a full-screen tab."
     (define-key map (kbd "Z") #'ai-code-cycle-session-dashboard)
     (define-key map (kbd "q") #'ai-code-session-dashboard-quit)
     (define-key map (kbd "RET") #'ai-code-session-dashboard-visit)
+    (define-key map (kbd "o") #'ai-code-session-dashboard-open-alongside)
     (define-key map (kbd "r") #'ai-code-session-dashboard-refresh)
     (define-key map (kbd "g") #'ai-code-session-dashboard-refresh)
     (define-key map (kbd "k") #'ai-code-session-dashboard-kill-session)
@@ -734,7 +749,7 @@ without creating a full-screen tab."
 ;; Evil is optional.  Give dashboard commands precedence over Normal-state
 ;; bindings without changing the state of other buffers.
 (with-eval-after-load 'evil
-  (dolist (key '("Z" "q" "RET" "r" "g" "k" "D"))
+  (dolist (key '("Z" "q" "RET" "o" "r" "g" "k" "D"))
     (let ((binding (kbd key)))
       (evil-define-key* 'normal ai-code-session-dashboard-mode-map
                         binding
