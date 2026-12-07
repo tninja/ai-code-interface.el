@@ -117,13 +117,15 @@ interval prevents flooding the scrollback with duplicate frames."
   :type 'number
   :group 'ai-code-backends-infra)
 
-(defcustom ai-code-backends-infra-use-paste-backends '("antigravity" "claude" "goose")
+(defcustom ai-code-backends-infra-use-paste-backends
+  '("antigravity" "claude" "goose" "pi")
   "List of backend session prefixes for which multiline inputs should be pasted.
 This helps speed up sending multiline prompts to backends (like Antigravity)
 that process character-by-character input slowly.  Claude Code needs paste
 too: it collapses inputs over 10000 characters asynchronously, which races
-with typed input chunks and drops text from large prompts.  Goose uses
-bracketed paste to keep multiline prompts together."
+with typed input chunks and drops text from large prompts.  Goose and Pi use
+bracketed paste to keep multiline prompts together without triggering inline
+newline or autocomplete handlers."
   :type '(repeat string)
   :group 'ai-code-backends-infra)
 
@@ -2274,6 +2276,20 @@ When PREFIX and WORKING-DIR are provided, select from multiple sessions."
 (defvar ai-code-backends-infra--submit-return-function nil
   "Optional function called instead of Return when submitting a prompt.")
 
+(defvar-local ai-code-backends-infra--paste-prompt-function nil
+  "Optional predicate deciding whether a prompt should be pasted.
+Called with PROMPT when the session prefix is listed in
+`ai-code-backends-infra-use-paste-backends'.")
+
+(defun ai-code-backends-infra--should-paste-prompt-p (prompt)
+  "Return non-nil when PROMPT should be sent as a paste in the current buffer."
+  (and (member ai-code-backends-infra--session-prefix
+               ai-code-backends-infra-use-paste-backends)
+       (or (string-match-p "\n" prompt)
+           (and (functionp ai-code-backends-infra--paste-prompt-function)
+                (funcall ai-code-backends-infra--paste-prompt-function
+                         prompt)))))
+
 (defun ai-code-backends-infra--submit-prompt (buffer prompt &optional source-buffer)
   "Submit PROMPT to the already chosen terminal BUFFER.
 Refresh MCP context from SOURCE-BUFFER, defaulting to the current buffer,
@@ -2286,9 +2302,7 @@ Return result.  This does not select a target or change window display."
      buffer (or source-buffer (current-buffer))))
   (prog1
       (with-current-buffer buffer
-        (if (and (string-match-p "\n" prompt)
-                 (member ai-code-backends-infra--session-prefix
-                         ai-code-backends-infra-use-paste-backends))
+        (if (ai-code-backends-infra--should-paste-prompt-p prompt)
             (ai-code-backends-infra--terminal-send-string prompt t)
           (ai-code-backends-infra--terminal-send-string prompt))
         ;; Shorter delays can lose submissions in some CLI backends.

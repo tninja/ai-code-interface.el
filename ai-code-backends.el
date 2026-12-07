@@ -319,10 +319,12 @@ so the CLI itself handles the installation details."
      :send    ai-code-pi-send-command
      :resume  ai-code-pi-resume
      :config  "~/.pi/agent/settings.json"
+     :open-config ai-code-pi-open-config
      :agent-file "AGENTS.md"
      :install "npm install -g --ignore-scripts @earendil-works/pi-coding-agent"
      :upgrade "pi update --self"
-     :install-skills nil
+     :install-skills ai-code-pi-install-skills
+     :uninstall-skills ai-code-pi-uninstall-skills
      :cli     "pi")
     (open-interpreter
      :label "Open Interpreter CLI"
@@ -509,26 +511,37 @@ so the CLI itself handles the installation details."
   "Available AI backends and their integration metadata.
 Each entry is a plist with backend labels, command functions,
 configuration paths, install and upgrade commands, and skill-install commands."
-  :type '(repeat (list (symbol :tag "Key")
-                       (const :label) (string :tag "Label")
-                       (const :require) (symbol :tag "Feature to require")
-                       (const :start) (symbol :tag "Start function")
-                       (const :switch) (symbol :tag "Switch function")
-                       (const :send) (symbol :tag "Send function")
-                       (const :resume) (choice (symbol :tag "Resume function")
-                                               (const :tag "Not supported" nil))
-                       (const :install) (choice (string :tag "Install command")
-                                                (symbol :tag "Install function")
-                                                (const :tag "Not supported" nil))
-                       (const :upgrade) (choice (string :tag "Upgrade command")
-                                                (symbol :tag "Upgrade function")
-                                                (const :tag "Not supported" nil))
-                       (const :cli) (string :tag "CLI name")
-                       (const :agent-file) (choice (string :tag "Agent file name")
-                                                   (const :tag "Not supported" nil))
-                       (const :install-skills) (choice (string :tag "Install skills command")
-                                                       (symbol :tag "Install skills function")
-                                                       (const :tag "Not supported" nil))))
+  :type '(repeat
+          (cons (symbol :tag "Key")
+                (plist :options
+                       (((const :label) (string :tag "Label"))
+                        ((const :require) (choice (symbol :tag "Feature to require")
+                                                  (const :tag "None" nil)))
+                        ((const :start) (symbol :tag "Start function"))
+                        ((const :switch) (symbol :tag "Switch function"))
+                        ((const :send) (symbol :tag "Send function"))
+                        ((const :resume) (choice (symbol :tag "Resume function")
+                                                 (const :tag "Not supported" nil)))
+                        ((const :config) (choice (string :tag "Config path")
+                                                 (const :tag "Not supported" nil)))
+                        ((const :open-config) (choice (symbol :tag "Open config function")
+                                                      (const :tag "Use :config path" nil)))
+                        ((const :agent-file) (choice (string :tag "Agent file name")
+                                                     (const :tag "Not supported" nil)))
+                        ((const :install) (choice (string :tag "Install command")
+                                                  (symbol :tag "Install function")
+                                                  (const :tag "Not supported" nil)))
+                        ((const :upgrade) (choice (string :tag "Upgrade command")
+                                                  (symbol :tag "Upgrade function")
+                                                  (const :tag "Not supported" nil)))
+                        ((const :install-skills) (choice (string :tag "Install skills command")
+                                                         (symbol :tag "Install skills function")
+                                                         (const :tag "Not supported" nil)))
+                        ((const :uninstall-skills) (choice (string :tag "Uninstall skills command")
+                                                           (symbol :tag "Uninstall skills function")
+                                                           (const :tag "Not supported" nil)))
+                        ((const :cli) (choice (string :tag "CLI name")
+                                              (const :tag "Not supported" nil)))))))
   :group 'ai-code)
 
 (defcustom ai-code-backends-history-file
@@ -734,20 +747,32 @@ invoke `ai-code-cli-resume'; otherwise call `ai-code-cli-start'."
 
 ;;;###autoload
 (defun ai-code-open-backend-config ()
-  "Open the current backend's configuration file in another window."
+  "Open the current backend's configuration file in another window.
+When the backend declares an `:open-config' function, delegate to it."
   (interactive)
   (let* ((spec (ai-code--backend-spec ai-code-selected-backend)))
     (if (not spec)
         (user-error "No backend is currently selected")
-      (let* ((plist  (cdr spec))
-             (label  (or (plist-get plist :label)
-                         (symbol-name ai-code-selected-backend)))
-             (config (plist-get plist :config)))
-        (if (not config)
-            (user-error "Backend '%s' does not declare a config file" label)
+      (let* ((plist       (cdr spec))
+             (label       (or (plist-get plist :label)
+                              (symbol-name ai-code-selected-backend)))
+             (open-config (plist-get plist :open-config))
+             (config      (plist-get plist :config)))
+        (when (and open-config (symbolp open-config))
+          (ai-code--ensure-backend-loaded spec))
+        (cond
+         ((and open-config (symbolp open-config) (fboundp open-config))
+          (call-interactively open-config))
+         ((and open-config (symbolp open-config))
+          (user-error
+           "Backend '%s' declares :open-config function '%s' but it is not callable"
+           label open-config))
+         ((not config)
+          (user-error "Backend '%s' does not declare a config file" label))
+         (t
           (let ((file (expand-file-name config)))
             (find-file-other-window file)
-            (message "Opened %s config: %s" label file)))))))
+            (message "Opened %s config: %s" label file))))))))
 
 ;;;###autoload
 (defun ai-code-open-backend-agent-file ()
@@ -849,7 +874,8 @@ Prompt for whether to install or uninstall first.
 When installing, if the backend defines an :install-skills property, use it:
   - string: run as a shell command via `compile'.
   - symbol: call the function.
-Otherwise, or when uninstalling, fall back to prompting the AI session
+When uninstalling, if the backend defines an :uninstall-skills property,
+use it in the same way.  Otherwise, fall back to prompting the AI session
 to manage skills from a skills repository URL."
   (interactive)
   (let* ((spec (ai-code--backend-spec ai-code-selected-backend)))
@@ -857,7 +883,6 @@ to manage skills from a skills repository URL."
         (user-error "No backend is currently selected")
       (ai-code--ensure-backend-loaded spec)
       (let* ((plist (cdr spec))
-             (install-skills (plist-get plist :install-skills))
              (label (ai-code-current-backend-label))
              (action-choice (completing-read
                              (format "Manage skills for %s: " label)
@@ -865,21 +890,26 @@ to manage skills from a skills repository URL."
                              nil t nil nil "install"))
              (action (if (string= action-choice "uninstall")
                          'uninstall
-                       'install)))
+                       'install))
+             (property (if (eq action 'uninstall)
+                           :uninstall-skills
+                         :install-skills))
+             (handler (plist-get plist property))
+             (noun (if (eq action 'uninstall)
+                       "uninstallation"
+                     "installation")))
         (cond
-         ((eq action 'uninstall)
-          (ai-code--manage-backend-skills-fallback label 'uninstall))
-         ((stringp install-skills)
-          (compile install-skills)
-          (message "Running skills installation for %s" label))
-         ((and install-skills (symbolp install-skills) (fboundp install-skills))
-          (funcall install-skills)
-          (message "Running skills installation for %s" label))
-         ((and install-skills (symbolp install-skills) (not (fboundp install-skills)))
-          (user-error "Backend '%s' declares :install-skills function '%s' but it is not callable"
-                      label install-skills))
+         ((stringp handler)
+          (compile handler)
+          (message "Running skills %s for %s" noun label))
+         ((and handler (symbolp handler) (fboundp handler))
+          (funcall handler)
+          (message "Running skills %s for %s" noun label))
+         ((and handler (symbolp handler) (not (fboundp handler)))
+          (user-error "Backend '%s' declares %s function '%s' but it is not callable"
+                      label property handler))
          (t
-          (ai-code--install-backend-skills-fallback label)))))))
+          (ai-code--manage-backend-skills-fallback label action)))))))
 
 (provide 'ai-code-backends)
 

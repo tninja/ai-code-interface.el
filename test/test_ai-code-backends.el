@@ -228,10 +228,15 @@
     (should (eq (plist-get (cdr spec) :resume) 'ai-code-pi-resume))
     (should (equal (plist-get (cdr spec) :config)
                    "~/.pi/agent/settings.json"))
+    (should (eq (plist-get (cdr spec) :open-config) 'ai-code-pi-open-config))
     (should (equal (plist-get (cdr spec) :agent-file) "AGENTS.md"))
     (should (equal (plist-get (cdr spec) :install)
                    "npm install -g --ignore-scripts @earendil-works/pi-coding-agent"))
     (should (equal (plist-get (cdr spec) :upgrade) "pi update --self"))
+    (should (eq (plist-get (cdr spec) :install-skills)
+                'ai-code-pi-install-skills))
+    (should (eq (plist-get (cdr spec) :uninstall-skills)
+                'ai-code-pi-uninstall-skills))
     (should (equal (plist-get (cdr spec) :cli) "pi"))))
 
 (ert-deftest ai-code-test-backend-selection-keeps-repo-session-backend ()
@@ -759,6 +764,59 @@
         (should (eq ai-code-selected-backend 'backend-c))
         (should (equal captured-candidates
                        '("Backend A" "Backend B" "Backend C")))))))
+
+(ert-deftest test-ai-code-backends--open-config-delegates-and-validates ()
+  "Open backend config should delegate to :open-config or error if uncallable."
+  (let ((called nil)
+        (ai-code-backends '((test-open
+                             :label "Test Open"
+                             :config "~/.test.json"
+                             :open-config ai-code-test-open-config-fn)
+                            (test-bad
+                             :label "Test Bad"
+                             :open-config ai-code-test-missing-open-config-fn)))
+        (ai-code-selected-backend 'test-open))
+    (cl-letf (((symbol-function 'ai-code-test-open-config-fn)
+               (lambda () (interactive) (setq called t))))
+      (ai-code-open-backend-config)
+      (should called))
+    (setq ai-code-selected-backend 'test-bad)
+    (should-error (ai-code-open-backend-config) :type 'user-error)))
+
+(ert-deftest test-ai-code-backends--uninstall-skills-uses-declared-handler ()
+  "Uninstall should use :uninstall-skills when declared and error if uncallable."
+  (let ((compiled nil)
+        (fn-called nil)
+        (ai-code-backends '((cmd-backend
+                             :label "Cmd Backend"
+                             :uninstall-skills "pi remove foo")
+                            (fn-backend
+                             :label "Fn Backend"
+                             :uninstall-skills ai-code-test-uninstall-skills-fn)
+                            (bad-backend
+                             :label "Bad Backend"
+                             :uninstall-skills ai-code-test-missing-uninstall-fn))))
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (&rest _args) "uninstall"))
+              ((symbol-function 'compile)
+               (lambda (cmd) (setq compiled cmd)))
+              ((symbol-function 'ai-code-test-uninstall-skills-fn)
+               (lambda () (setq fn-called t)))
+              ((symbol-function 'message) #'ignore))
+      (let ((ai-code-selected-backend 'cmd-backend))
+        (ai-code-install-backend-skills)
+        (should (equal compiled "pi remove foo")))
+      (let ((ai-code-selected-backend 'fn-backend))
+        (ai-code-install-backend-skills)
+        (should fn-called))
+      (let ((ai-code-selected-backend 'bad-backend))
+        (should-error (ai-code-install-backend-skills) :type 'user-error)))))
+
+(ert-deftest test-ai-code-backends--custom-type-matches-default-value ()
+  "The Customize widget type for `ai-code-backends' should match all entries."
+  (require 'wid-edit)
+  (let ((widget (widget-convert (get 'ai-code-backends 'custom-type))))
+    (should (widget-apply widget :match (default-value 'ai-code-backends)))))
 
 (provide 'test_ai-code-backends)
 
