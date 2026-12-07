@@ -453,11 +453,12 @@ If INCLUDE-CONTEXT is non-nil, append current editor context to the prompt."
     (_
      (ai-code--build-pr-review-init-prompt review-source target-url))))
 
-(defun ai-code--pull-or-review-pr-with-source (review-source &optional arg)
-  "Prompt for a mode and send a prompt for REVIEW-SOURCE to AI.
-ARG is the optional prefix argument to force including context."
+(defun ai-code--pull-or-review-pr-with-source (review-source &optional arg review-mode)
+  "Send a prompt for REVIEW-SOURCE to AI.
+ARG is the optional prefix argument to force including context.
+When REVIEW-MODE is nil, prompt for a mode."
   (require 'ai-code-git nil t)
-  (let ((review-mode (ai-code--pull-or-review-pr-mode-choice)))
+  (let ((review-mode (or review-mode (ai-code--pull-or-review-pr-mode-choice))))
     (cond
      ((eq review-mode 'verify-deployment)
       (require 'ai-code-verify)
@@ -586,7 +587,9 @@ Provide overall assessment." file-name
     (unless ai-code-default-review-source
       (ai-code--message-review-source-config-hint))
     (let ((review-source (ai-code--pull-or-review-action-choice)))
-      (ai-code--pull-or-review-pr-with-source review-source arg))))
+      (if ai-code--cross-validation-p
+          (ai-code--pull-or-review-pr-with-source review-source arg 'review-pr)
+        (ai-code--pull-or-review-pr-with-source review-source arg)))))
 
 (provide 'ai-code-github)
 
