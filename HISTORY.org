@@ -2,6 +2,15 @@
 * Release history
 
 ** Main branch change
+
+** 2.02
+- Refactor: Unify MCP runtime path cleanup across backends and drop unused modern-protocol opt-out (#647)
+- Refactor: Route multiline test-runner and Git blame/log analysis prompts through the unified confirm-and-send flow (#646)
+- Refactor: Migrate MisTTY adapter to new public APIs (=mistty-send-string=, =mistty-add-user-map=) and attach side window before exec (#642, #643, #648)
+- Feat: Add architectural coherence preset and shared coherence guidance to refactoring discussions (=C-c a r=) (#645)
+- Feat: Add evidence-backed deployment verification to the Verify menu (=C-c a v=) (#630, #634)
+- Fix: Respect Evil states in MisTTY terminal overlay keymaps (#644)
+- Fix: Recover vterm keymap and output when copy-mode exit fails and prevent resize line-count desync (#637, #640)
 - Refactor: Reduce private MisTTY API usage for input dispatch and session keymaps (#641)
 - Fix: Stop vterm fullscreen TUI flicker and viewport jumps on keystrokes (#639)
 - Feat: Add experimental MisTTY terminal backend using the Alacritty module (#625)
