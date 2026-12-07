@@ -64,8 +64,9 @@ recommendations from your answer (plus a one-line restatement of the question if
 parent section does not already record it), rather than compressing the answer into a
 bare status note. In `Evidence`, `Changes`, `Verification`, and `Open issues`, keep
 items to one line, include only facts needed to resume or verify the task, and avoid
-repeating the summary. The sections below define what may appear in these child
-headings, not a quota to fill.
+repeating the summary. Relevant visual and structured results may use standalone
+links, tables, or blocks in these child headings as described below. The sections
+below define what may appear in these child headings, not a quota to fill.
 
 Only real headings may start with `*`. Any body line that starts with `*` followed by a
 space is parsed by Org as a heading; a single `* ` line becomes a level-1 heading that
@@ -115,3 +116,42 @@ issues child headings); do not create another catalog or
 change human-authored requirements. This is a writeback formatting instruction only: it
 does not authorize extra tests, code edits, Git mutations, or early notes in a read-only
 Verify discussion.
+
+## Visual and structured results
+
+Preserve relevant screenshots, images, charts, diagrams, tables and other
+non-text results actually produced or inspected during the task, rather than
+reducing them to prose. Include them in the appropriate foldable child heading
+(e.g. Analysis, Evidence or Verification) of the same result-summary subtree.
+Keep the short summary above them readable without expanding the details.
+
+- For a local screenshot, image or rendered chart/diagram, use a standalone
+  Org file link without a description, e.g. `[[file:./artifacts/result.png]]`,
+  so Org can display it inline when inline images are enabled. Put a short
+  caption or explanation on a separate line. Prefer an existing durable file
+  and a path relative to the destination Org file's directory, not the agent's
+  working directory. Verify that the target exists and is readable from there.
+  Use an absolute path if a relative path is impractical. Preserve original
+  source URLs separately when applicable; use an ordinary Org link for
+  accessible remote artifacts or other files (PDF, HTML, CSV, logs, etc.).
+- For tabular results, use native Org tables (rows delimited by `|`, with
+  a header separator such as `|---+---|`), preserving actual values, units
+  and labels. For a text diagram or structured output that is not a table,
+  use an Org example or source block (e.g. `#+begin_example` /
+  `#+end_example`), not Markdown fences. Preserve the original data or
+  source link when available; do not invent data to fill a table or chart.
+- If an already-produced visual result exists only in memory or in a
+  temporary file, save or copy it to a durable location near the Org file
+  only when the current task independently permits that file write. Do not
+  overwrite existing files, add unrelated Git changes, download restricted
+  content, or upload artifacts to make links work. If a result cannot be
+  exported or accessed, state that limitation and retain any available
+  original reference; never invent an image path or claim it was saved.
+- In a read-only Verify discussion, the opted-in Org note is the only
+  permitted write. Link existing artifacts or include native Org tables
+  and text blocks in that note after the discussion concludes; do not
+  create, copy, download or modify any separate artifact file.
+
+These instructions apply only to the opted-in result summary. Do not create
+visuals or run new commands merely to populate a summary, and omit this
+material when there are no relevant non-text results.

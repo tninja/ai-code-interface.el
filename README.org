@@ -662,7 +662,7 @@ agent-generated note is not itself proof that a source was verified.
 This borrows ThinkRail's [[https://github.com/JetBrains/thinkrail/tree/main/packages/spec-graph][Spec Graph]] emphasis on traceable relationships,
 but keeps Org task files as the single source of historical context.
 
-*** Automatic Code Artifacts in Opt-in Org Summaries
+*** Automatic Artifacts in Opt-in Org Summaries
 
 When working from an Org task, answer =y= to the existing =Append result
 summary to current section?= question. No separate artifact menu or
@@ -685,9 +685,18 @@ with no relevant code artifacts, it omits them. The summary remains
 prompt-directed, not a transactional writeback guarantee, and no Git
 mutations are performed by Emacs to gather artifacts.
 
+Relevant screenshots, images, charts and diagrams are retained as Org file
+links (displayable inline with =M-x org-toggle-inline-images=); tables use
+native Org table syntax and text diagrams use Org blocks. The agent prefers
+existing durable files, with links relative to the task file, and reports
+unavailable artifacts rather than inventing paths. Saving or copying an
+artifact requires permission from the task itself.
+
 This also applies to Verify's opt-in notes, but never authorizes code
-changes or writing notes before the verification discussion is complete.
-Choosing =n= leaves the existing behavior and task contents unchanged.
+changes, extra artifact files, or writing notes before the verification
+discussion is complete. Verify may link existing files or include tables
+and text blocks in the note itself. Choosing =n= leaves the existing
+behavior and task contents unchanged.
 
 Inspired by ThinkRail's [[https://github.com/JetBrains/thinkrail/blob/main/packages/pi-todos/SPEC.md][pi-todos artifact model]] and
 [[https://github.com/JetBrains/thinkrail/blob/main/packages/server/src/todos/artifacts.ts][artifact tracking]], adapted to the already available Org result-summary
