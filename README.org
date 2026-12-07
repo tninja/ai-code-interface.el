@@ -989,6 +989,15 @@ with =C-c a H=. Use its references to revisit the original evidence.
 
 ** AI Assisted Programming related books
 
+- [[https://www.oreilly.com/library/view/building-the-agentic/9781807782771/][Building the Agentic Software Factory]], by Alex Merced and Benedikt Stemmildt, Oct 2026
+- [[https://pragprog.com/titles/ubaidev/process-over-magic-beyond-vibe-coding/][Process Over Magic: Beyond Vibe Coding]], by Uberto Barbini, June 2026
+- [[https://www.oreilly.com/library/view/vibe-coding-architecture/9781808654916/][Vibe Coding Architecture at Scale]], by Peter Isberg, Sept 2026
+- [[https://www.manning.com/books/spec-driven-ai-development][Spec-Driven AI Development: From Intent to Trusted Code]], by Hari Krishnan, Leigh Griffin, Tomasz Lelek, and Artur Skowroński, Oct 2026 (free eBook)
+- [[https://link.springer.com/book/10.1007/979-8-8688-2851-5][Spec-Driven Development: From Specs to Code with AI Agents]], by Simon Martinelli, Aug 2026
+- [[https://www.oreilly.com/library/view/enterprise-vibe-coding/9781808087394/][Enterprise Vibe Coding for Agentic Engineering]], by Valentina Alto, Aug 2026
+- [[https://www.oreilly.com/library/view/agentic-coding-with/9781806022595/][Agentic Coding with Claude Code]], by Eden Marco, Mar 2026
+- [[https://www-aux.manning.com/books/claude-for-software-engineers][Claude for Software Engineers: Build, Test, Automate]], by Elton Stoneman, Mark Winteringham, Tomasz Lelek, and Artur Skowroński, Oct 2026 (free eBook)
+- [[https://link.springer.com/book/10.1007/979-8-8688-2670-2][Practical Agentic Coding]], by Abhijeet Patil and Manisha Patil, Nov 2026
 - [[https://learning.oreilly.com/library/view/beyond-vibe-coding/9798341634749/][Beyond Vibe Coding]], by Addy Osmani, August, 2025
 - [[https://learning.oreilly.com/library/view/critical-thinking-habits/0642572243326/][Critical Thinking Habits for Coding with AI]], by Andrew Stellman, Oct 2025
 - [[https://www.amazon.com/Software-Testing-Generative-Mark-Winteringham/dp/1633437361/ref=sr_1_34?crid=2MDJBJSIIFHHB&dib=eyJ2IjoiMSJ9.r49jgbX_SxOsAZOy3KnPP9rvtd9VmO1Jjn2Gcon-UgRSwLnzEtcArbaYhW-0h3PyxiJt_4RpfEqhGuiHyh8H-r11rZXxGPxnlIZh0eEaxrvpfKmKJO-mVPk2NRiNp_HRvy8BQqRSeqxMAmuCtGEfu-XofuacCNaxrTDIgNNL23MCTymRqIYQKCJlgW6MUvE00RLnIUYy3j-MSUILOhRpj3HLIJnN0jTyWI8MXfJ3oZGvw4orwskyYZR7kb1_fDX7LLF622PXZmiWn-wFEergew7_6G5D31icv4uNlcIC1Ts.Vf51k-Ag1zVOkmkjkDiVWjpoky698yTcppUBllLxjs4&dib_tag=se&keywords=AI+programming&qid=1748737750&sprefix=ai+programming%2Caps%2C352&sr=8-34][Software Testing with Generative AI]], by Mark Winteringham, Dec 2024
