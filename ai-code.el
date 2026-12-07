@@ -312,6 +312,7 @@ which of the two commands to run."
 (defconst ai-code--task-file-action-choices
   '(("Resume task briefing" . ai-code-task-resume)
     ("Verify branch / PR vs requirements" . ai-code-verify-current-work)
+    ("Cross-validate with two AI sessions" . ai-code-cross-validate)
     ("Grow next step" . ai-code-grow-next-step)
     ("Handoff / checkpoint" . ai-code-agent-handoff-or-checkpoint)
     ("Generate deployment verification document" . ai-code-verify-generate-deployment-document)
@@ -320,6 +321,23 @@ which of the two commands to run."
     ;; The generated document should be in org-mode format, for each test case, if possible have the embedded link to source. Each test case need to be verified so that the doc contains if the test case pass or not. Make sure verify.org cover most of major test cases.
     )
   "Choices offered by `ai-code-task-file-action'.")
+
+;;;###autoload
+(defun ai-code-cross-validate ()
+  "Compare two existing AI sessions using a read-only workflow.
+Reuse the normal question, review or verification prompt.  Select
+recipients after editing; ordinary commands keep single-target behavior."
+  (interactive)
+  (let* ((choices '(("Ask question" . ai-code-ask-question)
+                    ("Review diff / PR" . ai-code-pull-or-review-diff-file)
+                    ("Verify branch / PR vs requirements" . ai-code-verify-current-work)))
+         (choice (completing-read "Cross-validate: " choices nil t))
+         (command (cdr (assoc choice choices)))
+         (ai-code--cross-validation-p t))
+    (unless command
+      (user-error "Select a read-only comparison workflow"))
+    (ai-code-with-prompt-policy ()
+      (call-interactively command))))
 
 ;;;###autoload
 (defun ai-code-task-file-action ()
