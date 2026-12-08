@@ -179,5 +179,33 @@ ANCHOR, when non-nil, is bound as `ai-code--org-summary-anchor'."
     (should (string-search "trade-offs" guidance))
     (should (string-search "recommendations" guidance))))
 
+(ert-deftest ai-code-test-summary-artifacts-visual-and-structured-guidance ()
+  "The shared opt-in guidance preserves non-text results in Org format."
+  (let ((guidance (ai-code-test-summary-artifacts--guidance)))
+    (dolist (expected '("screenshots, images, charts, diagrams, tables"
+                        "[[file:./artifacts/result.png]]"
+                        "without a description"
+                        "destination Org file's directory"
+                        "native Org tables"
+                        "|---+---|"
+                        "#+begin_example"
+                        "#+end_example"
+                        "never invent an image path"
+                        "same result-summary subtree"))
+      (should (string-search expected guidance)))))
+
+(ert-deftest ai-code-test-summary-artifacts-visual-guidance-preserves-write-boundary ()
+  "Visual writeback must not widen Verify or ordinary task permissions."
+  (let ((guidance (ai-code-test-summary-artifacts--guidance))
+        (prompt (ai-code-test-summary-artifacts--send
+                 t '(:name "Verify result" :end-line 2))))
+    (should (string-search "only when the current task independently permits" guidance))
+    (should (string-search "the opted-in Org note is the only" guidance))
+    (should (string-search "create, copy, download or modify any separate artifact file" guidance))
+    (should (string-search "do not invent data" guidance))
+    (should (string-suffix-p (ai-code--org-summary-reference-instruction) prompt))
+    (should (equal (ai-code-test-summary-artifacts--send nil)
+                   "Implement the requested fix."))))
+
 (provide 'test_ai-code-task-artifacts)
 ;;; test_ai-code-task-artifacts.el ends here
