@@ -774,6 +774,65 @@
                  (lambda (&rest _) (ert-fail "Cancelled deployment was sent"))))
         (ai-code-verify-deployment)))))
 
+(ert-deftest ai-code-verify-test-context-uses-existing-sources ()
+  "Verify claims using task and repository context without code-state checks."
+  (ai-code-verify-test--with-org
+      "* TODO Investigate outage\nSlack: https://example.org/thread/1\n"
+    (let ((ai-code-default-review-source 'gh-cli)
+          (ai-code-prompt-suffix-functions '(ignore))
+          draft sent)
+      (cl-letf (((symbol-function 'ai-code--format-repo-context-info)
+                 (lambda () "Stored context: Radar 123"))
+                ((symbol-function 'ai-code-read-string)
+                 (lambda (&rest _) (ert-fail "Existing context is sufficient")))
+                ((symbol-function 'ai-code-verify--capture-code-state)
+                 (lambda (&rest _) (ert-fail "Context is not a code-state review")))
+                ((symbol-function 'ai-code-compose-read)
+                 (lambda (_label prompt)
+                   (setq draft prompt)
+                   "Edited context question"))
+                ((symbol-function 'ai-code--insert-prompt)
+                 (lambda (prompt)
+                   (should-not ai-code-prompt-suffix-functions)
+                   (setq sent prompt))))
+        (ai-code-verify-context)
+        (dolist (needle '("https://example.org/thread/1" "Radar 123"
+                          "gh CLI" "UNVERIFIED" "source links"))
+          (should (string-search needle draft)))
+        (should (string-prefix-p "Edited context question" sent))
+        (should (string-search ai-code-verify--mandatory-read-only-suffix sent))
+        (should (string-suffix-p ai-code-verify--mandatory-context-rule sent))
+        (should-not (string-search "CODE STATE:" sent))
+        (should (equal (org-get-todo-state) "TODO"))
+        (should-not (buffer-modified-p))))))
+
+(ert-deftest ai-code-verify-test-context-manual-input-and-cancel ()
+  "Use manual context when none is captured and respect Compose cancellation."
+  (with-temp-buffer
+    (let (draft sent)
+      (cl-letf (((symbol-function 'ai-code--format-repo-context-info)
+                 (lambda () nil))
+                ((symbol-function 'ai-code-read-string)
+                 (lambda (&rest _) " Jira ABC-123 "))
+                ((symbol-function 'ai-code-compose-read)
+                 (lambda (_label prompt) (setq draft prompt) nil))
+                ((symbol-function 'ai-code--insert-prompt)
+                 (lambda (&rest _) (setq sent t))))
+        (ai-code-verify-context)
+        (should (string-search "Jira ABC-123" draft))
+        (should-not sent)))))
+
+(ert-deftest ai-code-verify-test-context-rejects-blank-input ()
+  "Do not start a context investigation without any supplied context."
+  (with-temp-buffer
+    (cl-letf (((symbol-function 'ai-code--format-repo-context-info)
+               (lambda () nil))
+              ((symbol-function 'ai-code-read-string)
+               (lambda (&rest _) " "))
+              ((symbol-function 'ai-code-compose-read)
+               (lambda (&rest _) (ert-fail "Blank context reached Compose"))))
+      (should-error (ai-code-verify-context) :type 'user-error))))
+
 (provide 'test_ai-code-verify)
 
 ;;; test_ai-code-verify.el ends here

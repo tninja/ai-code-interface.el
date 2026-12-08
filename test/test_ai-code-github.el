@@ -1021,6 +1021,25 @@ branch as the PR base."
           (ai-code-pull-or-review-diff-file)
           (should (equal received (list source "https://example.org/pull/1"))))))))
 
+(ert-deftest ai-code-test-verify-context-menu-dispatch ()
+  "Context verification is offered last and receives the chosen review source."
+  (require 'ai-code-verify)
+  (should (equal (last ai-code-github--pull-or-review-pr-mode-alist 2)
+                 '(("Verify deployment" . verify-deployment)
+                   ("Verify context" . verify-context))))
+  (dolist (source '(github-mcp gh-cli))
+    (with-temp-buffer
+      (let ((ai-code-default-review-source source)
+            received)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_label choices &rest _)
+                     (should (assoc "Verify context" choices))
+                     "Verify context"))
+                  ((symbol-function 'ai-code-verify-context)
+                   (lambda () (setq received ai-code-default-review-source))))
+          (ai-code-pull-or-review-diff-file)
+          (should (eq received source)))))))
+
 (provide 'test_ai-code-github)
 
 ;;; test_ai-code-github.el ends here
