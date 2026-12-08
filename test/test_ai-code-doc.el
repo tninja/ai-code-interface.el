@@ -1214,6 +1214,7 @@ A buffer that visits no file offers the scope name alone."
        (should (string-prefix-p "Edited teaching request" sent))
        (should (string-search file sent))
        (should (string-search "only the selected Org document" sent))
+       (should (string-search ai-code--org-document-figure-rule sent))
        (with-temp-buffer
          (insert-file-contents file)
          (should (equal (buffer-string) "Existing guide")))))))
@@ -1245,6 +1246,28 @@ A buffer that visits no file offers the scope name alone."
                 (lambda (&rest _) (ert-fail "Cancelled prompt sent"))))
        (ai-code-derive-pr-learning)
        (should-not (file-exists-p dir))))))
+
+(ert-deftest ai-code-test-all-document-prompts-require-rendered-figures ()
+  "All Org derivation builders share one conditional image-output policy."
+  (dolist (builder '(ai-code--derive-ddd-context-prompt
+                     ai-code--derive-test-context-prompt
+                     ai-code--derive-c4-plantuml-prompt
+                     ai-code--derive-repo-map-prompt
+                     ai-code--derive-repo-learning-prompt
+                     ai-code--derive-repo-improvements-prompt
+                     ai-code--build-architecture-guardrails-prompt))
+    (let ((prompt (funcall builder "/tmp/repo/")))
+      (should (string-search (string-trim-right ai-code--org-document-figure-rule)
+                             prompt))
+      (should-not (string-search "do not generate additional files" prompt))))
+  (let ((prompt (ai-code--derive-pr-learning-prompt
+                 "https://github.com/acme/demo/pull/42" "/tmp/guide.org"
+                 'github-mcp)))
+    (should (string-search ai-code--org-document-figure-rule prompt))
+    (should-not (string-search "without generating additional files" prompt)))
+  (dolist (needle '(":file" ".svg" ".png" ".jpg" "relative" "already exists"
+                    "Do not execute" "unavailable"))
+    (should (string-search needle ai-code--org-document-figure-rule))))
 
 (provide 'test_ai-code-doc)
 ;;; test_ai-code-doc.el ends here
