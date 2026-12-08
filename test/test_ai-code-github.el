@@ -1022,11 +1022,12 @@ branch as the PR base."
           (should (equal received (list source "https://example.org/pull/1"))))))))
 
 (ert-deftest ai-code-test-verify-context-menu-dispatch ()
-  "Context verification is offered last and receives the chosen review source."
+  "Context verification is near the end and receives the chosen review source."
   (require 'ai-code-verify)
-  (should (equal (last ai-code-github--pull-or-review-pr-mode-alist 2)
+  (should (equal (last ai-code-github--pull-or-review-pr-mode-alist 3)
                  '(("Verify deployment" . verify-deployment)
-                   ("Verify context" . verify-context))))
+                   ("Verify context" . verify-context)
+                   ("Derive PR learning document" . derive-pr-learning))))
   (dolist (source '(github-mcp gh-cli))
     (with-temp-buffer
       (let ((ai-code-default-review-source source)
@@ -1039,6 +1040,27 @@ branch as the PR base."
                    (lambda () (setq received ai-code-default-review-source))))
           (ai-code-pull-or-review-diff-file)
           (should (eq received source)))))))
+
+(ert-deftest ai-code-test-pr-learning-menu-dispatch ()
+  "Dispatch the last PR menu choice with its selected source and region URL."
+  (require 'ai-code-doc)
+  (dolist (source '(github-mcp gh-cli))
+    (with-temp-buffer
+      (let ((ai-code-default-review-source source)
+            received)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_label choices &rest _)
+                     (should (equal (car (last choices))
+                                    '("Derive PR learning document" . derive-pr-learning)))
+                     "Derive PR learning document"))
+                  ((symbol-function 'ai-code--extract-url-from-region)
+                   (lambda () "https://github.com/acme/demo/pull/42"))
+                  ((symbol-function 'ai-code-derive-pr-learning)
+                   (lambda (&optional url review-source)
+                     (setq received (list url review-source)))))
+          (ai-code-pull-or-review-diff-file)
+          (should (equal received
+                         (list "https://github.com/acme/demo/pull/42" source))))))))
 
 (provide 'test_ai-code-github)
 
