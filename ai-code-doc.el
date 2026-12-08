@@ -820,7 +820,8 @@ allow any output directory.  Only the requested document may be written."
                        (file-name-directory ai-code-repo-learning-output-relative-path)
                        git-root))
          (dir (read-directory-name "Directory for PR learning document: "
-                                   git-root default-dir nil default-dir))
+                                   git-root default-dir nil
+                                   (file-relative-name default-dir git-root)))
          (output (expand-file-name (cadr target)
                                    (expand-file-name dir git-root)))
          (prompt (ai-code--append-document-language
