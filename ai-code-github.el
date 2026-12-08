@@ -30,6 +30,7 @@
 (declare-function ai-code--explain-code-change "ai-code-discussion" (&optional review-source))
 (declare-function ai-code-verify-deployment "ai-code-verify" (&optional initial-url))
 (declare-function ai-code-verify-context "ai-code-verify" ())
+(declare-function ai-code-derive-pr-learning "ai-code-doc" (&optional initial-url review-source))
 (declare-function ai-code--get-context-files-string "ai-code-utils" ())
 (declare-function ai-code--format-repo-context-info "ai-code-utils" ())
 (declare-function ai-code--current-line-scope-context "ai-code-utils" ())
@@ -391,7 +392,8 @@ Merge Conflict Resolution Steps:
     ("Resolve merge conflict" . resolve-merge-conflict)
     ("Generate diff file" . generate-diff-file)
     ("Verify deployment" . verify-deployment)
-    ("Verify context" . verify-context))
+    ("Verify context" . verify-context)
+    ("Derive PR learning document" . derive-pr-learning))
   "Analysis modes offered for a pull request, issue, or local Git action.
 Every mode that builds a send prompt must mark the prompt with one of
 `ai-code-github--analysis-only-notes' unless it really requests code changes.")
@@ -469,6 +471,9 @@ ARG is the optional prefix argument to force including context."
       (require 'ai-code-verify)
       (let ((ai-code-default-review-source review-source))
         (ai-code-verify-context)))
+     ((eq review-mode 'derive-pr-learning)
+      (require 'ai-code-doc)
+      (ai-code-derive-pr-learning (ai-code--extract-url-from-region) review-source))
      ((eq review-mode 'commit-current-changes)
       (call-interactively #'ai-code-git-commit-current-changes))
      ((eq review-mode 'generate-diff-file)
