@@ -606,8 +606,9 @@ source documents."
    "environment and record what you observed; never mark a case PASS "
    "without evidence.  Ask before running anything against production, "
    "anything that changes data or state, or any load test.  Do not modify "
-   "source code, tests, or Git state; the only file to write is this "
-   "document."))
+   "source code, tests, or Git state; write only this document and "
+   "its rendered figure files."
+   ai-code--org-document-figure-rule))
 
 (defun ai-code-verify--read-optional (prompt)
   "Read a string with PROMPT; return nil when the answer is blank."

@@ -1151,6 +1151,129 @@ A buffer that visits no file offers the scope name alone."
        (ai-code-derive-repo-improvements)
        (should (equal emitted '(nil nil)))))))
 
+(ert-deftest ai-code-test-derive-pr-learning-default-directory-and-source ()
+  "The PR guide defaults to the repository learning directory."
+  (ai-code-file-with-test-env
+   (let* ((root default-directory)
+          (dir (expand-file-name ".ai.code.files/architecture/" root))
+          (url "https://github.com/acme/demo/pull/42")
+          sent)
+     (cl-letf (((symbol-function 'ai-code--git-root) (lambda (&rest _) root))
+               ((symbol-function 'ai-code-read-string)
+                (lambda (_label initial &rest _)
+                  (should (equal initial url))
+                  initial))
+               ((symbol-function 'read-directory-name)
+                (lambda (_label _dir default &rest _)
+                  (should (equal default dir))
+                  default))
+               ((symbol-function 'ai-code--read-document-language)
+                (lambda () "Chinese"))
+               ((symbol-function 'ai-code--format-repo-context-info)
+                (lambda () nil))
+               ((symbol-function 'ai-code--read-prompt)
+                (lambda (_label prompt &rest _) prompt))
+               ((symbol-function 'ai-code--insert-prompt)
+                (lambda (prompt)
+                  (should-not ai-code-prompt-suffix-functions)
+                  (setq sent prompt))))
+       (let ((ai-code-prompt-suffix-functions '(ignore)))
+         (ai-code-derive-pr-learning url 'gh-cli))
+       (dolist (needle (list url "gh CLI" "merge-base" "head SHA"
+                            "PlantUML" "before and after" "edge cases"
+                            "Generate the document in Chinese."
+                            (expand-file-name "pr-learning-acme-demo-42.org" dir)))
+         (should (string-search needle sent)))
+       (should-not (file-exists-p dir))))))
+
+(ert-deftest ai-code-test-derive-pr-learning-custom-directory-and-edited-prompt ()
+  "The selected output is preserved after prompt editing."
+  (ai-code-file-with-test-env
+   (let* ((root default-directory)
+          (dir (expand-file-name "custom notes/" root))
+          (file (expand-file-name "pr-learning-acme-demo-7.org" dir))
+          sent)
+     (make-directory dir t)
+     (write-region "Existing guide" nil file nil 'silent)
+     (cl-letf (((symbol-function 'ai-code--git-root) (lambda (&rest _) root))
+               ((symbol-function 'ai-code-read-string)
+                (lambda (&rest _) "https://github.com/acme/demo/pull/7/files"))
+               ((symbol-function 'read-directory-name) (lambda (&rest _) dir))
+               ((symbol-function 'ai-code--read-document-language) (lambda () "English"))
+               ((symbol-function 'ai-code--format-repo-context-info)
+                (lambda () "Stored repository context: retry behavior"))
+               ((symbol-function 'ai-code--read-prompt)
+                (lambda (_label prompt &rest _)
+                  (should (string-search "GitHub MCP" prompt))
+                  (should (string-search "retry behavior" prompt))
+                  (should (string-search "https://github.com/acme/demo/pull/7" prompt))
+                  "Edited teaching request"))
+               ((symbol-function 'ai-code--insert-prompt)
+                (lambda (prompt) (setq sent prompt))))
+       (ai-code-derive-pr-learning nil 'github-mcp)
+       (should (string-prefix-p "Edited teaching request" sent))
+       (should (string-search file sent))
+       (should (string-search "only the selected Org document" sent))
+       (should (string-search ai-code--org-document-figure-rule sent))
+       (with-temp-buffer
+         (insert-file-contents file)
+         (should (equal (buffer-string) "Existing guide")))))))
+
+(ert-deftest ai-code-test-derive-pr-learning-rejects-invalid-url ()
+  "An invalid PR URL cannot reach directory selection or prompt sending."
+  (cl-letf (((symbol-function 'ai-code--git-root) (lambda (&rest _) "/tmp/"))
+            ((symbol-function 'read-directory-name)
+             (lambda (&rest _) (ert-fail "Invalid PR reached directory selection")))
+            ((symbol-function 'ai-code--insert-prompt)
+             (lambda (&rest _) (ert-fail "Invalid PR reached send"))))
+    (dolist (url '("" "https://github.com/acme/demo/issues/7"
+                   "https://github.com/acme/demo/pull/7oops"))
+      (cl-letf (((symbol-function 'ai-code-read-string) (lambda (&rest _) url)))
+        (should-error (ai-code-derive-pr-learning) :type 'user-error)))))
+
+(ert-deftest ai-code-test-derive-pr-learning-cancellation ()
+  "Cancelling prompt editing does not send or create the target directory."
+  (ai-code-file-with-test-env
+   (let ((dir (expand-file-name "cancelled/" default-directory)))
+     (cl-letf (((symbol-function 'ai-code--git-root) (lambda (&rest _) default-directory))
+               ((symbol-function 'ai-code-read-string)
+                (lambda (&rest _) "https://github.com/acme/demo/pull/9"))
+               ((symbol-function 'read-directory-name) (lambda (&rest _) dir))
+               ((symbol-function 'ai-code--read-document-language) (lambda () "English"))
+               ((symbol-function 'ai-code--format-repo-context-info) (lambda () nil))
+               ((symbol-function 'ai-code--read-prompt) (lambda (&rest _) nil))
+               ((symbol-function 'ai-code--insert-prompt)
+                (lambda (&rest _) (ert-fail "Cancelled prompt sent"))))
+       (ai-code-derive-pr-learning)
+       (should-not (file-exists-p dir))))))
+
+(ert-deftest ai-code-test-all-document-prompts-require-rendered-figures ()
+  "All Org derivation builders share one conditional image-output policy."
+  (dolist (builder '(ai-code--derive-ddd-context-prompt
+                     ai-code--derive-test-context-prompt
+                     ai-code--derive-c4-plantuml-prompt
+                     ai-code--derive-repo-map-prompt
+                     ai-code--derive-repo-learning-prompt
+                     ai-code--derive-repo-improvements-prompt
+                     ai-code--build-architecture-guardrails-prompt))
+    (let ((prompt (funcall builder "/tmp/repo/")))
+      (should (string-search (string-trim-right ai-code--org-document-figure-rule)
+                             prompt))
+      (should (string-search ":exports results" prompt))
+      (should-not (string-search ":exports both" prompt))
+      (should-not (string-search "do not generate additional files" prompt))))
+  (let ((prompt (ai-code--derive-pr-learning-prompt
+                 "https://github.com/acme/demo/pull/42" "/tmp/guide.org"
+                 'github-mcp)))
+    (should (string-search ai-code--org-document-figure-rule prompt))
+    (should (string-search ":exports results" prompt))
+    (should-not (string-search ":exports both" prompt))
+    (should-not (string-search "without generating additional files" prompt)))
+  (dolist (needle '(":file" ":exports results" "#+RESULTS:" ".svg" ".png"
+                    ".jpg" "relative" "already exists"
+                    "Do not execute" "unavailable"))
+    (should (string-search needle ai-code--org-document-figure-rule))))
+
 (provide 'test_ai-code-doc)
 ;;; test_ai-code-doc.el ends here
 ;;; test_ai-code-doc.el ends here

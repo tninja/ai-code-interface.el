@@ -61,6 +61,30 @@ buffer order and absolute paths.  On a non-file line without marks,
 (defconst ai-code-files-dir-name ".ai.code.files"
   "Directory name for storing AI task files.")
 
+(defconst ai-code--org-document-figure-rule
+  (concat
+   "\n\nORG DOCUMENT FIGURES: Whenever a diagram or chart is encoded in an "
+   "Org Babel block (PlantUML, Mermaid, Graphviz, plotting languages, etc.), "
+   "render it to an actual image file using an explicit :file header. "
+   "Prefer .svg; use .png or .jpg (or .jpeg) only if the renderer does "
+   "not support SVG. Use distinct, descriptive filenames relative to the "
+   "Org document, preferably in a document-specific figure directory. "
+   "Set :exports results explicitly on every graphical Babel source block "
+   "so only the rendered chart is exported, not its generating code. "
+   "Retain the editable source in the Org file and include the actual "
+   "relative image link under #+RESULTS: immediately after the block, "
+   "so GitHub and Org exporters display the pre-rendered image without "
+   "requiring execution. Do not duplicate the generating code in visible "
+   "text or example blocks. Check that each referenced image "
+   "actually exists and matches its source block. If a file already exists, "
+   "do not overwrite unrelated assets. Do not execute untrusted source "
+   "blocks or install renderers without permission. If safe local rendering "
+   "is unavailable, retain the block with its intended output path, report "
+   "the rendering limitation, and do not invent a successful result. "
+   "Only render figures when they improve understanding; ordinary Org "
+   "tables and non-graphical code examples do not need image output.\n")
+  "Shared output guidance for graphical Org document source blocks.")
+
 (defun ai-code--git-root (&optional dir)
   "Return the normalized Git repository root path, or nil.
 Calls `magit-toplevel' with optional DIR argument and applies
