@@ -342,7 +342,7 @@ selects how code references are linked."
    (ai-code--org-link-instruction ai-code-c4-plantuml-output-relative-path link-style)
    ai-code--org-document-figure-rule
    "For every diagram, include explanatory notes after the PlantUML block that summarize what the diagram shows and what remains uncertain.\n"
-   "Use Org Babel blocks like #+begin_src plantuml :file c4-context.svg :exports both and include @startuml / @enduml inside each block.\n"
+   "Use Org Babel blocks like #+begin_src plantuml :file c4-context.svg :exports results and include @startuml / @enduml inside each block.\n"
    "Use PlantUML C4 includes such as !include <C4/C4_Context>, !include <C4/C4_Container>, and !include <C4/C4_Component> when appropriate.\n"
    (format "Repository root: %s\n" git-root)
    (format "Create or update the Org file at %s.\n\n"
@@ -440,7 +440,7 @@ selects how code references are linked."
    (ai-code--org-link-instruction ai-code-repo-learning-output-relative-path link-style)
    ai-code--org-document-figure-rule
    "Use the best mix of plain-language explanations, tables, diagrams, and guided code walkthroughs for each topic.\n"
-   "When visual graphs improve understanding, embed focused PlantUML diagrams in Org Babel blocks like #+begin_src plantuml :file learning-overview.svg :exports both with @startuml / @enduml (using C4 includes when helpful), followed by explanatory notes summarizing what the diagram teaches and what remains uncertain; prefer tables or concise lists when a diagram would add noise.\n"
+   "When visual graphs improve understanding, embed focused PlantUML diagrams in Org Babel blocks like #+begin_src plantuml :file learning-overview.svg :exports results with @startuml / @enduml (using C4 includes when helpful), followed by explanatory notes summarizing what the diagram teaches and what remains uncertain; prefer tables or concise lists when a diagram would add noise.\n"
    (format "Repository root: %s\n" git-root)
    (format "Create or update the Org file at %s.\n\n"
            (ai-code--topic-file-name ai-code-repo-learning-output-relative-path topic))
@@ -792,7 +792,7 @@ REVIEW-SOURCE selects the preferred GitHub research tool."
    "Show behavior before and after the change with a comparison table, "
    "concrete examples, and focused architecture or sequence diagrams "
    "where they aid understanding. Embed PlantUML in Org Babel blocks "
-   "(#+begin_src plantuml :file before-after.svg :exports both with "
+   "(#+begin_src plantuml :file before-after.svg :exports results with "
    "@startuml / @enduml). Explain each diagram in plain language.\n"
    "* Guided Code Walkthrough\n"
    "Group changed files by responsibility rather than diff order; trace "
