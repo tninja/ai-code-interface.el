@@ -1259,13 +1259,18 @@ A buffer that visits no file offers the scope name alone."
     (let ((prompt (funcall builder "/tmp/repo/")))
       (should (string-search (string-trim-right ai-code--org-document-figure-rule)
                              prompt))
+      (should (string-search ":exports results" prompt))
+      (should-not (string-search ":exports both" prompt))
       (should-not (string-search "do not generate additional files" prompt))))
   (let ((prompt (ai-code--derive-pr-learning-prompt
                  "https://github.com/acme/demo/pull/42" "/tmp/guide.org"
                  'github-mcp)))
     (should (string-search ai-code--org-document-figure-rule prompt))
+    (should (string-search ":exports results" prompt))
+    (should-not (string-search ":exports both" prompt))
     (should-not (string-search "without generating additional files" prompt)))
-  (dolist (needle '(":file" ".svg" ".png" ".jpg" "relative" "already exists"
+  (dolist (needle '(":file" ":exports results" "#+RESULTS:" ".svg" ".png"
+                    ".jpg" "relative" "already exists"
                     "Do not execute" "unavailable"))
     (should (string-search needle ai-code--org-document-figure-rule))))
 
