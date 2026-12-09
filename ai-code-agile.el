@@ -1236,6 +1236,80 @@ to fix code."
   (interactive)
   (ai-code--run-test-ai-assisted))
 
+(defun ai-code--simplify-tests-boundary (root branch base merge-base)
+  "Return test simplification scope for ROOT, BRANCH, BASE and MERGE-BASE."
+  (concat
+   "\n\nTEST SIMPLIFICATION SCOPE AND SAFETY:\n"
+   (format "Repository: %s\nCurrent branch: %s\nSelected base: %s\nMerge-base commit: %s\n"
+           root branch base merge-base)
+   "Inspect the diff from the merge-base to HEAD and relevant staged and unstaged "
+   "changes, including relevant untracked test files. Identify the tests or "
+   "test cases added or changed by this work; distinguish committed and "
+   "uncommitted changes. Compare with existing tests, but only edit test "
+   "changes introduced by the current work. Preserve unrelated user edits "
+   "and pre-existing tests and assertions; do not expand to repository-wide "
+   "cleanup. If the scope is unclear or there are no eligible changes, stop "
+   "and explain rather than guessing.\n"
+   ai-code--high-value-tests-instruction "\n"
+   "Identify duplicate or redundant scenarios by comparing exercised "
+   "behavior, setup, assertions, failure modes and requirements. Prefer "
+   "small, readable tests, shared fixtures or parameterization only when "
+   "they genuinely reduce complexity. Preserve distinct behaviors, "
+   "boundary and negative cases, regression and acceptance coverage, "
+   "determinism and meaningful assertions; do not weaken assertions, "
+   "skip tests, or hide failures. Similar code or line coverage alone "
+   "does not establish redundancy. Keep a test if its unique value is uncertain.\n"
+   "Run the relevant existing tests before and after changes using the "
+   "project's normal test commands. If the baseline fails or cannot be "
+   "run, report it and stop before removing or consolidating tests. "
+   "Check the retained assertions against removed scenarios and use "
+   "existing coverage or mutation tools when practical; do not install "
+   "new tools or claim equivalence from a green suite alone. If a regression "
+   "or loss of meaningful coverage is discovered, undo only your own "
+   "simplification and report it.\n"
+   "Do not modify production code, build/configuration files, documentation "
+   "or unrelated test files. Only simplify eligible test code and necessary "
+   "test-only fixtures in scope. Do not stage, commit, push, reset, or "
+   "change branches. Report defects instead of fixing production code. "
+   "Summarize tests removed or combined, why each is redundant, the "
+   "retained test or assertion covering each scenario, and exact before "
+   "and after commands/results, limitations and remaining risks. "
+   "It is fine to make no changes when no safe simplification exists."))
+
+(defun ai-code--simplify-tests-stage ()
+  "Ask AI to simplify redundant tests introduced by the current branch."
+  (let* ((root (or (ai-code--git-root)
+                   (user-error "Simplify Test requires a Git repository")))
+         (default-directory (file-name-as-directory root))
+         (branch (or (magit-get-current-branch)
+                     (user-error "Simplify Test requires a current branch")))
+         (base (string-trim
+                (or (ai-code-read-string
+                     "Compare with base branch/ref: "
+                     (ai-code--value-simplification-default-base))
+                    "")))
+         (merge-base
+          (progn
+            (unless (and (not (string-empty-p base))
+                         (magit-rev-verify base))
+              (user-error "Select an existing base branch or ref"))
+            (or (magit-git-string "merge-base" base "HEAD")
+                (user-error "No common ancestor with %s" base))))
+         (boundary (ai-code--simplify-tests-boundary root branch base merge-base))
+         (prompt (concat "Simplify tests introduced by the current branch. "
+                         "Reduce unnecessary duplication without losing test value."
+                         boundary))
+         (ai-code-prompt-preprocess-filepaths nil)
+         (ai-code--prompt-project-only t))
+    ;; This is a test cleanup, not another Red/Green implementation cycle.
+    (ai-code-with-prompt-policy ()
+      (ai-code--confirm-and-send
+       "Edit simplify-test request: " prompt
+       :after-edit (lambda (edited)
+                     (if (string-suffix-p boundary edited)
+                         edited
+                       (concat edited boundary)))))))
+
 ;;;###autoload
 (defun ai-code-tdd-cycle ()
   "Guide through Test Driven Development cycle (Red-Green-Refactor).
@@ -1284,7 +1358,8 @@ Works with both source code and test files that have been added to ai-code."
                                "4. Red + Green (One prompt)"
                                "5. Red + Green + Blue (One prompt)"
                                "6. Learning tests (Derive unit tests as a tutorial for a topic)"
-                               "7. Acceptance tests (Verify feature requirements)")
+                               "7. Acceptance tests (Verify feature requirements)"
+                               "8. Simplify Test")
                          nil t))
            (stage-num (string-to-number (substring cycle-stage 0 1))))
       (cond
@@ -1307,7 +1382,9 @@ Works with both source code and test files that have been added to ai-code."
        ((= stage-num 6) (ai-code-derive-topic-unit-tests))
        ((= stage-num 7)
         (ai-code--acceptance-test-stage
-         function-name selected-requirements region-text))))))
+         function-name selected-requirements region-text))
+       ;; Simplify redundant tests introduced by the current branch.
+       ((= stage-num 8) (ai-code--simplify-tests-stage))))))
 
 (provide 'ai-code-agile)
 
