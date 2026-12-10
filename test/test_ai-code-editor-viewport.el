@@ -2036,5 +2036,123 @@ directory."
           (kill-buffer buffer))
         (delete-directory directory t)))))
 
+(ert-deftest test-ai-code-editor-viewport--follow-up-submit-wires-hints-and-dispatch ()
+  "Follow-up finish should expose hints only when supported and run follow-up submit."
+  (ai-code-editor-viewport-test--with-buffer
+      (source-buffer "*pi[viewport-followup]*")
+    (let* ((directory (make-temp-file "ai-code-editor-followup-" t))
+           (status-file (make-temp-file "ai-code-editor-status-"))
+           (file (expand-file-name "prompt.md" directory))
+           (fields (list status-file directory "1" file))
+           (payload
+            (base64-encode-string
+             (concat (mapconcat #'identity fields "\0") "\0")
+             t))
+           (ai-code-editor-viewport-submit-delay 0)
+           (ai-code-editor-viewport-window-placement 'replace)
+           observed-header
+           observed-source-hint
+           submitted)
+      (unwind-protect
+          (progn
+            (with-temp-file file
+              (insert "draft"))
+            ;; Unsupported sessions reject follow-up finish and omit hints.
+            (with-current-buffer source-buffer
+              (setq-local ai-code-editor-viewport--submit-function
+                          (lambda () (push 'default submitted))))
+            (cl-letf (((symbol-function 'ai-code-editor-viewport--display)
+                       (lambda (&rest _args) nil))
+                      ((symbol-function 'recursive-edit)
+                       (lambda ()
+                         (setq observed-header
+                               (substring-no-properties header-line-format))
+                         (should-not (key-binding (kbd "C-c M-<return>")))
+                         (should-error
+                          (ai-code-editor-viewport-finish-follow-up)
+                          :type 'user-error)
+                         (should-error
+                          (ai-code-editor-viewport-finish '(4))
+                          :type 'user-error)
+                         (ai-code-editor-viewport-finish)))
+                      ((symbol-function 'exit-recursive-edit) #'ignore))
+              (should
+               (eq (ai-code-editor-viewport--open-request
+                    source-buffer payload)
+                   'finished)))
+            (should-not (string-match-p "follow-up" observed-header))
+            ;; Supported sessions show follow-up hints and invoke the follow-up fn.
+            (with-current-buffer source-buffer
+              (erase-buffer)
+              (insert "› prompt")
+              (goto-char (point-min))
+              (forward-char 2)
+              (setq-local ai-code-editor-viewport--follow-up-submit-function
+                          (lambda () (push 'followup submitted)))
+              (let ((overlay
+                     (ai-code-editor-viewport--disable-source-input
+                      source-buffer)))
+                (unwind-protect
+                    (setq observed-source-hint
+                          (substring-no-properties
+                           (get-char-property (point) 'display)))
+                  (delete-overlay overlay))))
+            (should (string-match-p "C-c M-\\(?:<return>\\|RET\\): follow-up"
+                                    observed-source-hint))
+            (dolist (trigger (list #'ai-code-editor-viewport-finish-follow-up
+                                   (lambda ()
+                                     (ai-code-editor-viewport-finish '(4)))))
+              (setq submitted nil)
+              (with-temp-file file
+                (insert "queued prompt"))
+              (let (scheduled-args)
+                (cl-letf (((symbol-function 'ai-code-editor-viewport--display)
+                           (lambda (&rest _args) nil))
+                          ((symbol-function 'recursive-edit)
+                           (lambda ()
+                             (setq observed-header
+                                   (substring-no-properties header-line-format))
+                             (should (eq (key-binding (kbd "C-c M-<return>"))
+                                         #'ai-code-editor-viewport-finish-follow-up))
+                             (should (eq (key-binding (kbd "C-c M-RET"))
+                                         #'ai-code-editor-viewport-finish-follow-up))
+                             (funcall trigger)))
+                          ((symbol-function 'exit-recursive-edit) #'ignore)
+                          ((symbol-function 'run-at-time)
+                           (lambda (_delay _repeat fn &rest args)
+                             (setq scheduled-args (cons fn args)))))
+                  (should
+                   (eq (ai-code-editor-viewport--open-request
+                        source-buffer payload)
+                       'followup))
+                  (let ((token
+                         (buffer-local-value
+                          'ai-code-editor-viewport--pending-submit-token
+                          source-buffer)))
+                    (should (stringp token))
+                    (should
+                     (ai-code-editor-viewport--dispatch-payload
+                      source-buffer (concat "submit-ready:" token)))
+                    (should scheduled-args)
+                    (apply (car scheduled-args) (cdr scheduled-args))
+                    (should (equal submitted '(followup)))
+                    (should-not
+                     (buffer-local-value
+                      'ai-code-editor-viewport--pending-submit-function
+                      source-buffer))))))
+            (should (string-match-p "C-c M-\\(?:<return>\\|RET\\): follow-up"
+                                    observed-header))
+            ;; Discarding a pending token clears any pending follow-up override.
+            (with-current-buffer source-buffer
+              (setq ai-code-editor-viewport--pending-submit-token "tok"
+                    ai-code-editor-viewport--pending-submit-function #'ignore)
+              (ai-code-editor-viewport--discard-submit-token source-buffer "tok")
+              (should-not ai-code-editor-viewport--pending-submit-function)))
+        (when-let* ((buffer (get-file-buffer file)))
+          (kill-buffer buffer))
+        (when (file-exists-p status-file)
+          (delete-file status-file))
+        (delete-directory directory t)))))
+
 (provide 'test_ai-code-editor-viewport)
 ;;; test_ai-code-editor-viewport.el ends here

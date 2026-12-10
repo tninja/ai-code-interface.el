@@ -79,7 +79,7 @@ the input view before AI Code sends the return key."
   :group 'ai-code)
 
 (defvar-local ai-code-editor-viewport--outcome nil
-  "Outcome of the active editor viewport: `finished' or `canceled'.")
+  "Outcome of the active editor viewport: `finished', `followup', or `canceled'.")
 
 (defvar-local ai-code-editor-viewport--previous-header-line nil
   "Header line shown before editor viewport mode was enabled.")
@@ -92,6 +92,9 @@ the input view before AI Code sends the return key."
 
 (defvar-local ai-code-editor-viewport--submit-function nil
   "Function that submits restored TUI input for this source buffer.")
+
+(defvar-local ai-code-editor-viewport--follow-up-submit-function nil
+  "Optional function that queues restored TUI input as a follow-up.")
 
 (defvar-local ai-code-editor-viewport-source-cursor-function nil
   "Function returning the live terminal cursor position for this source.")
@@ -127,9 +130,31 @@ VIEWPORT defaults to the current buffer."
 
 ;;;; Viewport mode
 
+(defun ai-code-editor-viewport--follow-up-available-p (&optional buffer)
+  "Return non-nil when BUFFER or its source session supports follow-up submit."
+  (let* ((target (or buffer (current-buffer)))
+         (source (or (ai-code-editor-viewport-source-buffer target)
+                     target)))
+    (and (buffer-live-p source)
+         (functionp
+          (buffer-local-value
+           'ai-code-editor-viewport--follow-up-submit-function
+           source)))))
+
+(defun ai-code-editor-viewport--follow-up-binding (command)
+  "Return COMMAND when the current viewport or source supports follow-up."
+  (when (ai-code-editor-viewport--follow-up-available-p)
+    command))
+
 (defvar ai-code-editor-viewport-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "C-c C-c") #'ai-code-editor-viewport-finish)
+    (define-key map (kbd "C-c M-RET")
+                '(menu-item "" ai-code-editor-viewport-finish-follow-up
+                            :filter ai-code-editor-viewport--follow-up-binding))
+    (define-key map (kbd "C-c M-<return>")
+                '(menu-item "" ai-code-editor-viewport-finish-follow-up
+                            :filter ai-code-editor-viewport--follow-up-binding))
     (define-key map (kbd "C-c C-k") #'ai-code-editor-viewport-cancel)
     (define-key map (kbd "C-g") #'ai-code-editor-viewport-cancel)
     (define-key map [remap abort-recursive-edit]
@@ -145,6 +170,7 @@ VIEWPORT defaults to the current buffer."
 
 (defconst ai-code-editor-viewport--header-hints
   '((ai-code-editor-viewport-finish "submit")
+    (ai-code-editor-viewport-finish-follow-up "follow-up")
     (ai-code-editor-viewport-cancel "cancel" :all-bindings t)
     (ai-code-editor-viewport-yank "paste text, files, or images"))
   "Commands and descriptions shown in an editor viewport header.")
@@ -175,12 +201,17 @@ first binding, including bindings supplied through command remapping."
   (let ((finish-keys
          (ai-code-editor-viewport--header-command-keys
           #'ai-code-editor-viewport-finish nil))
+        (follow-up-keys
+         (ai-code-editor-viewport--header-command-keys
+          #'ai-code-editor-viewport-finish-follow-up nil))
         (cancel-keys
          (ai-code-editor-viewport--header-command-keys
           #'ai-code-editor-viewport-cancel t)))
     (string-join
      (delq nil
            (list (and finish-keys (format "%s: submit" finish-keys))
+                 (and follow-up-keys
+                      (format "%s: follow-up" follow-up-keys))
                  (and cancel-keys (format "%s: cancel" cancel-keys))))
      ", ")))
 
@@ -362,12 +393,26 @@ Return the temporary overlay, or nil when SOURCE-BUFFER is no longer live."
 
 ;;;; Editing lifecycle
 
-(defun ai-code-editor-viewport-finish ()
-  "Finish the current AI CLI editor viewport and save its file."
+(defun ai-code-editor-viewport-finish (&optional followup)
+  "Finish the current AI CLI editor viewport and save its file.
+With prefix argument FOLLOWUP, submit as a queued follow-up when the
+originating session supports it."
+  (interactive "P")
+  (if followup
+      (ai-code-editor-viewport-finish-follow-up)
+    (unless ai-code-editor-viewport-mode
+      (user-error "Not in an AI CLI editor viewport"))
+    (setq ai-code-editor-viewport--outcome 'finished)
+    (exit-recursive-edit)))
+
+(defun ai-code-editor-viewport-finish-follow-up ()
+  "Finish the current AI CLI editor viewport and queue as a follow-up."
   (interactive)
   (unless ai-code-editor-viewport-mode
     (user-error "Not in an AI CLI editor viewport"))
-  (setq ai-code-editor-viewport--outcome 'finished)
+  (unless (ai-code-editor-viewport--follow-up-available-p)
+    (user-error "Follow-up submission is not supported by this session"))
+  (setq ai-code-editor-viewport--outcome 'followup)
   (exit-recursive-edit))
 
 (defun ai-code-editor-viewport--discard-confirmed-p ()
@@ -813,7 +858,7 @@ refocus the original source window when it still displays SOURCE-BUFFER."
                         (memq
                          (buffer-local-value
                           'ai-code-editor-viewport--outcome buffer)
-                         '(finished canceled)))
+                         '(finished followup canceled)))
                   (condition-case nil
                       (with-current-buffer buffer
                         (recursive-edit))
@@ -821,17 +866,18 @@ refocus the original source window when it still displays SOURCE-BUFFER."
                   (unless (memq
                            (buffer-local-value
                             'ai-code-editor-viewport--outcome buffer)
-                           '(finished canceled))
+                           '(finished followup canceled))
                     (with-current-buffer buffer
                       (when (ai-code-editor-viewport--discard-confirmed-p)
                         (setq ai-code-editor-viewport--outcome
                               'canceled)))))
-                (when (eq (buffer-local-value
-                           'ai-code-editor-viewport--outcome buffer)
-                          'finished)
-                  (ai-code-editor-viewport--commit-buffer
-                   base-buffer buffer snapshot staging-file-p)
-                  (setq finished t)))
+                (let ((outcome
+                       (buffer-local-value
+                        'ai-code-editor-viewport--outcome buffer)))
+                  (when (memq outcome '(finished followup))
+                    (ai-code-editor-viewport--commit-buffer
+                     base-buffer buffer snapshot staging-file-p)
+                    (setq finished outcome))))
             (when (overlayp source-input-overlay)
               (delete-overlay source-input-overlay))
             (let ((canceled
@@ -891,19 +937,25 @@ Return non-nil only when every file was saved and finished."
   (when-let* ((files
                (ai-code-editor-viewport--parse-file-arguments
                 directory file-arguments)))
-    (cl-every
-     (lambda (file-request)
-       (let* ((file (plist-get file-request :file))
-              (staging-file-p
-               (and staging-request-p
-                    (file-in-directory-p
-                     file temporary-file-directory))))
-         (ai-code-editor-viewport--edit-file
-          file source-buffer
-          (plist-get file-request :line)
-          (plist-get file-request :column)
-          origin-frame staging-file-p)))
-     files)))
+    (let ((outcome 'finished))
+      (and (cl-every
+            (lambda (file-request)
+              (let* ((file (plist-get file-request :file))
+                     (staging-file-p
+                      (and staging-request-p
+                           (file-in-directory-p
+                            file temporary-file-directory)))
+                     (result
+                      (ai-code-editor-viewport--edit-file
+                       file source-buffer
+                       (plist-get file-request :line)
+                       (plist-get file-request :column)
+                       origin-frame staging-file-p)))
+                (when (eq result 'followup)
+                  (setq outcome 'followup))
+                result))
+            files)
+           outcome))))
 
 ;;;; Terminal request protocol
 
@@ -987,26 +1039,44 @@ and editor arguments."
        (file-error nil)))
    (ai-code-editor-viewport--parse-file-arguments directory arguments)))
 
-(defun ai-code-editor-viewport--submit-source-buffer (source-buffer)
-  "Submit restored TUI input in SOURCE-BUFFER, when it is still live."
+(defun ai-code-editor-viewport--submit-source-buffer
+    (source-buffer &optional submit-function)
+  "Submit restored TUI input in SOURCE-BUFFER, when it is still live.
+Use SUBMIT-FUNCTION when non-nil, otherwise fall back to
+`ai-code-editor-viewport--submit-function'."
   (when (buffer-live-p source-buffer)
     (with-current-buffer source-buffer
-      (when (functionp ai-code-editor-viewport--submit-function)
-        (condition-case err
-            (funcall ai-code-editor-viewport--submit-function)
-          (error
-           (message "AI Code editor submit failed: %s"
-                    (error-message-string err))))))))
+      (let ((submit-fn
+             (or submit-function
+                 ai-code-editor-viewport--submit-function)))
+        (when (functionp submit-fn)
+          (condition-case err
+              (funcall submit-fn)
+            (error
+             (message "AI Code editor submit failed: %s"
+                      (error-message-string err)))))))))
 
 (defun ai-code-editor-viewport--schedule-submit (source-buffer)
   "Schedule submission of restored TUI input in SOURCE-BUFFER."
-  (when (and (buffer-live-p source-buffer)
-             (buffer-local-value
-              'ai-code-editor-viewport--submit-function source-buffer))
-    (run-at-time (max 0 ai-code-editor-viewport-submit-delay)
-                 nil
-                 #'ai-code-editor-viewport--submit-source-buffer
-                 source-buffer)))
+  (when (buffer-live-p source-buffer)
+    (let ((override-fn
+           (with-current-buffer source-buffer
+             (prog1 ai-code-editor-viewport--pending-submit-function
+               (setq ai-code-editor-viewport--pending-submit-function nil))))
+          (default-fn
+           (buffer-local-value
+            'ai-code-editor-viewport--submit-function source-buffer)))
+      (when (or (functionp override-fn) (functionp default-fn))
+        (if override-fn
+            (run-at-time (max 0 ai-code-editor-viewport-submit-delay)
+                         nil
+                         #'ai-code-editor-viewport--submit-source-buffer
+                         source-buffer
+                         override-fn)
+          (run-at-time (max 0 ai-code-editor-viewport-submit-delay)
+                       nil
+                       #'ai-code-editor-viewport--submit-source-buffer
+                       source-buffer))))))
 
 (defun ai-code-editor-viewport--open-request
     (source-buffer payload &optional origin-frame)
@@ -1045,7 +1115,11 @@ Return non-nil after saving every requested file."
               (when submit-p
                 (setq submit-token
                       (ai-code-editor-viewport--prepare-submit-token
-                       source-buffer)))
+                       source-buffer))
+                (with-current-buffer source-buffer
+                  (setq ai-code-editor-viewport--pending-submit-function
+                        (and (eq succeeded 'followup)
+                             ai-code-editor-viewport--follow-up-submit-function))))
               (ai-code-editor-viewport--write-status
                status-file (if completed 0 1) submit-token))
           (error

@@ -195,7 +195,7 @@ follow SECONDARY-MODE and take precedence."
            (fullscreen-map (make-sparse-keymap)))
       (define-key prompt-map (kbd "S-<return>") 'mistty-newline)
       ;; Leave S-<return> only in the prompt map, also active in fullscreen.
-      (dolist (key '("@" "#" "C-<return>" "C-<escape>"))
+      (dolist (key '("@" "#" "C-<return>" "M-<return>" "C-c '" "C-<escape>"))
         (define-key fullscreen-map (kbd key) 'mistty-send-key))
       (setq-local mistty-prompt-map prompt-map)
       (setq-local mistty-special-prompt-map (make-sparse-keymap))
@@ -221,14 +221,22 @@ follow SECONDARY-MODE and take precedence."
       (test-ai-code-mistty--install-mode-overlay overlay 'prompt)
       (ai-code-backends-infra--configure-multiline-input nil)
       (should (eq (key-binding (kbd "S-<return>")) 'mistty-newline))
-      ;; Fullscreen mode shadows all five shortcuts across full + prompt maps.
+      ;; Fullscreen mode lifts bound session shortcuts and falls back when unbound.
       (ai-code-backends-infra--configure-multiline-input "\e\r")
       (test-ai-code-mistty--install-mode-overlay overlay 'full)
+      (should (eq (key-binding (kbd "M-<return>")) 'mistty-send-key))
+      (should (eq (key-binding (kbd "C-c '")) 'mistty-send-key))
+      (define-key (ai-code-backends-infra--session-keymap)
+                  (kbd "M-<return>") 'test-followup-fn)
+      (define-key (ai-code-backends-infra--session-keymap)
+                  (kbd "C-c '") 'test-compose-fn)
       (should (eq (key-binding (kbd "@")) 'test-at-fn))
       (should (eq (key-binding (kbd "S-<return>"))
                   #'ai-code-backends-infra--terminal-send-multiline-input))
       (should (eq (key-binding (kbd "C-<return>"))
                   #'ai-code-backends-infra--terminal-send-multiline-input))
+      (should (eq (key-binding (kbd "M-<return>")) 'test-followup-fn))
+      (should (eq (key-binding (kbd "C-c '")) 'test-compose-fn))
       (should (eq (key-binding (kbd "C-<escape>")) 'test-escape-fn))
       ;; Known limitation: user maps follow the secondary mode, so a
       ;; `mistty-toggle-keymap' override to the fullscreen map keeps the

@@ -65,6 +65,9 @@
 (defvar-local ai-code-editor-viewport--pending-submit-token nil
   "One-time token expected from this session's completed editor helper.")
 
+(defvar-local ai-code-editor-viewport--pending-submit-function nil
+  "One-shot submit function selected by the last finished viewport.")
+
 (defvar ai-code-editor-viewport--submit-token-counter 0
   "Sequence mixed into one-time editor submit tokens.")
 
@@ -157,7 +160,8 @@ When TOKEN is nil, discard any pending token."
     (with-current-buffer source-buffer
       (when (or (null token)
                 (equal token ai-code-editor-viewport--pending-submit-token))
-        (setq ai-code-editor-viewport--pending-submit-token nil)))))
+        (setq ai-code-editor-viewport--pending-submit-token nil
+              ai-code-editor-viewport--pending-submit-function nil)))))
 
 (defun ai-code-editor-viewport--consume-submit-ready
     (source-buffer payload)

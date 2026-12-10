@@ -60,6 +60,8 @@ Emacs movement (`C-p', `C-n', `C-b', `C-f') and scrollback navigation intact."
         (kbd "#")
         (kbd "S-<return>")
         (kbd "C-<return>")
+        (kbd "M-<return>")
+        (kbd "C-c '")
         (kbd "C-<escape>"))
   "Session shortcut keys lifted above MisTTY's sync-overlay keymap when shadowed.")
 
