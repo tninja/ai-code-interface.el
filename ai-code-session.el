@@ -14,6 +14,7 @@
 (require 'subr-x)
 (require 'tabulated-list)
 (require 'face-remap)
+(require 'hl-line)
 
 (declare-function ai-code--session-project-root "ai-code-utils" (&optional project-only))
 (declare-function ai-code--worktree-main-repo-root "ai-code-utils" (&optional dir))
@@ -339,7 +340,7 @@ comment their Scope points at; other prompts use their first line."
   "Buffer name used by the AI session dashboard.")
 
 (defconst ai-code-session-dashboard-shortcuts-hint
-  "Keys: Z cycle   RET visit session   r/g refresh   k kill session   D magit status"
+  "Keys: Z cycle   RET/double-click visit   S-↑/↓ move+visit   r/g refresh   k kill   D magit"
   "Shortcut hint shown in the dashboard mode line.")
 
 (defun ai-code-session-dashboard--repo-name (session)
@@ -546,6 +547,12 @@ When LIGHTWEIGHT is non-nil, reuse cached Git metadata instead of running Git."
   "Return the dashboard session at point."
   (ai-code-session-get (tabulated-list-get-id)))
 
+(defun ai-code-session-dashboard--highlight-range ()
+  "Return the current session row range, or an empty range off entries."
+  (if (tabulated-list-get-id)
+      (cons (line-beginning-position) (line-beginning-position 2))
+    (cons (point) (point))))
+
 (defun ai-code-session-dashboard--sync-columns (&optional force)
   "Sync `tabulated-list-format' for `ai-code-session-dashboard--scope'.
 When FORCE is nil, preserve custom column widths if column names match."
@@ -574,7 +581,9 @@ spawning Git subprocesses."
     (tabulated-list-print t)
     (when (and (not (tabulated-list-get-id))
                (save-excursion (forward-line 1) (tabulated-list-get-id)))
-      (forward-line 1))))
+      (forward-line 1))
+    (when hl-line-mode
+      (hl-line-highlight))))
 
 (declare-function ai-code-backends-infra--display-buffer-in-side-window
                   "ai-code-backends-infra" (buffer))
@@ -673,6 +682,8 @@ without creating a full-screen tab."
          window)
     (unless (buffer-live-p buffer)
       (user-error "No live AI session on this line"))
+    (when hl-line-mode
+      (hl-line-highlight))
     (setq window
           (or (get-buffer-window buffer)
               (ai-code-session-dashboard--visit-existing-tab buffer)
@@ -689,6 +700,32 @@ without creating a full-screen tab."
       (set-window-parameter panel 'ai-code-session-dashboard-anchor window))
     (select-window window)
     (ai-code-session-dashboard--show-task (ai-code-session-task-file session))))
+
+(defun ai-code-session-dashboard--move-and-visit (direction)
+  "Move by DIRECTION lines and visit an adjacent session if present.
+Keep point unchanged at the list boundaries."
+  (let ((origin (point)))
+    (if (and (zerop (forward-line direction)) (tabulated-list-get-id))
+        (ai-code-session-dashboard-visit)
+      (goto-char origin))))
+
+(defun ai-code-session-dashboard-visit-previous ()
+  "Move to and visit the previous session."
+  (interactive)
+  (ai-code-session-dashboard--move-and-visit -1))
+
+(defun ai-code-session-dashboard-visit-next ()
+  "Move to and visit the next session."
+  (interactive)
+  (ai-code-session-dashboard--move-and-visit 1))
+
+(defun ai-code-session-dashboard-mouse-visit (event)
+  "Visit the session at mouse EVENT, ignoring non-session lines."
+  (interactive "e")
+  (mouse-set-point event)
+  (when (and (derived-mode-p 'ai-code-session-dashboard-mode)
+             (tabulated-list-get-id))
+    (ai-code-session-dashboard-visit)))
 
 (defun ai-code-session-dashboard-kill-session ()
   "Kill the session on the current line, after confirmation when needed."
@@ -724,6 +761,9 @@ without creating a full-screen tab."
     (define-key map (kbd "Z") #'ai-code-cycle-session-dashboard)
     (define-key map (kbd "q") #'ai-code-session-dashboard-quit)
     (define-key map (kbd "RET") #'ai-code-session-dashboard-visit)
+    (define-key map (kbd "<S-up>") #'ai-code-session-dashboard-visit-previous)
+    (define-key map (kbd "<S-down>") #'ai-code-session-dashboard-visit-next)
+    (define-key map (kbd "<double-mouse-1>") #'ai-code-session-dashboard-mouse-visit)
     (define-key map (kbd "r") #'ai-code-session-dashboard-refresh)
     (define-key map (kbd "g") #'ai-code-session-dashboard-refresh)
     (define-key map (kbd "k") #'ai-code-session-dashboard-kill-session)
@@ -734,7 +774,7 @@ without creating a full-screen tab."
 ;; Evil is optional.  Give dashboard commands precedence over Normal-state
 ;; bindings without changing the state of other buffers.
 (with-eval-after-load 'evil
-  (dolist (key '("Z" "q" "RET" "r" "g" "k" "D"))
+  (dolist (key '("Z" "q" "RET" "r" "g" "k" "D" "<S-up>" "<S-down>" "<double-mouse-1>"))
     (let ((binding (kbd key)))
       (evil-define-key* 'normal ai-code-session-dashboard-mode-map
                         binding
@@ -826,6 +866,9 @@ unchanged."
   (setq-local mode-line-format
               (list " " (propertize ai-code-session-dashboard-shortcuts-hint
                                     'face 'mode-line)))
+  (setq-local hl-line-range-function #'ai-code-session-dashboard--highlight-range)
+  (setq-local hl-line-sticky-flag t)
+  (hl-line-mode 1)
   (add-hook 'tabulated-list-revert-hook #'ai-code-session-dashboard-refresh nil t)
   (tabulated-list-init-header))
 
