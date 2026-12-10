@@ -493,9 +493,44 @@ that should be recorded in the prompt history file."
   "When non-nil, do not send prompts to a visible session in another project.
 Bind this for task workflows that explicitly choose their working directory.")
 
+(defun ai-code--prompt-multiple-visible-sessions ()
+  "Return distinct terminal session buffers visible on the current frame."
+  (delete-dups
+   (cl-loop for window in (window-list nil 'no-minibuffer)
+            for buffer = (window-buffer window)
+            when (and (ai-code-backends-infra--session-buffer-p buffer)
+                      (buffer-local-value
+                       'ai-code-backends-infra--session-terminal-backend buffer))
+            collect buffer)))
+
+(defun ai-code--prompt-choose-visible-target (visible)
+  "Choose one session from VISIBLE and project sessions, never broadcast."
+  (let* ((project (ai-code--find-project-session-buffers))
+         (choices (if ai-code--prompt-project-only
+                      project
+                    (delete-dups (append visible project)))))
+    (cond
+     ((null choices) nil)
+     ((memq (current-buffer) choices)
+      (current-buffer))
+     ((length= choices 1) (car choices))
+     (t
+      (let* ((names (mapcar #'buffer-name choices))
+             (name (completing-read "Multiple AI sessions available.  Send to: "
+                                    names nil t)))
+        (or (cl-find name choices :key #'buffer-name :test #'equal)
+            (user-error "No AI session selected")))))))
+
 (defun ai-code--prompt-choose-target-session ()
   "Choose AI session buffer to send prompt to.
 Return a session buffer, or nil for default backend dispatch."
+  (let ((visible (ai-code--prompt-multiple-visible-sessions)))
+    (if (cdr visible)
+        (ai-code--prompt-choose-visible-target visible)
+      (ai-code--prompt-choose-single-visible-target))))
+
+(defun ai-code--prompt-choose-single-visible-target ()
+  "Preserve the original single-visible-session routing policy."
   (when-let ((visible-session (ai-code--find-visible-session-buffer)))
     (let* ((project-sessions (ai-code--find-project-session-buffers))
            (visible-is-project-session (memq visible-session project-sessions))

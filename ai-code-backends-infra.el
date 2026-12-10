@@ -864,8 +864,9 @@ buffer is in scroll/copy mode, working around bug #1422."
       (cl-pushnew resize-handler ai-code-backends-infra--reflow-advised-handlers
                   :test #'eq))))
 
-(defun ai-code-backends-infra--show-buffer-in-side-window (buffer)
+(defun ai-code-backends-infra--show-buffer-in-side-window (buffer &optional slot)
   "Display BUFFER in the configured side window and fit its size.
+When SLOT is non-nil, explicitly request that side-window slot.
 Leave window focus, last-accessed session tracking, and terminal
 dimensions unchanged.  Return the window displaying BUFFER."
   ;; Settle pending manual changes before displaying BUFFER can resize its
@@ -875,19 +876,22 @@ dimensions unchanged.  Return the window displaying BUFFER."
   (let ((window
          (if ai-code-backends-infra-use-side-window
              (let* ((side ai-code-backends-infra-window-side)
-                    (display-buffer-alist
-                     `((,(regexp-quote (buffer-name buffer))
-                        (display-buffer-in-side-window)
-                        (side . ,side)
-                        (slot . 0)
-                        ,@(when (memq side '(left right))
-                            `((window-width . ,#'ai-code-backends-infra--fit-side-window-body-width)
-                              (preserve-size . (t . nil))))
-                        ,@(when (memq side '(top bottom))
-                            `((window-height . ,ai-code-backends-infra-window-height)
-                              (preserve-size . (nil . t))))
-                        (window-parameters . ((no-delete-other-windows . t)))))))
-               (display-buffer buffer))
+                    (action-alist
+                     `((side . ,side)
+                       (slot . ,(or slot 0))
+                       ,@(when (memq side '(left right))
+                           `((window-width . ,#'ai-code-backends-infra--fit-side-window-body-width)
+                             (preserve-size . (t . nil))))
+                       ,@(when (memq side '(top bottom))
+                           `((window-height . ,ai-code-backends-infra-window-height)
+                             (preserve-size . (nil . t))))
+                       (window-parameters . ((no-delete-other-windows . t))))))
+               (if slot
+                   (display-buffer-in-side-window buffer action-alist)
+                 (let ((display-buffer-alist
+                        `((,(regexp-quote (buffer-name buffer))
+                           (display-buffer-in-side-window) ,@action-alist))))
+                   (display-buffer buffer))))
            (display-buffer buffer))))
     (when (and window (buffer-live-p buffer))
       (ai-code-backends-infra--configure-side-window-size window)
@@ -896,9 +900,11 @@ dimensions unchanged.  Return the window displaying BUFFER."
         (ai-code-backends-infra--record-side-window-sizes (window-frame window))))
     window))
 
-(defun ai-code-backends-infra--display-buffer-in-side-window (buffer)
-  "Display BUFFER in a side window."
-  (let ((window (ai-code-backends-infra--show-buffer-in-side-window buffer)))
+(defun ai-code-backends-infra--display-buffer-in-side-window (buffer &optional slot)
+  "Display BUFFER in a side window, optionally at SLOT."
+  (let ((window (if slot
+                    (ai-code-backends-infra--show-buffer-in-side-window buffer slot)
+                  (ai-code-backends-infra--show-buffer-in-side-window buffer))))
     (setq ai-code-backends-infra--last-accessed-buffer buffer)
     (when (and window ai-code-backends-infra-focus-on-open)
       (select-window window))
@@ -911,6 +917,69 @@ dimensions unchanged.  Return the window displaying BUFFER."
         (when (eq ai-code-backends-infra--session-terminal-backend 'ghostel)
           (ai-code-ghostel-image-preview-schedule-visible-linkify window))))
     window))
+
+(defun ai-code-backends-infra--display-session-alongside (buffer)
+  "Display BUFFER beside the sole visible managed AI side window.
+Use another native side-window slot, without replacing existing windows.
+Never start, kill, or reassign a session.  Signal a user error when the
+configured side has no available slot or sufficient space."
+  (unless ai-code-backends-infra-use-side-window
+    (user-error "AI side windows are disabled"))
+  (unless (ai-code-backends-infra--live-terminal-session-p buffer)
+    (user-error "Select a live terminal-managed AI session"))
+  (if-let* ((visible (get-buffer-window buffer (selected-frame))))
+      (progn (select-window visible) visible)
+    (let* ((side ai-code-backends-infra-window-side)
+           (windows (cl-remove-if-not
+                     (lambda (window)
+                       (eq (window-parameter window 'window-side) side))
+                     (window-list nil 'nomini)))
+           (managed (cl-remove-if-not
+                     #'ai-code-backends-infra--managed-side-window-p windows))
+           (slot (cl-find-if
+                  (lambda (candidate)
+                    (not (cl-some
+                          (lambda (window)
+                            (equal (window-parameter window 'window-slot)
+                                   candidate))
+                          windows)))
+                  '(0 1))))
+      (unless (= (length managed) 1)
+        (user-error "Open exactly one AI session on this side first"))
+      (unless slot
+        (user-error "No free AI side-window slot; hide a panel first"))
+      ;; Emacs may reuse an occupied slot when window-sides-slots limits
+      ;; creation.  Check the actual layout and roll back on failure.
+      (let ((configuration (current-window-configuration))
+            (originals (mapcar (lambda (window)
+                                (cons window (window-buffer window)))
+                              windows))
+            window)
+        (condition-case err
+            (progn
+              (setq window
+                    (ai-code-backends-infra--show-buffer-in-side-window buffer slot))
+              (unless (and (window-live-p window)
+                           (eq (window-buffer window) buffer)
+                           (eq (window-parameter window 'window-side) side)
+                           (equal (window-parameter window 'window-slot) slot)
+                           (cl-every (lambda (entry)
+                                       (and (window-live-p (car entry))
+                                            (eq (window-buffer (car entry))
+                                                (cdr entry))))
+                                     originals))
+                (user-error "Cannot create a second AI side window"))
+              (dolist (panel (cons window managed))
+                (ai-code-backends-infra--sync-terminal-dimensions
+                 (window-buffer panel) panel))
+              (setq ai-code-backends-infra--last-accessed-buffer buffer)
+              (when ai-code-backends-infra-focus-on-open
+                (select-window window))
+              window)
+          (error
+           (set-window-configuration configuration)
+           (ai-code-backends-infra--record-side-window-sizes (selected-frame))
+           (user-error "Cannot open alongside: %s" (error-message-string err))))))))
 
 (defun ai-code-backends-infra--fit-side-window-body-width (window)
   "Resize WINDOW so its body width matches `ai-code-backends-infra-window-width'."
