@@ -837,6 +837,78 @@
                (lambda (&rest _) (ert-fail "Blank context reached Compose"))))
       (should-error (ai-code-verify-context) :type 'user-error))))
 
+(ert-deftest ai-code-verify-test-section-independent-agent-and-sibling-result ()
+  "Verify only the innermost section and send to the chosen live session."
+  (let* ((contents "* Parent\n** DONE Analysis\nClaim under review.\n*** Details\nEvidence.\n** Next\nUnrelated text.\n")
+         (file (make-temp-file "ai-code-verify-section-" nil ".org" contents))
+         (reviewer (generate-new-buffer " *verify-reviewer*"))
+         draft sent)
+    (unwind-protect
+        (with-temp-buffer
+          (insert-file-contents file)
+          (setq buffer-file-name file)
+          (org-mode)
+          (goto-char (point-min))
+          (search-forward "Claim under review.")
+          (set-buffer-modified-p nil)
+          (let ((ai-code-prompt-suffix-functions '(ignore)))
+            (cl-letf (((symbol-function 'ai-code-compose-read)
+                       (lambda (_label prompt)
+                         (setq draft prompt)
+                         "Check the accuracy independently."))
+                      ((symbol-function 'ai-code-send--select-session)
+                       (lambda (&optional _prompt) reviewer))
+                      ((symbol-function 'ai-code-backends-infra-session-buffers)
+                       (lambda () (list reviewer)))
+                      ((symbol-function 'ai-code--send-prompt-to-session-buffer)
+                       (lambda (prompt buffer)
+                         (should (eq buffer reviewer))
+                         (setq sent prompt)))
+                      ((symbol-function 'ai-code--insert-prompt)
+                       (lambda (prompt &optional send-function)
+                         (should ai-code--suppress-org-summary-prompt)
+                         (should-not ai-code-prompt-suffix-functions)
+                         (should ai-code--prompt-already-edited)
+                         (funcall send-function prompt))))
+              (ai-code-verify-org-section)))
+          (dolist (needle (list file "Analysis" "Parent" "lines 2-5"
+                               "independent" "same heading level"))
+            (should (string-search needle draft)))
+          (should (string-prefix-p "Check the accuracy independently." sent))
+          (should (string-search file sent))
+          (should (string-search "same heading level" sent))
+          (should (string-search "CONFIRMED" sent))
+          (should (string-search "UNVERIFIED" sent))
+          (should (string-search "Do not modify" sent))
+          (should-not (string-search "Unrelated text" sent))
+          (should (equal contents (buffer-string)))
+          (should-not (buffer-modified-p)))
+      (kill-buffer reviewer)
+      (delete-file file))))
+
+(ert-deftest ai-code-verify-test-section-cancel-does-not-pick-or-send ()
+  "Cancellation must not select a session or send a verification."
+  (ai-code-verify-test--with-org "* Analysis\nClaim.\n"
+    (cl-letf (((symbol-function 'file-readable-p) (lambda (_) t))
+              ((symbol-function 'ai-code-compose-read) (lambda (&rest _) nil))
+              ((symbol-function 'ai-code-send--select-session)
+               (lambda (&rest _) (ert-fail "Cancelled verification picked a session")))
+              ((symbol-function 'ai-code--insert-prompt)
+               (lambda (&rest _) (ert-fail "Cancelled verification was sent"))))
+      (ai-code-verify-org-section))))
+
+(ert-deftest ai-code-verify-test-section-requires-saved-org-heading ()
+  "Reject non-Org buffers, unsaved changes and text before the first heading."
+  (with-temp-buffer
+    (should-error (ai-code-verify-org-section) :type 'user-error))
+  (ai-code-verify-test--with-org "Preamble\n* Analysis\nClaim.\n"
+    (cl-letf (((symbol-function 'file-readable-p) (lambda (_) t)))
+      (goto-char (point-min))
+      (should-error (ai-code-verify-org-section) :type 'user-error)
+      (goto-char (point-max))
+      (set-buffer-modified-p t)
+      (should-error (ai-code-verify-org-section) :type 'user-error))))
+
 (provide 'test_ai-code-verify)
 
 ;;; test_ai-code-verify.el ends here
