@@ -50,7 +50,11 @@ This rule is not a filesystem or backend permission boundary.")
    "test ran. Before final conclusions or the optional Org result summary, "
    "recheck the examined source state; for a PR re-fetch its base/head metadata. "
    "If it changed, label earlier evidence historical and investigate the "
-   "new delta before extending conclusions. Record the actual reviewed "
+   "new delta before extending conclusions. For prior verification evidence "
+   "in the supplied context, compare its recorded source state, requirements "
+   "and environment with the actual target using read-only inspection. Reuse "
+   "only demonstrably applicable evidence; if applicability is unknown, "
+   "state what needs rechecking. Record the actual reviewed "
    "identifiers and evidence scope in the optional Org result summary. If identity or "
    "freshness cannot be established, label it unverified. Never substitute "
    "local HEAD for a remote PR head.")

@@ -732,8 +732,10 @@ to read every section, regardless of the selected region or narrowed Org view.
   meeting notes and Splunk logs) first, with raw excerpts/signals, brief descriptions
   and next-use hints. Prior AI summaries/handoffs are pointers to originals, not
   evidence; do not recursively summarize them. Keep Splunk queries and time ranges.
-- Resume works without a prior handoff. Missing information and unread sources
-  stay explicit; external discussions are not automatically refreshed.
+- Resume works without a prior handoff. It compares earlier verification evidence
+  with current code and known scope, flags potentially stale or unknown results,
+  and identifies checks to revisit without running them. Missing information and
+  unread sources stay explicit; external discussions are not automatically refreshed.
 - The agent writes only the task briefing and waits before tests or code changes.
   These are prompt instructions, not enforced backend permissions.
 
