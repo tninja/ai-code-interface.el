@@ -531,6 +531,40 @@ configuration paths, install and upgrade commands, and skill-install commands."
                                                        (const :tag "Not supported" nil))))
   :group 'ai-code)
 
+;;;###autoload
+(defcustom ai-code-backend-install-upgrade-commands nil
+  "Per-backend overrides for CLI installation and upgrade commands.
+Each entry has the form (BACKEND :install COMMAND :upgrade COMMAND),
+where BACKEND is a key in `ai-code-backends'.  Either property may be
+omitted to keep the registered default.  COMMAND is a shell command
+string, an interactive function symbol, or nil to disable that property.
+An installed CLI without an upgrade command still falls back to its
+effective install command.  For example:
+
+  (setq ai-code-backend-install-upgrade-commands
+        '((claude-code :install \"brew install --cask claude-code\"
+                       :upgrade \"brew upgrade --cask claude-code\")))
+
+This option does not change the backend registry or skill installation."
+  :type '(alist :key-type (symbol :tag "Backend")
+                :value-type
+                (plist :options
+                       ((:install (choice (string :tag "Shell command")
+                                          (symbol :tag "Interactive function symbol")
+                                          (const :tag "Disabled" nil)))
+                        (:upgrade (choice (string :tag "Shell command")
+                                          (symbol :tag "Interactive function symbol")
+                                          (const :tag "Disabled" nil))))))
+  :group 'ai-code)
+
+(defun ai-code--backend-install-upgrade-command (spec property)
+  "Return effective install or upgrade PROPERTY for backend SPEC."
+  (let ((overrides (cdr (assq (car spec)
+                             ai-code-backend-install-upgrade-commands))))
+    (if (plist-member overrides property)
+        (plist-get overrides property)
+      (plist-get (cdr spec) property))))
+
 (defcustom ai-code-backends-history-file
   (expand-file-name "ai-code-backends-history.el" user-emacs-directory)
   "File used to persist the MRU history of selected backends."
@@ -770,6 +804,7 @@ invoke `ai-code-cli-resume'; otherwise call `ai-code-cli-start'."
 ;;;###autoload
 (defun ai-code-upgrade-backend (&optional arg)
   "Install or upgrade the currently selected backend's CLI.
+Resolve overrides in `ai-code-backend-install-upgrade-commands' first.
 When the declared CLI is unavailable, use :install.  Otherwise, use
 :upgrade when defined and fall back to :install.  String commands run
 via `compile'; function symbols receive prefix ARG interactively."
@@ -778,8 +813,8 @@ via `compile'; function symbols receive prefix ARG interactively."
     (if (not spec)
         (user-error "No backend is currently selected")
       (let* ((plist (cdr spec))
-             (install (plist-get plist :install))
-             (upgrade (plist-get plist :upgrade))
+             (install (ai-code--backend-install-upgrade-command spec :install))
+             (upgrade (ai-code--backend-install-upgrade-command spec :upgrade))
              (cli (plist-get plist :cli))
              (label (ai-code-current-backend-label))
              (cli-available (and (stringp cli) (executable-find cli)))
