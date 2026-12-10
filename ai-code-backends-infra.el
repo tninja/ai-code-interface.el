@@ -156,6 +156,12 @@ This is dynamically bound by `ai-code-backends-infra--start-cli-session' so
 `ai-code-backends-infra--toggle-or-create-session' invokes `:prepare-launch'
 only when creating a new session instead of reusing an existing one.")
 
+(defvar ai-code-backends-infra--launch-buffer-init-fn nil
+  "Buffer initialization function bound for the session currently starting.
+This is dynamically bound by `ai-code-backends-infra--start-cli-session' so
+`ai-code-backends-infra--create-new-session' can configure buffer-local
+output settings before the startup delay processes any terminal output.")
+
 (defvar ai-code-backends-infra--reflow-advised-handlers nil
   "Resize handlers currently advised with reflow filter.")
 
@@ -1981,6 +1987,8 @@ session buffer.
 multiline input.
 :post-start-fn is an optional function called with (BUFFER PROCESS
 INSTANCE-NAME) after session creation.
+:buffer-init-fn is an optional function called with (BUFFER) right after
+terminal creation, before the startup delay reads process output.
 :prepare-launch is an optional function called with (WORKING-DIR ARGV)
 only when a new session is being created.
 When :prepare-launch is present, it may return :argv, :env-vars,
@@ -2001,7 +2009,9 @@ A legacy :command entry is normalized to argv for compatibility."
     (let ((ai-code-backends-infra--launch-program
            (plist-get options :program))
           (ai-code-backends-infra--launch-preparer
-           (plist-get options :prepare-launch)))
+           (plist-get options :prepare-launch))
+          (ai-code-backends-infra--launch-buffer-init-fn
+           (plist-get options :buffer-init-fn)))
       (ai-code-backends-infra--toggle-or-create-session
        working-dir
        nil
@@ -2142,6 +2152,9 @@ TASK-FILE and SOURCE-BUFFER preserve file-to-session binding."
          started)
     (unwind-protect
         (progn
+          (when (and ai-code-backends-infra--launch-buffer-init-fn
+                     (buffer-live-p new-buffer))
+            (funcall ai-code-backends-infra--launch-buffer-init-fn new-buffer))
           (puthash session-key process process-table)
           (sleep-for ai-code-backends-infra-terminal-initialization-delay)
           (setq started (and process (process-live-p process))))

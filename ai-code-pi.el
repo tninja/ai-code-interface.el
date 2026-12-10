@@ -150,6 +150,16 @@ precedence over the corresponding option."
   "Submit restored Pi editor-viewport input per `ai-code-pi-send-while-busy'."
   (funcall (ai-code-pi--submit-return-fn ai-code-pi-send-while-busy)))
 
+(defun ai-code-pi--init-session-buffer (buffer)
+  "Configure Pi session BUFFER for native alternate-screen handling.
+Pi defaults to `--tui-mode regular' on the primary screen buffer and
+uses alternate screen transitions only when `fullscreen' mode or a
+transient full-screen view is active.  Keeping alternate screen
+sequences intact lets Pi's chosen TUI mode work natively."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq-local ai-code-backends-infra-strip-alternate-screen nil))))
+
 (defun ai-code-pi--configure-session-buffer (buffer _process _instance-name)
   "Configure Pi-specific keybindings and viewport submission in BUFFER."
   (with-current-buffer buffer
@@ -181,6 +191,7 @@ With prefix ARG, prompt for CLI args using
          :session-prefix ai-code-pi--session-prefix
          :escape-function #'ai-code-pi-send-escape
          :multiline-input-sequence ai-code-pi-multiline-input-sequence
+         :buffer-init-fn #'ai-code-pi--init-session-buffer
          :post-start-fn #'ai-code-pi--configure-session-buffer
          :prepare-launch
          (lambda (working-dir argv)

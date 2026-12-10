@@ -92,6 +92,11 @@ Guards against a lost end marker keeping output queued forever.")
   "Non-nil while the subprocess holds DEC 2026 synchronized output open.")
 (defvar-local ai-code-backends-infra--vterm-applied-window-size nil
   "Window size (WIDTH . HEIGHT) last applied to the vterm terminal.")
+(defvar-local ai-code-backends-infra--vterm-initial-sync-pending nil
+  "Non-nil until the session's initial terminal size sync completes.
+New vterm sessions are created inside `save-window-excursion' using the
+invoking window's height, so the first resize into a shorter side window
+must not freeze the viewport as scrolled away.")
 (defvar-local ai-code-backends-infra--vterm-dim-foreground-active nil
   "Non-nil when AI Code injected an ANSI gray foreground for SGR dim text.")
 
@@ -286,14 +291,18 @@ Such a window was scrolled away by the user, so its viewport should stay
 put instead of following new terminal output.  The buffer end counts as
 shown even when its line is only partially visible, otherwise a fractional
 last screen line would freeze the viewport permanently.  vterm ends every
-row, the last one included, with a newline, so the last character is
-checked rather than `point-max': the empty line after it is off-screen
-whenever the terminal fills the window, as in a text terminal frame.
-Anything that is not a live window is never reported as scrolled away."
+row, the last one included, with a newline, so both `point-max' and the
+last character before it are checked: the empty trailing line at
+`point-max' is off-screen when the terminal fills the window exactly,
+while checking `point-max' as well avoids treating a viewport positioned
+at `point-max' (where the preceding character is above `window-start') as
+scrolled away.  Anything that is not a live window is never reported as
+scrolled away."
   (and (windowp window)
        (window-live-p window)
-       (not (pos-visible-in-window-p
-             (max (point-min) (1- (point-max))) window t))))
+       (not (or (pos-visible-in-window-p (point-max) window t)
+                (pos-visible-in-window-p
+                 (max (point-min) (1- (point-max))) window t)))))
 
 (defun ai-code-backends-infra--vterm-frozen-windows ()
   "Return windows of the current buffer whose viewport must stay stable.
@@ -319,12 +328,12 @@ what moves the viewport."
                              (and (memq (selected-window) frozen-windows) t))))
     (if (and (null frozen-windows) (not preserve-point))
         (funcall render-fn)
-      (let ((point-marker (and preserve-point (copy-marker (point) t)))
+      (let ((point-marker (and preserve-point (copy-marker (point))))
             (window-states
              (mapcar (lambda (window)
                        (list window
-                             (copy-marker (window-start window) t)
-                             (copy-marker (window-point window) t)))
+                             (copy-marker (window-start window))
+                             (copy-marker (window-point window))))
                      frozen-windows)))
         (unwind-protect
             (let ((inhibit-redisplay t))
@@ -388,8 +397,11 @@ cursor without going through `vterm--delayed-redraw', so session buffers
 need the same protection on resize.  Any pending delayed redraw is
 flushed first so `vterm--set-size' sees an up-to-date scrollback line
 count.  One-row height jitter of WINDOWS is ignored, see
-`ai-code-backends-infra--vterm-height-jitter-p'.  The return value of
-ORIG-FUN is kept for `window--adjust-process-windows'."
+`ai-code-backends-infra--vterm-height-jitter-p'.  Skip viewport freezing
+during the initial post-creation dimension sync (outside `vterm-copy-mode')
+so shrinking from the invoking window height into a shorter side window
+cannot lock `window-start' at `point-max'.  The return value of ORIG-FUN
+is kept for `window--adjust-process-windows'."
   (let ((buffer (process-buffer process)))
     (if (not (and (buffer-live-p buffer)
                   (ai-code-backends-infra--session-buffer-p buffer)))
@@ -398,15 +410,23 @@ ORIG-FUN is kept for `window--adjust-process-windows'."
         (let ((size (funcall window-adjust-process-window-size-function
                              process windows)))
           (unless (ai-code-backends-infra--vterm-height-jitter-p size)
-            (let ((result
-                   (ai-code-backends-infra--vterm-render-preserving-copy-mode-view
+            (let* ((resize-fn
                     (lambda ()
                       (unless (bound-and-true-p vterm-copy-mode)
                         (ai-code-backends-infra--vterm-flush-pending-redraw))
-                      (funcall orig-fun process windows)))))
+                      (funcall orig-fun process windows)))
+                   (skip-freeze
+                    (and ai-code-backends-infra--vterm-initial-sync-pending
+                         (not (bound-and-true-p vterm-copy-mode))))
+                   (result
+                    (if skip-freeze
+                        (funcall resize-fn)
+                      (ai-code-backends-infra--vterm-render-preserving-copy-mode-view
+                       resize-fn))))
               ;; vterm returns nil without resizing in `vterm-copy-mode'.
               (when result
-                (setq ai-code-backends-infra--vterm-applied-window-size size))
+                (setq ai-code-backends-infra--vterm-applied-window-size size
+                      ai-code-backends-infra--vterm-initial-sync-pending nil))
               result)))))))
 
 (defun ai-code-backends-infra--vterm-render-queued-output (orig-fun buffer)
@@ -650,6 +670,7 @@ ENV-VARS are extra environment variables for the terminal process."
       (ai-code-backends-infra--set-session-directory buffer working-dir)
       (with-current-buffer buffer
         (setq-local ai-code-backends-infra--session-terminal-backend 'vterm)
+        (setq-local ai-code-backends-infra--vterm-initial-sync-pending t)
         (ai-code-backends-infra--configure-vterm-buffer))
       (cons buffer (get-buffer-process buffer)))))
 
