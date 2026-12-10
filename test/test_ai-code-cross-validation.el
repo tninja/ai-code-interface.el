@@ -1,0 +1,172 @@
+;;; test_ai-code-cross-validation.el --- Cross-validation tests -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: Apache-2.0
+
+;;; Commentary:
+;; Test the shared prompt pipeline without opening a second window.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'ai-code)
+(require 'ai-code-prompt-mode)
+
+(ert-deftest ai-code-test-cross-validation-edits-and-records-once ()
+  "Send one finalized prompt to two explicit buffers, without switching windows."
+  (let ((first (generate-new-buffer "*test[cross-first]*"))
+        (second (generate-new-buffer "*test[cross-second]*"))
+        (ai-code--cross-validation-p t)
+        (ai-code--prompt-already-edited nil)
+        (ai-code-prompt-preprocess-filepaths nil)
+        (ai-code-prompt-suffix-functions
+         (list (lambda (_context) (error "Must not run a suffix provider"))))
+        (edits 0) (confirmations 0) (history-count 0)
+        recorded-names recorded-prompt submitted)
+    (unwind-protect
+        (with-temp-buffer
+          (let ((source (current-buffer)))
+            (cl-letf (((symbol-function 'ai-code--read-prompt)
+                       (lambda (_label _prompt force)
+                         (should force)
+                         (cl-incf edits)
+                         "Edited question"))
+                      ((symbol-function 'ai-code--session-project-root)
+                       (lambda () "/tmp/"))
+                      ((symbol-function 'ai-code--cross-validation-select)
+                       (lambda (_root) (list first second)))
+                      ((symbol-function 'ai-code--cross-validation-candidates)
+                       (lambda (_root) (list first second)))
+                      ((symbol-function 'y-or-n-p)
+                       (lambda (_prompt) (cl-incf confirmations) t))
+                      ((symbol-function 'ai-code--write-prompt-to-file-and-send)
+                       (lambda (prompt send)
+                         (cl-incf history-count)
+                         (setq recorded-names ai-code--cross-validation-targets
+                               recorded-prompt (ai-code--apply-prompt-suffixes prompt))
+                         (should ai-code--suppress-org-summary-prompt)
+                         (funcall send (concat recorded-prompt "\n"))))
+                      ((symbol-function 'ai-code-backends-infra--submit-prompt)
+                       (lambda (target prompt origin)
+                         (should (eq source origin))
+                         (push (cons target prompt) submitted)))
+                      ((symbol-function 'ai-code--send-prompt)
+                       (lambda (&rest _) (ert-fail "Unexpected implicit send"))))
+              (should (ai-code--insert-prompt "Initial question"))
+              (should (= edits confirmations history-count 1))
+              (should (equal recorded-names (mapcar #'buffer-name (list first second))))
+              (should (string-prefix-p "Edited question" recorded-prompt))
+              (should (string-match-p "Do not modify source" recorded-prompt))
+              (should (equal (nreverse submitted)
+                             (list (cons first (concat recorded-prompt "\n"))
+                                   (cons second (concat recorded-prompt "\n"))))))))
+      (kill-buffer first)
+      (kill-buffer second))))
+
+(ert-deftest ai-code-test-cross-validation-cancelled-compose-does-not-send ()
+  "Cancelling editing does not select recipients or write history."
+  (let ((ai-code--cross-validation-p t)
+        (ai-code--prompt-already-edited nil))
+    (cl-letf (((symbol-function 'ai-code--read-prompt)
+               (lambda (&rest _) nil))
+              ((symbol-function 'ai-code--cross-validation-select)
+               (lambda (&rest _) (ert-fail "Unexpected selection")))
+              ((symbol-function 'ai-code--write-prompt-to-file-and-send)
+               (lambda (&rest _) (ert-fail "Unexpected history"))))
+      (should-not (ai-code--insert-prompt "Question")))))
+
+(ert-deftest ai-code-test-cross-validation-declined-confirmation-does-not-send ()
+  "Declining after selecting recipients has no history or send side effect."
+  (let ((first (generate-new-buffer "*test[cross-first]*"))
+        (second (generate-new-buffer "*test[cross-second]*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'ai-code--session-project-root)
+                   (lambda () "/tmp/"))
+                  ((symbol-function 'ai-code--cross-validation-select)
+                   (lambda (_root) (list first second)))
+                  ((symbol-function 'y-or-n-p) (lambda (&rest _) nil))
+                  ((symbol-function 'ai-code--write-prompt-to-file-and-send)
+                   (lambda (&rest _) (ert-fail "Unexpected history")))
+                  ((symbol-function 'ai-code-backends-infra--submit-prompt)
+                   (lambda (&rest _) (ert-fail "Unexpected send"))))
+          (should-not (ai-code--cross-validation-send "Question")))
+      (kill-buffer first)
+      (kill-buffer second))))
+
+(ert-deftest ai-code-test-cross-validation-rechecks-and-reports-partial-send ()
+  "If the second session becomes busy, never send to it or retry the first."
+  (let ((first (generate-new-buffer "*test[cross-first]*"))
+        (second (generate-new-buffer "*test[cross-second]*"))
+        sent report)
+    (unwind-protect
+        (cl-letf (((symbol-function 'ai-code--cross-validation-candidates)
+                   (lambda (_root) (if sent (list first) (list first second))))
+                  ((symbol-function 'ai-code-backends-infra--submit-prompt)
+                   (lambda (target _prompt _source) (push target sent)))
+                  ((symbol-function 'message)
+                   (lambda (format-string &rest args)
+                     (setq report (apply #'format format-string args)))))
+          (should (ai-code--cross-validation-submit "Question" (list first second)
+                                                     "/tmp/" (current-buffer)))
+          (should (equal sent (list first)))
+          (should (string-match-p "unavailable or busy (not sent)" report)))
+      (kill-buffer first)
+      (kill-buffer second))))
+
+(ert-deftest ai-code-test-cross-validation-transport-failure-is-not-retried ()
+  "Try the other recipient after a transport error, reporting uncertainty."
+  (let ((first (generate-new-buffer "*test[cross-first]*"))
+        (second (generate-new-buffer "*test[cross-second]*"))
+        attempts report)
+    (unwind-protect
+        (cl-letf (((symbol-function 'ai-code--cross-validation-candidates)
+                   (lambda (_root) (list first second)))
+                  ((symbol-function 'ai-code-backends-infra--submit-prompt)
+                   (lambda (target _prompt _source)
+                     (push target attempts)
+                     (when (eq target first) (error "Transport error"))))
+                  ((symbol-function 'message)
+                   (lambda (format-string &rest args)
+                     (setq report (apply #'format format-string args)))))
+          (should (ai-code--cross-validation-submit "Question" (list first second)
+                                                     "/tmp/" (current-buffer)))
+          (should (equal (nreverse attempts) (list first second)))
+          (should (string-match-p "submission not confirmed" report)))
+      (kill-buffer first)
+      (kill-buffer second))))
+
+(ert-deftest ai-code-test-cross-validation-command-scopes-policy ()
+  "The comparison action runs a normal workflow under a temporary policy."
+  (let ((ai-code--cross-validation-p nil)
+        (ai-code--suppress-org-summary-prompt nil)
+        (ai-code-prompt-suffix-functions '(ignore))
+        called)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (&rest _) "Verify branch / PR vs requirements"))
+              ((symbol-function 'ai-code-verify-current-work)
+               (lambda ()
+                 (interactive)
+                 (should ai-code--cross-validation-p)
+                 (should ai-code--suppress-org-summary-prompt)
+                 (should-not ai-code-prompt-suffix-functions)
+                 (setq called t))))
+      (ai-code-cross-validate))
+    (should called)
+    (should-not ai-code--cross-validation-p)
+    (should-not ai-code--suppress-org-summary-prompt)
+    (should (equal ai-code-prompt-suffix-functions '(ignore)))))
+
+(ert-deftest ai-code-test-cross-validation-review-forces-read-only-mode ()
+  "Do not present the mixed PR mutation menu when comparing reviews."
+  (let ((ai-code--cross-validation-p t)
+        (ai-code-default-review-source 'github-mcp)
+        mode)
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'ai-code--pull-or-review-pr-with-source)
+                 (lambda (_source _arg selected-mode)
+                   (setq mode selected-mode))))
+        (ai-code-pull-or-review-diff-file)
+        (should (eq mode 'review-pr))))))
+
+(provide 'test_ai-code-cross-validation)
+;;; test_ai-code-cross-validation.el ends here
