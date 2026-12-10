@@ -4487,6 +4487,45 @@ VISIBLE-END."
         (should (ai-code-backends-infra--vterm-window-scrolled-away-p
                  window))))))
 
+(ert-deftest test-ai-code-backends-infra-vterm-window-scrolled-away-p-allows-point-max-viewport ()
+  "A window starting at `point-max' must not be frozen as scrolled away.
+When `window-start' reaches `point-max', `(1- (point-max))' is above the
+top of the window so `pos-visible-in-window-p' returns nil for it while
+returning non-nil for `point-max'.  Treating that state as scrolled away
+traps the viewport at `point-max' forever (issue #662)."
+  (with-temp-buffer
+    (insert "row 0\nrow 1\nrow 2\n")
+    (let ((window (selected-window))
+          (end (point-max)))
+      (cl-letf (((symbol-function 'pos-visible-in-window-p)
+                 (lambda (pos _window _partially) (= pos end))))
+        (should-not (ai-code-backends-infra--vterm-window-scrolled-away-p
+                     window))))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-render-preserving-view-anchors-full-rewrite ()
+  "Rewriting buffer content at `window-start' must not push it to `point-max'.
+When vterm deletes and re-inserts all rows from `point-min', an advancing
+marker would catapult `window-start' to `point-max' (issue #662)."
+  (let ((buffer (generate-new-buffer " *ai-code-vterm-rewrite-anchor*")))
+    (unwind-protect
+        (save-window-excursion
+          (switch-to-buffer buffer)
+          (with-current-buffer buffer
+            (setq-local vterm-copy-mode t)
+            (insert "row 0\nrow 1\nrow 2\n")
+            (set-window-start (selected-window) (point-min))
+            (set-window-point (selected-window) (point-min))
+            (goto-char (point-min))
+            (ai-code-backends-infra--vterm-render-preserving-copy-mode-view
+             (lambda ()
+               (delete-region (point-min) (point-max))
+               (insert "new 0\nnew 1\nnew 2\n")))
+            (should (= (window-start) (point-min)))
+            (should (= (window-point) (point-min)))
+            (should (= (point) (point-min)))))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
 (ert-deftest test-ai-code-backends-infra-vterm-frozen-windows-freezes-all-in-copy-mode ()
   "`vterm-copy-mode' freezes every window, even one showing the buffer end."
   (let ((buffer (generate-new-buffer " *ai-code-vterm-frozen-copy-mode*")))
@@ -4680,6 +4719,107 @@ VISIBLE-END."
                        process (list (selected-window)))))
               (should (equal result '(80 . 24)))
               (should (= (window-start) original-start)))))
+      (delete-process process)
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-preserve-viewport-on-resize-skips-initial-sync ()
+  "The initial post-creation resize should not freeze a new session viewport.
+New vterm buffers start at the invoking window's height; shrinking into a
+shorter bottom or top side window must let `vterm--set-size' position the
+initial viewport cleanly, while subsequent resizes still freeze scrolled-away
+windows (issue #662)."
+  (let* ((buffer (generate-new-buffer "*testantigravity[initial-resize]*"))
+         (process (make-pipe-process :name "ai-code-initial-resize-test"
+                                     :buffer buffer :noquery t))
+         (window-adjust-process-window-size-function
+          (lambda (_process _windows) '(100 . 33))))
+    (unwind-protect
+        (save-window-excursion
+          (switch-to-buffer buffer)
+          (with-current-buffer buffer
+            (setq-local vterm-copy-mode nil)
+            (setq-local ai-code-backends-infra--vterm-initial-sync-pending t)
+            (dotimes (line 80)
+              (insert (format "line %02d\n" line)))
+            (goto-char (point-min))
+            (set-window-start (selected-window) (point-min))
+            (set-window-point (selected-window) (point-max))
+            (cl-letf (((symbol-function
+                        'ai-code-backends-infra--vterm-window-scrolled-away-p)
+                       (lambda (_window) t)))
+              ;; Initial sync should let the resize position the viewport.
+              (should
+               (equal
+                (ai-code-backends-infra--vterm-preserve-viewport-on-resize
+                 (lambda (_process _windows)
+                   (goto-char (point-min))
+                   (forward-line 5)
+                   (set-window-start (selected-window) (point))
+                   (set-window-point (selected-window) (point))
+                   '(100 . 33))
+                 process (list (selected-window)))
+                '(100 . 33)))
+              (should-not ai-code-backends-infra--vterm-initial-sync-pending)
+              (let ((settled-start (window-start)))
+                ;; Subsequent resizes must still freeze a scrolled-away window.
+                (setq window-adjust-process-window-size-function
+                      (lambda (_process _windows) '(100 . 20)))
+                (should
+                 (equal
+                  (ai-code-backends-infra--vterm-preserve-viewport-on-resize
+                   (lambda (_process _windows)
+                     (goto-char (point-max))
+                     (set-window-start (selected-window) (point-max))
+                     (set-window-point (selected-window) (point-max))
+                     '(100 . 20))
+                   process (list (selected-window)))
+                  '(100 . 20)))
+                (should (= (window-start) settled-start))))))
+      (delete-process process)
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest test-ai-code-backends-infra-start-cli-session-runs-buffer-init-before-sleep ()
+  "`:buffer-init-fn' should run right after terminal creation, before startup delay."
+  (let* ((working-dir "/tmp/ai-code-buffer-init/")
+         (process-table (make-hash-table :test 'equal))
+         (buffer (generate-new-buffer "*antigravity[ai-code-buffer-init]*"))
+         (process (make-pipe-process :name "ai-code-buffer-init-test"
+                                     :buffer buffer :noquery t))
+         (events nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'ai-code-backends-infra--session-working-directory)
+                   (lambda (&optional _prompt-p) working-dir))
+                  ((symbol-function 'ai-code-backends-infra--resolve-start-command)
+                   (lambda (&rest _args) '(:argv ("agy"))))
+                  ((symbol-function 'ai-code-backends-infra--resolve-session-target)
+                   (lambda (&rest _args)
+                     (list :instance-name "default"
+                           :buffer-name (buffer-name buffer)
+                           :session-key
+                           (cons (test-ai-code-backends-infra--session-dir working-dir)
+                                 "default"))))
+                  ((symbol-function 'ai-code-backends-infra--create-terminal-session)
+                   (lambda (&rest _args)
+                     (push :create events)
+                     (cons buffer process)))
+                  ((symbol-function 'sleep-for)
+                   (lambda (&rest _args) (push :sleep events)))
+                  ((symbol-function 'ai-code-backends-infra--finalize-started-session)
+                   (lambda (&rest _args) (push :finalize events))))
+          (ai-code-backends-infra--start-cli-session
+           (list :program "agy"
+                 :label "Antigravity"
+                 :process-table process-table
+                 :session-prefix "antigravity"
+                 :buffer-init-fn
+                 (lambda (buf)
+                   (should (eq buf buffer))
+                   (push :buffer-init events)))
+           nil)
+          (should (equal (nreverse events)
+                         '(:create :buffer-init :sleep :finalize))))
       (delete-process process)
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
