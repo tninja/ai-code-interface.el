@@ -35,8 +35,19 @@
     (should (equal (plist-get captured-options :session-prefix) "pi"))
     (should (eq (plist-get captured-options :escape-function)
                 #'ai-code-pi-send-escape))
+    (should (eq (plist-get captured-options :buffer-init-fn)
+                #'ai-code-pi--init-session-buffer))
     (should (equal (plist-get captured-options :multiline-input-sequence)
                    "\e[13;2u"))))
+
+(ert-deftest ai-code-test-pi-buffer-init-disables-alt-screen-stripping ()
+  "Pi session buffers should preserve native alternate-screen transitions."
+  (let ((ai-code-backends-infra-strip-alternate-screen t))
+    (with-temp-buffer
+      (ai-code-pi--init-session-buffer (current-buffer))
+      (should (local-variable-p 'ai-code-backends-infra-strip-alternate-screen))
+      (should-not ai-code-backends-infra-strip-alternate-screen))
+    (should ai-code-backends-infra-strip-alternate-screen)))
 
 (ert-deftest ai-code-test-pi-start-defaults-to-regular-tui-mode ()
   "Pi should default to its normal-screen TUI so Emacs keeps scrollback."
