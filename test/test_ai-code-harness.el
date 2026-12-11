@@ -725,7 +725,7 @@ in batch mode, so a case-insensitive search also matches lower-case
         (ai-code--build-send-current-branch-pr-init-prompt
          'gh-cli "feature" "main")
       (ai-code--build-pr-init-prompt
-       'gh-cli "https://example.test/pull/1" review-mode))))
+       'gh-cli "https://example.test/owner/repo/pull/1" review-mode))))
 
 (defun ai-code-test--github-analysis-prompts ()
   "Return one generated prompt per analysis-only GitHub review mode."

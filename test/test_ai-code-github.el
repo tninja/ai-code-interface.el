@@ -1024,10 +1024,11 @@ branch as the PR base."
 (ert-deftest ai-code-test-verify-context-menu-dispatch ()
   "Context verification is near the end and receives the chosen review source."
   (require 'ai-code-verify)
-  (should (equal (last ai-code-github--pull-or-review-pr-mode-alist 3)
+  (should (equal (last ai-code-github--pull-or-review-pr-mode-alist 4)
                  '(("Verify deployment" . verify-deployment)
                    ("Verify context" . verify-context)
-                   ("Derive PR learning document" . derive-pr-learning))))
+                   ("Derive PR learning document" . derive-pr-learning)
+                   ("Value-driven Simplification for PR" . value-simplify-pr))))
   (dolist (source '(github-mcp gh-cli))
     (with-temp-buffer
       (let ((ai-code-default-review-source source)
@@ -1042,7 +1043,7 @@ branch as the PR base."
           (should (eq received source)))))))
 
 (ert-deftest ai-code-test-pr-learning-menu-dispatch ()
-  "Dispatch the last PR menu choice with its selected source and region URL."
+  "Dispatch the PR learning choice with its selected source and region URL."
   (require 'ai-code-doc)
   (dolist (source '(github-mcp gh-cli))
     (with-temp-buffer
@@ -1050,8 +1051,7 @@ branch as the PR base."
             received)
         (cl-letf (((symbol-function 'completing-read)
                    (lambda (_label choices &rest _)
-                     (should (equal (car (last choices))
-                                    '("Derive PR learning document" . derive-pr-learning)))
+                     (should (assoc "Derive PR learning document" choices))
                      "Derive PR learning document"))
                   ((symbol-function 'ai-code--extract-url-from-region)
                    (lambda () "https://github.com/acme/demo/pull/42"))
@@ -1061,6 +1061,66 @@ branch as the PR base."
           (ai-code-pull-or-review-diff-file)
           (should (equal received
                          (list "https://github.com/acme/demo/pull/42" source))))))))
+
+(ert-deftest ai-code-test-pr-value-simplification-prompt ()
+  "Reuse the value discussion with explicit remote PR evidence and scope."
+  (require 'ai-code-agile)
+  (dolist (source '(github-mcp gh-cli))
+    (let* ((url "https://github.com/acme/demo/pull/42")
+           (prompt (ai-code--build-pr-init-prompt source url 'value-simplify-pr)))
+      (dolist (expected (list url ai-code--value-simplification-discussion
+                              ai-code-github--analysis-only-note
+                              "base and head SHAs" "linked issues"
+                              "local HEAD" "Do not checkout"
+                              "unrelated changes" "report missing evidence"
+                              (if (eq source 'github-mcp) "GitHub MCP" "gh CLI")))
+        (should (string-match-p (regexp-quote expected) prompt)))
+      (should-not (string-match-p "Evidence-backed PR review steps" prompt)))))
+
+(ert-deftest ai-code-test-pr-value-simplification-menu-dispatch ()
+  "The final PR action uses the selected source and suppresses prompt suffixes."
+  (dolist (source '(github-mcp gh-cli))
+    (with-temp-buffer
+      (let ((ai-code-default-review-source source)
+            (ai-code-use-prompt-suffix t)
+            (url "https://github.com/acme/demo/pull/42")
+            captured)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_label choices &rest _)
+                     (should (equal (car (last choices))
+                                    '("Value-driven Simplification for PR" . value-simplify-pr)))
+                     "Value-driven Simplification for PR"))
+                  ((symbol-function 'ai-code--extract-url-from-region)
+                   (lambda () url))
+                  ((symbol-function 'ai-code-read-string)
+                   (lambda (label initial &rest _)
+                     (should (equal label "Pull request URL: "))
+                     (should (equal initial url))
+                     initial))
+                  ((symbol-function 'y-or-n-p)
+                   (lambda (&rest _) (ert-fail "Unexpected context or grill question")))
+                  ((symbol-function 'ai-code--confirm-and-send)
+                   (lambda (_label prompt &rest _)
+                     (should-not ai-code-use-prompt-suffix)
+                     (setq captured prompt))))
+          (ai-code-pull-or-review-diff-file)
+          (should (equal captured
+                         (ai-code--build-pr-init-prompt source url 'value-simplify-pr))))))))
+
+(ert-deftest ai-code-test-pr-value-simplification-trims-pr-url ()
+  "Surrounding whitespace around a valid PR URL is trimmed before use."
+  (let ((prompt (ai-code--build-pr-init-prompt
+                 'gh-cli "  https://github.com/acme/demo/pull/42 \n"
+                 'value-simplify-pr)))
+    (should (string-match-p
+             (regexp-quote "Pull request: https://github.com/acme/demo/pull/42\n")
+             prompt))))
+
+(ert-deftest ai-code-test-pr-value-simplification-rejects-non-pr-url ()
+  "A blank URL or issue URL cannot start a PR-only discussion."
+  (dolist (url '("" "   " "https://github.com/acme/demo/issues/42"))
+    (should-error (ai-code--build-pr-init-prompt 'gh-cli url 'value-simplify-pr)
+                  :type 'user-error)))
 
 (provide 'test_ai-code-github)
 
