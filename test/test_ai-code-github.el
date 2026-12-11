@@ -1107,9 +1107,18 @@ branch as the PR base."
           (should (equal captured
                          (ai-code--build-pr-init-prompt source url 'value-simplify-pr))))))))
 
+(ert-deftest ai-code-test-pr-value-simplification-trims-pr-url ()
+  "Surrounding whitespace around a valid PR URL is trimmed before use."
+  (let ((prompt (ai-code--build-pr-init-prompt
+                 'gh-cli "  https://github.com/acme/demo/pull/42 \n"
+                 'value-simplify-pr)))
+    (should (string-match-p
+             (regexp-quote "Pull request: https://github.com/acme/demo/pull/42\n")
+             prompt))))
+
 (ert-deftest ai-code-test-pr-value-simplification-rejects-non-pr-url ()
   "A blank URL or issue URL cannot start a PR-only discussion."
-  (dolist (url '("" "https://github.com/acme/demo/issues/42"))
+  (dolist (url '("" "   " "https://github.com/acme/demo/issues/42"))
     (should-error (ai-code--build-pr-init-prompt 'gh-cli url 'value-simplify-pr)
                   :type 'user-error)))
 
