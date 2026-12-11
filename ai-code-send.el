@@ -292,8 +292,9 @@ hidden keys out of its active keymap."
           (user-error "No AI session for this project")
         (user-error "No AI sessions are running; start one first"))))
 
-(defun ai-code-send--select-session ()
-  "Prompt for any live AI session and return its buffer."
+(defun ai-code-send--select-session (&optional prompt)
+  "Prompt for any live AI session and return its buffer.
+PROMPT defaults to the Insert menu session-selection prompt."
   (let* ((buffers (ai-code-backends-infra-session-buffers))
          (names (mapcar #'buffer-name buffers))
          selected)
@@ -301,7 +302,7 @@ hidden keys out of its active keymap."
       (user-error "No AI sessions are running; start one first"))
     (setq selected
           (get-buffer
-           (completing-read "Insert into session: " names nil t)))
+           (completing-read (or prompt "Insert into session: ") names nil t)))
     (unless (memq selected (ai-code-backends-infra-session-buffers))
       (user-error "AI session is no longer available"))
     selected))

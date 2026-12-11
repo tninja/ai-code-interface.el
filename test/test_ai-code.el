@@ -589,6 +589,18 @@
       (ai-code-task-file-action))
     (should called)))
 
+(ert-deftest ai-code-test-task-file-action-verifies-section-with-another-agent ()
+  "Expose independent section verification as the last task action."
+  (should (equal (car (last ai-code--task-file-action-choices))
+                 '("Verify with a different agent" . ai-code-verify-org-section)))
+  (let (called)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (&rest _) "Verify with a different agent"))
+              ((symbol-function 'ai-code-verify-org-section)
+               (lambda () (interactive) (setq called t))))
+      (ai-code-task-file-action))
+    (should called)))
+
 (ert-deftest ai-code-test-task-file-action-forwards-prefix-arg ()
   "Test that the prefix argument reaches the selected command."
   (let (received)
