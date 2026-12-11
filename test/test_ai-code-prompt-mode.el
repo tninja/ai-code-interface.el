@@ -1799,46 +1799,73 @@ evaluates BODY, and ensures everything is cleaned up afterward."
               (should (eq (ai-code--prompt-choose-target-session) vis-2)))))
       (mapc #'kill-buffer (list source vis-1 vis-2)))))
 
-(ert-deftest ai-code-test-prompt-choose-target-session-uses-associated-when-no-visible ()
-  "Fall back to live associated session when no session is visible, honoring project-only."
-  (let ((repo-a "/tmp/ai-code-novis-a/")
-        (repo-b "/tmp/ai-code-novis-b/")
+(ert-deftest ai-code-test-prompt-choose-target-session-defers-to-backend-when-no-visible ()
+  "With no visible session, use default dispatch even if the file has an association.
+A hidden associated session must not override an explicit backend switch."
+  (let ((repo "/tmp/ai-code-novis/")
         (source (generate-new-buffer " *novis-source*"))
-        (assoc-same (get-buffer-create "*codex[novis-a]*"))
-        (assoc-foreign (get-buffer-create "*gemini[novis-b]*"))
+        (old-backend (get-buffer-create "*claude[novis]*"))
         (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal)))
     (unwind-protect
         (progn
           (with-current-buffer source
-            (setq default-directory repo-a
-                  buffer-file-name (expand-file-name "novis.el" repo-a)))
-          (with-current-buffer assoc-same
+            (setq default-directory repo
+                  buffer-file-name (expand-file-name "novis.el" repo)))
+          (with-current-buffer old-backend
             (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
-            (setq-local ai-code-backends-infra--session-directory repo-a))
-          (with-current-buffer assoc-foreign
-            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
-            (setq-local ai-code-backends-infra--session-directory repo-b))
+            (setq-local ai-code-backends-infra--session-directory repo))
           (with-current-buffer source
             (cl-letf (((symbol-function 'ai-code--session-project-root)
-                       (lambda (&optional _project-only) repo-a))
+                       (lambda (&optional _project-only) repo))
                       ((symbol-function 'window-list)
                        (lambda (&rest _args) '(win1)))
                       ((symbol-function 'window-buffer)
                        (lambda (_win) source))
                       ((symbol-function 'get-buffer-process)
-                       (lambda (buf)
-                         (and (memq buf (list assoc-same assoc-foreign)) 'live-proc)))
+                       (lambda (buf) (and (eq buf old-backend) 'live-proc)))
                       ((symbol-function 'process-live-p)
                        (lambda (proc) (eq proc 'live-proc))))
-              (ai-code-backends-infra--remember-associated-session source assoc-same)
-              (should (eq (ai-code--prompt-choose-target-session) assoc-same))
-              ;; Cross-project associated session works normally, but ignored when project-only.
-              (ai-code-backends-infra--remember-associated-session source assoc-foreign)
-              (let ((ai-code--prompt-project-only nil))
-                (should (eq (ai-code--prompt-choose-target-session) assoc-foreign)))
-              (let ((ai-code--prompt-project-only t))
-                (should-not (ai-code--prompt-choose-target-session))))))
-      (mapc #'kill-buffer (list source assoc-same assoc-foreign)))))
+              (ai-code-backends-infra--remember-associated-session source old-backend)
+              (should (eq (ai-code-backends-infra--associated-session-for-buffer source)
+                          old-backend))
+              (should-not (ai-code--prompt-choose-target-session)))))
+      (with-current-buffer source (setq buffer-file-name nil))
+      (mapc #'kill-buffer (list source old-backend)))))
+
+(ert-deftest ai-code-test-prompt-choose-target-session-project-only-uses-default-dispatch ()
+  "Project-only workflows always use default dispatch for the current backend.
+This holds for a visible in-project session of another backend and when the
+command is invoked from inside a live session buffer."
+  (let ((repo "/tmp/ai-code-project-only/")
+        (other-backend (get-buffer-create "*codex[project-only]*"))
+        (ai-code--prompt-project-only t))
+    (unwind-protect
+        (progn
+          (with-current-buffer other-backend
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-directory repo))
+          (cl-letf (((symbol-function 'ai-code--session-project-root)
+                     (lambda (&optional _project-only) repo))
+                    ((symbol-function 'window-list)
+                     (lambda (&rest _args) '(win1)))
+                    ((symbol-function 'window-buffer)
+                     (lambda (_win) other-backend))
+                    ((symbol-function 'get-buffer-process)
+                     (lambda (buf) (and (eq buf other-backend) 'live-proc)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (proc) (eq proc 'live-proc)))
+                    ((symbol-function 'completing-read)
+                     (lambda (&rest _args)
+                       (ert-fail "Project-only routing must not prompt"))))
+            (with-temp-buffer
+              (should-not (ai-code--prompt-choose-target-session)))
+            (with-current-buffer other-backend
+              (should-not (ai-code--prompt-choose-target-session)))
+            ;; Ordinary prompts still follow the visible session.
+            (let ((ai-code--prompt-project-only nil))
+              (with-temp-buffer
+                (should (eq (ai-code--prompt-choose-target-session) other-backend))))))
+      (kill-buffer other-backend))))
 
 (ert-deftest ai-code-test-prompt-choose-target-session-evicts-dead-associated ()
   "Evict a stopped associated session and target the live visible session directly."

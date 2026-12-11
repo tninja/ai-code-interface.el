@@ -523,8 +523,10 @@ that should be recorded in the prompt history file."
      (buffer-list))))
 
 (defvar ai-code--prompt-project-only nil
-  "When non-nil, do not send prompts to a visible session in another project.
-Bind this for task workflows that explicitly choose their working directory.")
+  "When non-nil, always use default dispatch for the current backend.
+Bind this for workflows that explicitly choose their working directory or
+address the current backend, so visible, associated, or current session
+buffers of another project or backend cannot capture the prompt.")
 
 (defun ai-code--prompt-completion-table (candidates)
   "Return a completion table preserving the order of CANDIDATES."
@@ -535,31 +537,18 @@ Bind this for task workflows that explicitly choose their working directory.")
           (cycle-sort-function . identity))
       (complete-with-action action candidates string predicate))))
 
-(defun ai-code--prompt-associated-session (project-sessions)
-  "Return the live associated session for the current buffer, or nil.
-When `ai-code--prompt-project-only' is non-nil, require the associated
-session to belong to PROJECT-SESSIONS."
+(defun ai-code--prompt-associated-session ()
+  "Return the live associated session for the current buffer, or nil."
   (when (fboundp 'ai-code-backends-infra--associated-session-for-buffer)
-    (let ((associated (ai-code-backends-infra--associated-session-for-buffer
-                       (current-buffer))))
-      (when (and associated
-                 (or (not ai-code--prompt-project-only)
-                     (memq associated project-sessions)))
-        associated))))
+    (ai-code-backends-infra--associated-session-for-buffer (current-buffer))))
 
-(defun ai-code--prompt-visible-sessions (project-sessions)
-  "Return live visible session buffers eligible for prompt routing.
-When `ai-code--prompt-project-only' is non-nil, restrict results to
-PROJECT-SESSIONS."
-  (let* ((primary (ai-code--find-visible-session-buffer))
-         (visible (and primary
-                       (let ((found (ai-code--find-visible-session-buffers)))
-                         (if (memq primary found)
-                             found
-                           (list primary))))))
-    (if ai-code--prompt-project-only
-        (cl-remove-if-not (lambda (buf) (memq buf project-sessions)) visible)
-      visible)))
+(defun ai-code--prompt-visible-sessions ()
+  "Return live visible session buffers eligible for prompt routing."
+  (when-let* ((primary (ai-code--find-visible-session-buffer)))
+    (let ((found (ai-code--find-visible-session-buffers)))
+      (if (memq primary found)
+          found
+        (list primary)))))
 
 (defun ai-code--prompt-select-session-choice (visible-sessions associated)
   "Prompt user to choose among VISIBLE-SESSIONS and optional ASSOCIATED."
@@ -582,14 +571,17 @@ PROJECT-SESSIONS."
 
 (defun ai-code--prompt-choose-target-session ()
   "Choose AI session buffer to send prompt to.
-Return a session buffer, or nil for default backend dispatch."
-  (if (ai-code--live-session-buffer-p (current-buffer))
-      (current-buffer)
-    (let* ((project-sessions
-            (when ai-code--prompt-project-only
-              (ai-code--find-project-session-buffers)))
-           (visible-sessions (ai-code--prompt-visible-sessions project-sessions))
-           (associated (ai-code--prompt-associated-session project-sessions))
+Return a session buffer, or nil for default backend dispatch.
+Use default dispatch when `ai-code--prompt-project-only' is non-nil or no
+live session is visible, so the current backend's own session resolution
+applies and a hidden associated session cannot override it."
+  (cond
+   (ai-code--prompt-project-only nil)
+   ((ai-code--live-session-buffer-p (current-buffer))
+    (current-buffer))
+   (t
+    (let* ((visible-sessions (ai-code--prompt-visible-sessions))
+           (associated (ai-code--prompt-associated-session))
            (last-accessed (ai-code--last-accessed-session-buffer))
            (resolved-visible
             (cond
@@ -598,8 +590,7 @@ Return a session buffer, or nil for default backend dispatch."
              ((memq last-accessed visible-sessions) last-accessed)
              (t nil))))
       (cond
-       ((null visible-sessions)
-        associated)
+       ((null visible-sessions) nil)
        (resolved-visible
         (if (or (null associated) (eq associated resolved-visible))
             resolved-visible
@@ -607,7 +598,7 @@ Return a session buffer, or nil for default backend dispatch."
            (list resolved-visible) associated)))
        (t
         (ai-code--prompt-select-session-choice
-         visible-sessions associated))))))
+         visible-sessions associated)))))))
 
 (defun ai-code--send-prompt-to-session-buffer (prompt buffer &optional remember-association)
   "Send PROMPT directly to session BUFFER and display it.  Return t.
@@ -626,8 +617,9 @@ associated session after submission succeeds."
 
 (defun ai-code--send-prompt (full-prompt)
   "Send FULL-PROMPT to AI.
-Route directly to a resolved visible or associated AI session buffer
-when available; otherwise fall back to default backend dispatch.
+Route directly to a resolved visible AI session buffer, or to the
+associated session when the user picks it on conflict; otherwise fall back
+to default backend dispatch.
 Return t when sent, nil when the user cancelled."
   (let ((target (ai-code--prompt-choose-target-session)))
     (if target
