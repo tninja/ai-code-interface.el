@@ -910,7 +910,7 @@ branch as the PR base."
                   ((symbol-function 'ai-code--format-scope-context)
                    (lambda (_scope) ""))
                   ((symbol-function 'ai-code--confirm-and-send)
-                   (lambda (_label prompt)
+                   (lambda (_label prompt &rest _)
                      (setq captured-prompt prompt))))
           (ai-code--pull-or-review-pr-with-source 'gh-cli)
           (should (equal questions
@@ -942,7 +942,7 @@ branch as the PR base."
                 ((symbol-function 'ai-code--format-scope-context)
                  (lambda (_scope) ""))
                 ((symbol-function 'ai-code--confirm-and-send)
-                 (lambda (_label prompt) (setq captured-prompt prompt))))
+                 (lambda (_label prompt &rest _) (setq captured-prompt prompt))))
         (ai-code--pull-or-review-pr-with-source 'github-mcp '(4))
         (should (string-match-p
                  (regexp-quote "Current task file: @/tmp/prefix-review-task.org")
@@ -964,7 +964,7 @@ branch as the PR base."
                  (lambda (&rest _)
                    (ert-fail "Non-review modes should not ask about context")))
                 ((symbol-function 'ai-code--confirm-and-send)
-                 (lambda (_label prompt) (setq captured-prompt prompt))))
+                 (lambda (_label prompt &rest _) (setq captured-prompt prompt))))
         (ai-code--pull-or-review-pr-with-source 'github-mcp)
         (should (string-match-p "CI Checks Review Steps" captured-prompt))
         (should-not (string-match-p "Local Context:" captured-prompt))))))
@@ -986,7 +986,7 @@ branch as the PR base."
                 ((symbol-function 'ai-code--format-scope-context)
                  (lambda (_scope) ""))
                 ((symbol-function 'ai-code--confirm-and-send)
-                 (lambda (_label prompt) (setq captured-prompt prompt))))
+                 (lambda (_label prompt &rest _) (setq captured-prompt prompt))))
         (ai-code-pull-or-review-diff-file '(4))
         (should (string-match-p
                  (regexp-quote "Current file: /tmp/feature-change.diff")
@@ -1121,6 +1121,51 @@ branch as the PR base."
   (dolist (url '("" "   " "https://github.com/acme/demo/issues/42"))
     (should-error (ai-code--build-pr-init-prompt 'gh-cli url 'value-simplify-pr)
                   :type 'user-error)))
+
+(ert-deftest ai-code-test-pr-review-prompt-checks-verification-and-gate-integrity ()
+  "PR review should guard against test/gate gaming, bad deps, and counterexamples."
+  (let ((prompt (ai-code--build-pr-review-init-prompt
+                 'github-mcp "https://github.com/acme/demo/pull/123")))
+    (dolist (required '("Verification and gate integrity"
+                        "deleted, skipped, or had assertions weakened"
+                        "suppressions or loosened CI/build/coverage gates"
+                        "newly added dependencies"
+                        "strongest counterexample"))
+      (should (string-match-p (regexp-quote required) prompt)))))
+
+(ert-deftest ai-code-test-pr-and-diff-review-offer-independent-session-selection ()
+  "PR review and .diff review pass session-selection prompts, unlike CI checks."
+  (let (captured-pr-kwargs captured-ci-kwargs captured-diff-kwargs)
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (&rest _) "Review the PR"))
+                ((symbol-function 'ai-code-read-string)
+                 (lambda (&rest _) "https://github.com/acme/demo/pull/123"))
+                ((symbol-function 'ai-code--confirm-and-send)
+                 (lambda (_label _prompt &rest kwargs)
+                   (setq captured-pr-kwargs kwargs))))
+        (ai-code--pull-or-review-pr-with-source 'gh-cli)))
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (&rest _) "Review GitHub CI checks"))
+                ((symbol-function 'ai-code-read-string)
+                 (lambda (&rest _) "https://github.com/acme/demo/pull/123"))
+                ((symbol-function 'ai-code--confirm-and-send)
+                 (lambda (_label _prompt &rest kwargs)
+                   (setq captured-ci-kwargs kwargs))))
+        (ai-code--pull-or-review-pr-with-source 'gh-cli)))
+    (with-temp-buffer
+      (setq buffer-file-name "/tmp/sample.diff")
+      (cl-letf (((symbol-function 'ai-code--confirm-and-send)
+                 (lambda (_label prompt &rest kwargs)
+                   (should (string-match-p "Verification & Gate Integrity" prompt))
+                   (setq captured-diff-kwargs kwargs))))
+        (ai-code-pull-or-review-diff-file)))
+    (should (equal (plist-get captured-pr-kwargs :select-session-prompt)
+                   "Review PR with session: "))
+    (should-not (plist-get captured-ci-kwargs :select-session-prompt))
+    (should (equal (plist-get captured-diff-kwargs :select-session-prompt)
+                   "Review diff with session: "))))
 
 (provide 'test_ai-code-github)
 

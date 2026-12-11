@@ -1453,5 +1453,50 @@
       (should read-string-called)
       (should (string= insert-prompt-called "read string long")))))
 
+(ert-deftest ai-code-test-confirm-and-send-selects-session-after-edit ()
+  "Session selection runs after Compose acceptance and routes via send-function."
+  (let ((events nil)
+        (fake-sender (lambda (_text) 'routed))
+        sent-args)
+    (cl-letf (((symbol-function 'ai-code--read-prompt)
+               (lambda (&rest _)
+                 (push 'read events)
+                 "edited review"))
+              ((symbol-function 'ai-code-send--maybe-select-session-sender)
+               (lambda (prompt)
+                 (push (list 'select prompt) events)
+                 fake-sender))
+              ((symbol-function 'ai-code--insert-prompt)
+               (lambda (text &optional send-fn)
+                 (push 'insert events)
+                 (setq sent-args (list text send-fn)))))
+      (ai-code--confirm-and-send
+       "Edit: " "draft"
+       :force-compose t
+       :select-session-prompt "Review with session: "
+       :after-edit (lambda (text)
+                     (push 'after-edit events)
+                     (concat text "\nRULE")))
+      (should (equal (nreverse events)
+                     '(read (select "Review with session: ") after-edit insert)))
+      (should (equal sent-args (list "edited review\nRULE" fake-sender))))))
+
+(ert-deftest ai-code-test-confirm-and-send-cancel-skips-session-selection ()
+  "Cancelling Compose skips session selection, after-edit, and sending."
+  (cl-letf (((symbol-function 'ai-code--read-prompt) (lambda (&rest _) nil))
+            ((symbol-function 'ai-code-send--maybe-select-session-sender)
+             (lambda (&rest _)
+               (ert-fail "Cancelled prompt must not pick a session")))
+            ((symbol-function 'ai-code--insert-prompt)
+             (lambda (&rest _)
+               (ert-fail "Cancelled prompt must not send"))))
+    (should-not
+     (ai-code--confirm-and-send
+      "Edit: " "draft"
+      :force-compose t
+      :select-session-prompt "Review with session: "
+      :after-edit (lambda (&rest _)
+                    (ert-fail "Cancelled prompt must not run after-edit"))))))
+
 (provide 'test_ai-code-input)
 ;;; test_ai-code-input.el ends here

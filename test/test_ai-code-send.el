@@ -887,6 +887,54 @@
       (delete-directory source-directory t)
       (delete-directory target-directory t))))
 
+(ert-deftest test-ai-code-send--maybe-select-session-sender-skips-single-session ()
+  "Single or missing sessions should skip session selection and return nil."
+  (let ((only (generate-new-buffer " *ai-code-only-session*")))
+    (unwind-protect
+        (dolist (sessions (list nil (list only)))
+          (cl-letf (((symbol-function 'ai-code-backends-infra-session-buffers)
+                     (lambda () sessions))
+                    ((symbol-function 'completing-read)
+                     (lambda (&rest _args)
+                       (ert-fail "Single-session send must not prompt"))))
+            (should-not
+             (ai-code-send--maybe-select-session-sender "Review with session: "))))
+      (kill-buffer only))))
+
+(ert-deftest test-ai-code-send--maybe-select-session-sender-prefers-other-session ()
+  "With multiple sessions, put non-current sessions first and send to chosen one."
+  (let ((author (generate-new-buffer " *ai-code-author-session*"))
+        (reviewer (generate-new-buffer " *ai-code-reviewer-session*"))
+        seen-candidates
+        seen-default
+        dispatched)
+    (unwind-protect
+        (cl-letf (((symbol-function 'ai-code-backends-infra-session-buffers)
+                   (lambda () (list author reviewer)))
+                  ((symbol-function 'ai-code-backends-infra-current-buffer-session)
+                   (lambda () author))
+                  ((symbol-function 'completing-read)
+                   (lambda (_prompt collection _pred _req _init _hist def &rest _args)
+                     (setq seen-candidates collection
+                           seen-default def)
+                     def))
+                  ((symbol-function 'ai-code--send-prompt-to-session-buffer)
+                   (lambda (text buffer)
+                     (setq dispatched (list text buffer))
+                     t)))
+          (let ((sender (ai-code-send--maybe-select-session-sender
+                         "Review PR with session: ")))
+            (should (functionp sender))
+            (should (equal seen-candidates
+                           (list (buffer-name reviewer) (buffer-name author))))
+            (should (equal seen-default (buffer-name reviewer)))
+            (should (eq (funcall sender "Review text") t))
+            (should (equal dispatched (list "Review text" reviewer)))
+            (kill-buffer reviewer)
+            (should-error (funcall sender "Late text") :type 'user-error)))
+      (when (buffer-live-p author) (kill-buffer author))
+      (when (buffer-live-p reviewer) (kill-buffer reviewer)))))
+
 (provide 'test_ai-code-send)
 
 ;;; test_ai-code-send.el ends here
