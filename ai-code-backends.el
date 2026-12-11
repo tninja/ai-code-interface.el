@@ -542,7 +542,7 @@ An installed CLI without an upgrade command still falls back to its
 effective install command.  For example:
 
   (setq ai-code-backend-install-upgrade-commands
-        '((claude-code :install \"brew install --cask claude-code\"
+        \\='((claude-code :install \"brew install --cask claude-code\"
                        :upgrade \"brew upgrade --cask claude-code\")))
 
 This option does not change the backend registry or skill installation."
@@ -550,11 +550,11 @@ This option does not change the backend registry or skill installation."
                 :value-type
                 (plist :options
                        ((:install (choice (string :tag "Shell command")
-                                          (symbol :tag "Interactive function symbol")
-                                          (const :tag "Disabled" nil)))
+                                          (const :tag "Disabled" nil)
+                                          (symbol :tag "Interactive function symbol")))
                         (:upgrade (choice (string :tag "Shell command")
-                                          (symbol :tag "Interactive function symbol")
-                                          (const :tag "Disabled" nil))))))
+                                          (const :tag "Disabled" nil)
+                                          (symbol :tag "Interactive function symbol"))))))
   :group 'ai-code)
 
 (defun ai-code--backend-install-upgrade-command (spec property)

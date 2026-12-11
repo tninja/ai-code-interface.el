@@ -425,6 +425,27 @@
                (lambda (&rest _) (ert-fail "No command should run"))))
       (should-error (ai-code-upgrade-backend) :type 'user-error))))
 
+(ert-deftest ai-code-test-install-upgrade-commands-customize-and-docstring ()
+  "Keep ASCII quote in docstring example and render nil as Disabled in Customize."
+  (require 'wid-edit)
+  (let* ((doc (let ((text-quoting-style 'curve))
+                (documentation-property
+                 'ai-code-backend-install-upgrade-commands
+                 'variable-documentation)))
+         (type (get 'ai-code-backend-install-upgrade-commands 'custom-type))
+         (value '((pi :install nil :upgrade my-custom-upgrade)))
+         rendered round-trip)
+    (should (string-search "'((claude-code" doc))
+    (should-not (string-search "’((claude-code" doc))
+    (with-temp-buffer
+      (let ((widget (widget-create type :value value)))
+        (setq rendered (buffer-substring-no-properties (point-min) (point-max))
+              round-trip (widget-value widget))))
+    (should (string-search "Disabled" rendered))
+    (should (string-search "Interactive function symbol: my-custom-upgrade" rendered))
+    (should-not (string-search "Interactive function symbol: nil" rendered))
+    (should (equal round-trip value))))
+
 (ert-deftest ai-code-test-upgrade-backend-falls-back-to-install-function ()
   "An available CLI without an upgrade should call the install function."
   (let* ((received-prefix nil)
