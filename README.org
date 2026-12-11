@@ -333,6 +333,7 @@ The generated prompt will include the function/region scope, visible file list, 
   - [[https://github.com/sooperset/mcp-atlassian][Atlassian MCP]]
   - [[https://github.com/crystaldba/postgres-mcp][Postgresql MCP]] / Sqlite MCP
   - [[https://github.com/docker/mcp-gateway][Docker]] / [[https://github.com/containers/kubernetes-mcp-server][Kubernetes]] MCP
+  - [[https://getfloo.com/docs/guides/mcp][Floo MCP]] (remote Streamable HTTP at =https://api.getfloo.com/mcp=, =Authorization: Bearer $FLOO_KEY=): build and run production web apps with hosting, Postgres, auth, scheduled jobs and storage
 
 - Use =C-c a P= (=Migrate MCPs/plugins from agent=) to choose another AI coding agent as the source and ask the current project's agent to migrate MCP servers, plugins, and related skills. Review the editable prompt before sending; the agent checks both configurations and asks approval before making changes. Existing settings are preserved, and credentials are not copied automatically.
 
