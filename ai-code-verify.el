@@ -20,7 +20,6 @@
 
 (declare-function ai-code-read-string "ai-code-input")
 (declare-function ai-code--confirm-and-send "ai-code-input")
-(declare-function ai-code-send--select-session "ai-code-send" (&optional prompt))
 (declare-function ai-code-backends-infra-session-buffers
                   "ai-code-backends-infra" ())
 (declare-function ai-code--format-repo-context-info "ai-code-utils")
@@ -509,8 +508,9 @@ editable prompt and optional Org summary without observing Git state."
   (save-excursion
     (save-restriction
       (widen)
-      (unless (ignore-errors (org-back-to-heading t) (org-at-heading-p))
+      (when (org-before-first-heading-p)
         (user-error "Move point inside the Org section to verify"))
+      (org-back-to-heading t)
       (let ((start (point))
             (level (org-current-level))
             (path (org-get-outline-path t)))
@@ -558,15 +558,22 @@ the original subtree.  No other agent writes are requested."
   (let* ((reference (ai-code-verify--org-section-reference))
          (rule (ai-code-verify--org-section-rule reference))
          (prompt (concat "Perform an independent review of this Org section. "
-                         "Verify its claims and conclusions, rather than "
-                         "implementing any recommendations.\n" rule)))
+                         "Verify its claims and conclusions against original "
+                         "evidence, rather than implementing any "
+                         "recommendations. Write one new sibling "
+                         "verification-result section at the same heading "
+                         "level immediately after this subtree.\n\n"
+                         reference)))
+    (unless (ai-code-backends-infra-session-buffers)
+      (user-error "No AI sessions are running; start one first"))
     (ai-code-with-prompt-policy ()
-      (when-let ((edited (ai-code-compose-read "Edit independent section verification" prompt)))
+      (when-let* ((edited
+                   (ai-code-compose-read
+                    "Edit independent section verification (mandatory rule appended)"
+                    prompt)))
         (unless (string-blank-p edited)
           (let ((reviewer (ai-code-send--select-session "Verify with session: "))
                 (ai-code--prompt-already-edited t))
-            (unless (member reviewer (ai-code-backends-infra-session-buffers))
-              (user-error "Reviewer session is no longer available"))
             (when (or (buffer-modified-p)
                       (not (equal reference (ai-code-verify--org-section-reference))))
               (user-error "Org section changed; restart verification"))

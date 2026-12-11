@@ -886,16 +886,73 @@
       (kill-buffer reviewer)
       (delete-file file))))
 
-(ert-deftest ai-code-verify-test-section-cancel-does-not-pick-or-send ()
-  "Cancellation must not select a session or send a verification."
+(ert-deftest ai-code-verify-test-section-accepting-draft-appends-rule-once ()
+  "Accepting the Compose draft unchanged appends the mandatory rule once."
+  (let* ((contents "* Parent\n** Analysis\nClaim under review.\n")
+         (file (make-temp-file "ai-code-verify-section-once-" nil ".org" contents))
+         (reviewer (generate-new-buffer " *verify-reviewer-once*"))
+         label draft sent)
+    (unwind-protect
+        (with-temp-buffer
+          (insert-file-contents file)
+          (setq buffer-file-name file)
+          (org-mode)
+          (goto-char (point-min))
+          (search-forward "Claim under review.")
+          (set-buffer-modified-p nil)
+          (cl-letf (((symbol-function 'ai-code-compose-read)
+                     (lambda (compose-label prompt)
+                       (setq label compose-label
+                             draft prompt)
+                       prompt))
+                    ((symbol-function 'ai-code-send--select-session)
+                     (lambda (&optional _prompt) reviewer))
+                    ((symbol-function 'ai-code-backends-infra-session-buffers)
+                     (lambda () (list reviewer)))
+                    ((symbol-function 'ai-code--send-prompt-to-session-buffer)
+                     (lambda (prompt buffer)
+                       (should (eq buffer reviewer))
+                       (setq sent prompt)))
+                    ((symbol-function 'ai-code--insert-prompt)
+                     (lambda (prompt &optional send-function)
+                       (funcall send-function prompt))))
+            (ai-code-verify-org-section))
+          (should (string-search "mandatory rule appended" label))
+          (should-not (string-search "ORG SECTION VERIFICATION RULE (mandatory):" draft))
+          (let ((first (string-search "ORG SECTION VERIFICATION RULE (mandatory):" sent)))
+            (should first)
+            (should-not (string-search "ORG SECTION VERIFICATION RULE (mandatory):"
+                                       sent (1+ first)))))
+      (kill-buffer reviewer)
+      (delete-file file))))
+
+(ert-deftest ai-code-verify-test-section-requires-live-session-before-compose ()
+  "Reject missing sessions before opening Compose so user edits are not lost."
   (ai-code-verify-test--with-org "* Analysis\nClaim.\n"
     (cl-letf (((symbol-function 'file-readable-p) (lambda (_) t))
-              ((symbol-function 'ai-code-compose-read) (lambda (&rest _) nil))
-              ((symbol-function 'ai-code-send--select-session)
-               (lambda (&rest _) (ert-fail "Cancelled verification picked a session")))
+              ((symbol-function 'ai-code-backends-infra-session-buffers)
+               (lambda () nil))
+              ((symbol-function 'ai-code-compose-read)
+               (lambda (&rest _) (ert-fail "Missing session reached Compose")))
               ((symbol-function 'ai-code--insert-prompt)
-               (lambda (&rest _) (ert-fail "Cancelled verification was sent"))))
-      (ai-code-verify-org-section))))
+               (lambda (&rest _) (ert-fail "Missing session sent prompt"))))
+      (should-error (ai-code-verify-org-section) :type 'user-error))))
+
+(ert-deftest ai-code-verify-test-section-cancel-does-not-pick-or-send ()
+  "Cancellation must not select a session or send a verification."
+  (let ((reviewer (generate-new-buffer " *verify-reviewer-cancel*")))
+    (unwind-protect
+        (ai-code-verify-test--with-org "* Analysis\nClaim.\n"
+          (cl-letf (((symbol-function 'file-readable-p) (lambda (_) t))
+                    ((symbol-function 'ai-code-backends-infra-session-buffers)
+                     (lambda () (list reviewer)))
+                    ((symbol-function 'ai-code-compose-read) (lambda (&rest _) nil))
+                    ((symbol-function 'ai-code-send--select-session)
+                     (lambda (&rest _) (ert-fail "Cancelled verification picked a session")))
+                    ((symbol-function 'ai-code--insert-prompt)
+                     (lambda (&rest _) (ert-fail "Cancelled verification was sent"))))
+            (ai-code-verify-org-section)))
+      (kill-buffer reviewer))))
 
 (ert-deftest ai-code-verify-test-section-requires-saved-org-heading ()
   "Reject non-Org buffers, unsaved changes and text before the first heading."
