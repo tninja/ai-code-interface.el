@@ -55,6 +55,8 @@ the terminal backend infrastructure.")
 (declare-function ai-code-backends-infra--remember-associated-session
                   "ai-code-backends-infra" (source-buffer session-buffer))
 (declare-function ai-code-backends-infra--live-terminal-session-p "ai-code-backends-infra" (buffer))
+(declare-function ai-code-backends-infra-current-buffer-session
+                  "ai-code-backends-infra" (&optional buffer))
 (declare-function ai-code-backends-infra--session-buffer-p "ai-code-backends-infra" (buffer))
 (declare-function ai-code-backends-infra--session-buffer-matches-directory-p "ai-code-backends-infra" (buffer directory))
 (declare-function ai-code-backends-infra--submit-prompt
@@ -538,9 +540,13 @@ buffers of another project or backend cannot capture the prompt.")
       (complete-with-action action candidates string predicate))))
 
 (defun ai-code--prompt-associated-session ()
-  "Return the live associated session for the current buffer, or nil."
+  "Return the live associated session for the current buffer, or nil.
+Prefer the buffer's explicit association.  Otherwise use the session
+attached to its file or the unambiguous session of its project, so a
+visible session from another project does not silently take the prompt."
   (when (fboundp 'ai-code-backends-infra--associated-session-for-buffer)
-    (ai-code-backends-infra--associated-session-for-buffer (current-buffer))))
+    (or (ai-code-backends-infra--associated-session-for-buffer (current-buffer))
+        (ai-code-backends-infra-current-buffer-session))))
 
 (defun ai-code--prompt-visible-sessions ()
   "Return live visible session buffers eligible for prompt routing."

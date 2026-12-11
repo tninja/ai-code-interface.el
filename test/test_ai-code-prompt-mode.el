@@ -1679,15 +1679,21 @@ evaluates BODY, and ensures everything is cleaned up afterward."
                 (should (eq (ai-code--prompt-choose-target-session) visible-buf))))))
       (mapc #'kill-buffer (list source visible-buf associated-buf)))))
 
-(ert-deftest ai-code-test-prompt-choose-target-session-unassociated-cross-project-uses-visible ()
-  "Unassociated file sends directly to foreign-project visible session when not project-only."
-  (let ((repo-a "/tmp/ai-code-cross-proj-a/")
-        (repo-b "/tmp/ai-code-cross-proj-b/")
-        (source (generate-new-buffer " *cross-source*"))
-        (hidden-a (get-buffer-create "*claude[cross-a]*"))
-        (visible-b (get-buffer-create "*codex[cross-b]*"))
-        (ai-code--prompt-project-only nil)
-        (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal)))
+(ert-deftest ai-code-test-prompt-choose-target-session-unassociated-cross-project-asks ()
+  "An unassociated file treats its project's session as the implicit association.
+A foreign-project visible session must not silently receive the prompt while
+the file's own project has a live session; without one, use the visible session."
+  (let* ((repo-a "/tmp/ai-code-cross-proj-a/")
+         (repo-b "/tmp/ai-code-cross-proj-b/")
+         (source (generate-new-buffer " *cross-source*"))
+         (hidden-a (get-buffer-create "*claude[cross-a]*"))
+         (visible-b (get-buffer-create "*codex[cross-b]*"))
+         (live (list hidden-a visible-b))
+         (ai-code--prompt-project-only nil)
+         (ai-code-backends-infra--last-accessed-buffer nil)
+         (ai-code-backends-infra--file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal))
+         offered)
     (unwind-protect
         (progn
           (with-current-buffer source
@@ -1707,14 +1713,23 @@ evaluates BODY, and ensures everything is cleaned up afterward."
                       ((symbol-function 'window-buffer)
                        (lambda (_win) visible-b))
                       ((symbol-function 'get-buffer-process)
-                       (lambda (buf)
-                         (and (memq buf (list hidden-a visible-b)) 'live-proc)))
+                       (lambda (buf) (and (memq buf live) 'live-proc)))
                       ((symbol-function 'process-live-p)
                        (lambda (proc) (eq proc 'live-proc)))
                       ((symbol-function 'completing-read)
-                       (lambda (&rest _args)
-                         (ert-fail "Should not prompt for unassociated file"))))
-              (should (eq (ai-code--prompt-choose-target-session) visible-b)))))
+                       (lambda (_prompt collection &rest _args)
+                         (setq offered (all-completions "" collection))
+                         (format "Associated: %s" (buffer-name hidden-a)))))
+              (should (eq (ai-code--prompt-choose-target-session) hidden-a))
+              (should (equal offered
+                             (list (format "Visible: %s" (buffer-name visible-b))
+                                   (format "Associated: %s" (buffer-name hidden-a)))))
+              ;; The file's project has no live session: send to visible directly.
+              (setq live (list visible-b)
+                    offered nil)
+              (should (eq (ai-code--prompt-choose-target-session) visible-b))
+              (should-not offered))))
+      (with-current-buffer source (setq buffer-file-name nil))
       (mapc #'kill-buffer (list source hidden-a visible-b)))))
 
 (ert-deftest ai-code-test-prompt-choose-target-session-multiple-visible-prompts-when-ambiguous ()
@@ -1949,9 +1964,13 @@ command is invoked from inside a live session buffer."
                     ((symbol-function 'sit-for) #'ignore)
                     ((symbol-function 'get-buffer-window) (lambda (&rest _args) nil))
                     ((symbol-function 'ai-code-backends-infra--display-buffer-in-side-window) #'ignore))
-            ;; 1. Unassociated file sends directly to visible codex and binds it (S1/S7a).
+            ;; 1. Unassociated file: its project's claude session is the implicit
+            ;; association, so the foreign visible codex is offered first and,
+            ;; once chosen, becomes the file's association (S1/S7a).
             (with-current-buffer source
-              (should (eq t (ai-code--send-prompt "first\n")))
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_p _c _pr _r _i _h def) def)))
+                (should (eq t (ai-code--send-prompt "first\n"))))
               (should (eq (ai-code-backends-infra--associated-session-for-buffer source) codex)))
             ;; 2. Rebind back to claude, then conflict with visible codex: pick Associated (S3b).
             (ai-code-backends-infra--remember-associated-session source claude)
@@ -1969,7 +1988,9 @@ command is invoked from inside a live session buffer."
                 (should (eq (ai-code-backends-infra--associated-session-for-buffer source) codex))))
             ;; 4. Non-file buffer sends to visible without creating a file association (S5).
             (with-current-buffer nonfile
-              (should (eq t (ai-code--send-prompt "nonfile\n")))
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_p _c _pr _r _i _h def) def)))
+                (should (eq t (ai-code--send-prompt "nonfile\n"))))
               (should-not (ai-code-backends-infra--associated-session-for-buffer nonfile)))
             (should (equal (nreverse sent-targets) (list codex claude codex codex)))
             ;; Repo backend affinity must remain untouched (Q5).
