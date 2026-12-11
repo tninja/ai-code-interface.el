@@ -756,6 +756,17 @@ with =C-c a H=. Use its references to revisit the original evidence.
      - A practical workflow is: press `C-c a`, then `S`, keep the default URL, and let the backend read the repository README and install the skills it describes.
      - [[https://github.com/obra/superpowers][obra/superpowers]] pair well with this package's existing harness-oriented workflows, especially the `ai-code-auto-test-type` feedback loop, `ai-code-tdd-cycle`, and `ai-code-pull-or-review-diff-file` code review flow.
 
+   - Press =C-c a u= (=ai-code-upgrade-backend=) to install or upgrade the selected CLI. Override the commands for individual backends in your Emacs configuration (or via =M-x customize-option RET ai-code-backend-install-upgrade-commands RET=), without replacing the built-in backend registry:
+
+     #+begin_src emacs-lisp
+     (setq ai-code-backend-install-upgrade-commands
+           '((claude-code :install "brew install --cask claude-code"
+                          :upgrade "brew upgrade --cask claude-code")
+             (pi :upgrade "npm install -g --ignore-scripts @earendil-works/pi-coding-agent")))
+     #+end_src
+
+     Use the backend keys from =ai-code-backends=. Omitted properties use the registered defaults. A missing CLI uses the effective =:install= command; an available CLI uses =:upgrade=, falling back to =:install= if necessary. Each command may be a shell string or an interactive function symbol. Explicit =nil= disables that property (a nil upgrade still falls back to install). Without overrides, existing behavior is unchanged.
+
    Natively supported options:
    - [[https://github.com/openai/codex][OpenAI codex CLI]] (`[[./ai-code-codex-cli.el][ai-code-codex-cli.el]]`)
    - [[https://pi.dev/][Pi]] (`[[./ai-code-pi.el][ai-code-pi.el]]`)

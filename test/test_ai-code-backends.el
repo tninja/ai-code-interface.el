@@ -342,6 +342,110 @@
       (should (equal checked-cli "test-cli"))
       (should (equal compiled-command "upgrade command")))))
 
+(ert-deftest ai-code-test-upgrade-backend-uses-per-backend-overrides ()
+  "Use independent install/upgrade overrides without changing the registry."
+  (let* ((ai-code-backends
+          '((backend-a :label "A" :cli "a"
+                       :install "default install a" :upgrade "default upgrade a")
+            (backend-b :label "B" :cli "b"
+                       :install "default install b" :upgrade "default upgrade b")
+            (backend-c :label "C" :cli "c"
+                       :install "default install c" :upgrade nil)))
+         (original (copy-tree ai-code-backends))
+         (ai-code-backend-install-upgrade-commands
+          '((backend-a :install "custom install a" :upgrade "custom upgrade a")
+            (backend-b :upgrade "custom upgrade b")
+            (backend-c :install "custom install c")))
+         (ai-code-selected-backend 'backend-a)
+         available compiled)
+    (cl-letf (((symbol-function 'executable-find)
+               (lambda (_cli) available))
+              ((symbol-function 'compile)
+               (lambda (command) (setq compiled command))))
+      (dolist (case '((backend-a nil "custom install a")
+                      (backend-a t "custom upgrade a")
+                      (backend-b nil "default install b")
+                      (backend-b t "custom upgrade b")
+                      (backend-c t "custom install c")))
+        (setq ai-code-selected-backend (nth 0 case)
+              available (nth 1 case)
+              compiled nil)
+        (ai-code-upgrade-backend)
+        (should (equal compiled (nth 2 case)))))
+    (should (equal ai-code-backends original))))
+
+(ert-deftest ai-code-test-upgrade-backend-keeps-omitted-overrides-default ()
+  "An omitted property or backend retains its registered command."
+  (let ((ai-code-backends
+         '((backend-a :label "A" :cli "a"
+                      :install "default install" :upgrade "default upgrade")
+           (backend-b :label "B" :cli "b" :install "default b")))
+        (ai-code-backend-install-upgrade-commands
+         '((backend-a :install "custom install")))
+        (ai-code-selected-backend 'backend-a)
+        compiled)
+    (cl-letf (((symbol-function 'executable-find) (lambda (_) t))
+              ((symbol-function 'compile)
+               (lambda (command) (setq compiled command))))
+      (ai-code-upgrade-backend)
+      (should (equal compiled "default upgrade"))
+      (setq ai-code-selected-backend 'backend-b)
+      (ai-code-upgrade-backend)
+      (should (equal compiled "default b")))))
+
+(ert-deftest ai-code-test-upgrade-backend-nil-override-and-function ()
+  "Explicit nil disables a property; function overrides retain prefix args."
+  (let ((ai-code-backends
+         '((test-backend :label "Test" :cli "test-cli"
+                         :install "default install" :upgrade "default upgrade")))
+        (ai-code-backend-install-upgrade-commands
+         '((test-backend :install ai-code-test--custom-install :upgrade nil)))
+        (ai-code-selected-backend 'test-backend)
+        received-prefix)
+    (cl-letf (((symbol-function 'executable-find) (lambda (_) t))
+              ((symbol-function 'ai-code-test--custom-install)
+               (lambda ()
+                 (interactive)
+                 (setq received-prefix current-prefix-arg)))
+              ((symbol-function 'compile)
+               (lambda (&rest _) (ert-fail "Should call the custom function"))))
+      (ai-code-upgrade-backend '(4))
+      (should (equal received-prefix '(4))))))
+
+(ert-deftest ai-code-test-upgrade-backend-nil-install-does-not-run-upgrade ()
+  "An explicitly disabled install must not run an upgrade for a missing CLI."
+  (let ((ai-code-backends
+         '((test-backend :label "Test" :cli "test-cli"
+                         :install "default install" :upgrade "default upgrade")))
+        (ai-code-backend-install-upgrade-commands
+         '((test-backend :install nil)))
+        (ai-code-selected-backend 'test-backend))
+    (cl-letf (((symbol-function 'executable-find) (lambda (_) nil))
+              ((symbol-function 'compile)
+               (lambda (&rest _) (ert-fail "No command should run"))))
+      (should-error (ai-code-upgrade-backend) :type 'user-error))))
+
+(ert-deftest ai-code-test-install-upgrade-commands-customize-and-docstring ()
+  "Keep ASCII quote in docstring example and render nil as Disabled in Customize."
+  (require 'wid-edit)
+  (let* ((doc (let ((text-quoting-style 'curve))
+                (documentation-property
+                 'ai-code-backend-install-upgrade-commands
+                 'variable-documentation)))
+         (type (get 'ai-code-backend-install-upgrade-commands 'custom-type))
+         (value '((pi :install nil :upgrade my-custom-upgrade)))
+         rendered round-trip)
+    (should (string-search "'((claude-code" doc))
+    (should-not (string-search "’((claude-code" doc))
+    (with-temp-buffer
+      (let ((widget (widget-create type :value value)))
+        (setq rendered (buffer-substring-no-properties (point-min) (point-max))
+              round-trip (widget-value widget))))
+    (should (string-search "Disabled" rendered))
+    (should (string-search "Interactive function symbol: my-custom-upgrade" rendered))
+    (should-not (string-search "Interactive function symbol: nil" rendered))
+    (should (equal round-trip value))))
+
 (ert-deftest ai-code-test-upgrade-backend-falls-back-to-install-function ()
   "An available CLI without an upgrade should call the install function."
   (let* ((received-prefix nil)
