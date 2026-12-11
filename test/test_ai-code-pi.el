@@ -397,6 +397,51 @@
       (when (buffer-live-p session-buffer)
         (kill-buffer session-buffer)))))
 
+(ert-deftest ai-code-test-pi-direct-send-honors-busy-policy ()
+  "Direct prompt delivery to a Pi session should honor `ai-code-pi-send-while-busy'."
+  (require 'ai-code-prompt-mode)
+  (let ((session-buffer (generate-new-buffer "*pi[direct-send]*"))
+        sent-events)
+    (unwind-protect
+        (progn
+          (ai-code-backends-infra--configure-session-buffer
+           session-buffer #'ai-code-pi-send-escape "\e[13;2u")
+          (ai-code-pi--configure-session-buffer session-buffer 'fake-proc "main")
+          (with-temp-buffer
+            (cl-letf (((symbol-function 'ai-code-mcp-agent-refresh-source-context) #'ignore)
+                      ((symbol-function 'ai-code-mcp-agent-touch-session) #'ignore)
+                      ((symbol-function 'ai-code-session-note-prompt) #'ignore)
+                      ((symbol-function 'sit-for) #'ignore)
+                      ((symbol-function 'get-buffer-window) (lambda (&rest _args) nil))
+                      ((symbol-function 'ai-code-backends-infra--display-buffer-in-side-window)
+                       #'ignore)
+                      ((symbol-function 'ai-code-backends-infra--terminal-send-string)
+                       (lambda (str &optional _paste)
+                         (push (cons 'string str) sent-events)))
+                      ((symbol-function 'ai-code-backends-infra--terminal-send-return)
+                       (lambda ()
+                         (push '(return) sent-events))))
+              (let ((ai-code-pi-send-while-busy 'followup)
+                    (ai-code-pi-follow-up-sequence "\e[13;3u"))
+                (ai-code--send-prompt-to-session-buffer "queued" session-buffer)
+                (should (equal (nreverse sent-events)
+                               '((string . "queued") (string . "\e[13;3u")))))
+              (setq sent-events nil)
+              (let ((ai-code-pi-send-while-busy 'steer))
+                (ai-code--send-prompt-to-session-buffer "immediate" session-buffer)
+                (should (equal (nreverse sent-events)
+                               '((string . "immediate") (return)))))
+              ;; Explicit dynamic override must still win over session default.
+              (setq sent-events nil)
+              (let ((ai-code-pi-send-while-busy 'followup)
+                    (ai-code-backends-infra--submit-return-function
+                     #'ai-code-backends-infra--terminal-send-return))
+                (ai-code--send-prompt-to-session-buffer "/compact" session-buffer)
+                (should (equal (nreverse sent-events)
+                               '((string . "/compact") (return))))))))
+      (when (buffer-live-p session-buffer)
+        (kill-buffer session-buffer)))))
+
 (provide 'test_ai-code-pi)
 
 ;;; test_ai-code-pi.el ends here

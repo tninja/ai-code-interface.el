@@ -167,6 +167,8 @@ sequences intact lets Pi's chosen TUI mode work natively."
                 (kbd "M-<return>")
                 #'ai-code-pi-terminal-send-follow-up)
     (setq-local ai-code-editor-viewport--submit-function
+                #'ai-code-pi--viewport-submit)
+    (setq-local ai-code-backends-infra--session-submit-return-function
                 #'ai-code-pi--viewport-submit)))
 
 (defun ai-code-pi--session-buffer-p (buffer)

@@ -141,6 +141,9 @@ bracketed paste to keep multiline prompts together."
 (defvar ai-code-backends-infra--file-session-map (make-hash-table :test 'equal)
   "Hash table mapping (prefix workspace file) to attached session buffers.")
 
+(defvar ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal)
+  "Hash table mapping (workspace file) to the associated session buffer.")
+
 (defvar ai-code-backends-infra--preferred-session-buffer nil
   "Preferred session buffer to place first when prompting for session selection.")
 
@@ -196,6 +199,9 @@ through `ai-code-backends-infra-note-busy-state'.")
 
 (defvar-local ai-code-backends-infra--multiline-input-sequence nil
   "Terminal sequence sent for multiline input in the current session buffer.")
+
+(defvar-local ai-code-backends-infra--session-submit-return-function nil
+  "Buffer-local function called instead of Return when submitting a prompt.")
 
 (defvar-local ai-code-backends-infra--terminal-active-cursor-type nil
   "Cursor type to restore when returning to terminal interaction mode.")
@@ -1135,24 +1141,68 @@ When the current git branch is available and not in EXISTING-INSTANCE-NAMES,
 use the branch name."
   (ai-code-backends-infra--branch-instance-name existing-instance-names))
 
-(defun ai-code-backends-infra--file-session-map-key (prefix source-buffer)
-  "Return workspace-scoped file-session key for PREFIX and SOURCE-BUFFER."
-  (when (and prefix (buffer-live-p source-buffer))
+(defun ai-code-backends-infra--associated-file-session-key (source-buffer)
+  "Return workspace-scoped unified file-session key for SOURCE-BUFFER."
+  (when (buffer-live-p source-buffer)
     (with-current-buffer source-buffer
       (when (and (stringp buffer-file-name)
                  (> (length buffer-file-name) 0))
-        (list prefix
-              (ai-code-backends-infra--normalize-session-directory
+        (list (ai-code-backends-infra--normalize-session-directory
                (ai-code--session-project-root))
               (ai-code-backends-infra--normalize-file-path
                buffer-file-name))))))
 
+(defun ai-code-backends-infra--file-session-map-key (prefix source-buffer)
+  "Return workspace-scoped file-session key for PREFIX and SOURCE-BUFFER."
+  (when-let* ((prefix prefix)
+              (file-key (ai-code-backends-infra--associated-file-session-key
+                         source-buffer)))
+    (cons prefix file-key)))
+
 (defun ai-code-backends-infra--remember-file-session-buffer (prefix source-buffer session-buffer)
   "Remember SESSION-BUFFER as attached session for SOURCE-BUFFER and PREFIX."
-  (when-let* ((key (ai-code-backends-infra--file-session-map-key prefix source-buffer)))
-    (if (and session-buffer (buffer-live-p session-buffer))
-        (puthash key session-buffer ai-code-backends-infra--file-session-map)
-      (remhash key ai-code-backends-infra--file-session-map))))
+  (when-let* ((assoc-key (ai-code-backends-infra--associated-file-session-key source-buffer)))
+    (let ((live (and session-buffer (buffer-live-p session-buffer))))
+      (when prefix
+        (let ((key (cons prefix assoc-key)))
+          (if live
+              (puthash key session-buffer ai-code-backends-infra--file-session-map)
+            (remhash key ai-code-backends-infra--file-session-map))))
+      (if live
+          (puthash assoc-key session-buffer ai-code-backends-infra--associated-file-session-map)
+        (remhash assoc-key ai-code-backends-infra--associated-file-session-map)))))
+
+(defun ai-code-backends-infra--associated-session-for-buffer (&optional source-buffer)
+  "Return the live associated session buffer for SOURCE-BUFFER, or nil."
+  (let ((source (or source-buffer (current-buffer))))
+    (when-let* ((key (ai-code-backends-infra--associated-file-session-key source))
+                (session (gethash key ai-code-backends-infra--associated-file-session-map)))
+      (if (ai-code-backends-infra--live-terminal-session-p session)
+          session
+        (remhash key ai-code-backends-infra--associated-file-session-map)
+        nil))))
+
+(defun ai-code-backends-infra--remember-associated-session (source-buffer session-buffer)
+  "Record SESSION-BUFFER as the associated session for SOURCE-BUFFER.
+Also update target directory memory and, when directories match, the
+per-prefix file attachment map."
+  (when (and session-buffer (buffer-live-p session-buffer))
+    (let* ((prefix (buffer-local-value 'ai-code-backends-infra--session-prefix
+                                       session-buffer))
+           (session-dir (ai-code-backends-infra-session-directory session-buffer))
+           (assoc-key (ai-code-backends-infra--associated-file-session-key source-buffer)))
+      (when (and prefix session-dir)
+        (ai-code-backends-infra--remember-session-buffer
+         prefix session-dir session-buffer))
+      (when assoc-key
+        (puthash assoc-key session-buffer
+                 ai-code-backends-infra--associated-file-session-map)
+        (when (and prefix
+                   (ai-code-backends-infra--session-buffer-matches-directory-p
+                    session-buffer (car assoc-key)))
+          (puthash (cons prefix assoc-key)
+                   session-buffer
+                   ai-code-backends-infra--file-session-map))))))
 
 (defun ai-code-backends-infra--live-terminal-session-p (buffer)
   "Return non-nil when BUFFER is a managed terminal with a live process."
@@ -2307,6 +2357,7 @@ Return result.  This does not select a target or change window display."
         ;; Shorter delays can lose submissions in some CLI backends.
         (sit-for 0.5)
         (funcall (or ai-code-backends-infra--submit-return-function
+                     ai-code-backends-infra--session-submit-return-function
                      #'ai-code-backends-infra--terminal-send-return)))
     ;; Merely selecting or displaying a session must not reassign its task.
     ;; Associate the actual recipient only after a successful submission.

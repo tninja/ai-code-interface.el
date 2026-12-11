@@ -176,5 +176,63 @@ optional originating task file.  Return observed effects."
         (should-not (plist-get history :error))
         (should (equal (plist-get history :task-file) old))))))
 
+(ert-deftest ai-code-test-submit-failures-do-not-update-file-association ()
+  "Submission failures must not update a file buffer's associated session."
+  (let* ((repo "/tmp/ai-code-submit-assoc/")
+         (file (expand-file-name "work.el" repo))
+         (source (generate-new-buffer " *submit-assoc-source*"))
+         (old-session (generate-new-buffer "*claude[submit-old]*"))
+         (new-session (generate-new-buffer "*codex[submit-new]*"))
+         (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--directory-buffer-map (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (with-current-buffer source
+            (setq default-directory repo
+                  buffer-file-name file))
+          (dolist (pair (list (cons old-session "claude") (cons new-session "codex")))
+            (with-current-buffer (car pair)
+              (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+              (setq-local ai-code-backends-infra--session-prefix (cdr pair))
+              (setq-local ai-code-backends-infra--session-directory repo)))
+          (cl-letf (((symbol-function 'ai-code--session-project-root)
+                     (lambda (&optional _project-only) repo))
+                    ((symbol-function 'get-buffer-process)
+                     (lambda (buf)
+                       (and (memq buf (list old-session new-session)) 'live-proc)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (proc) (eq proc 'live-proc)))
+                    ((symbol-function 'ai-code--prompt-choose-target-session)
+                     (lambda () new-session))
+                    ((symbol-function 'sit-for) #'ignore)
+                    ((symbol-function 'ai-code-session-note-prompt) #'ignore)
+                    ((symbol-function 'get-buffer-window) (lambda (&rest _args) nil))
+                    ((symbol-function 'ai-code-backends-infra--display-buffer-in-side-window) #'ignore))
+            (ai-code-backends-infra--remember-associated-session source old-session)
+            (dolist (stage '(refresh text return))
+              (cl-letf (((symbol-function 'ai-code-mcp-agent-refresh-source-context)
+                         (lambda (&rest _args)
+                           (when (eq stage 'refresh) (error "Refresh failed"))))
+                        ((symbol-function 'ai-code-backends-infra--terminal-send-string)
+                         (lambda (&rest _args)
+                           (when (eq stage 'text) (error "Text failed"))))
+                        ((symbol-function 'ai-code-backends-infra--terminal-send-return)
+                         (lambda ()
+                           (when (eq stage 'return) (error "Return failed")))))
+                (with-current-buffer source
+                  (should-error (ai-code--send-prompt "Prompt\n"))
+                  (should (eq (ai-code-backends-infra--associated-session-for-buffer source)
+                              old-session)))))
+            ;; After a clean send, association updates to new-session.
+            (cl-letf (((symbol-function 'ai-code-mcp-agent-refresh-source-context) #'ignore)
+                      ((symbol-function 'ai-code-backends-infra--terminal-send-string) #'ignore)
+                      ((symbol-function 'ai-code-backends-infra--terminal-send-return) #'ignore))
+              (with-current-buffer source
+                (should (eq t (ai-code--send-prompt "Prompt\n")))
+                (should (eq (ai-code-backends-infra--associated-session-for-buffer source)
+                            new-session))))))
+      (mapc #'kill-buffer (list source old-session new-session)))))
+
 (provide 'test_ai-code-session-submit)
 ;;; test_ai-code-session-submit.el ends here
