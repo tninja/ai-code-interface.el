@@ -1424,7 +1424,7 @@ evaluates BODY, and ensures everything is cleaned up afterward."
 
 ;;; Tests for visible session routing in ai-code--send-prompt
 
-(ert-deftest ai-code-test-find-visible-session-buffer-returns-session ()
+(ert-deftest ai-code-test-find-visible-session-buffers-returns-session ()
   "Find a live session buffer in visible windows."
   (let ((session-buf (get-buffer-create "*claude[test-project]*")))
     (unwind-protect
@@ -1441,10 +1441,10 @@ evaluates BODY, and ensures everything is cleaned up afterward."
                        (and (eq buf session-buf) 'live-proc)))
                     ((symbol-function 'process-live-p)
                      (lambda (proc) (eq proc 'live-proc))))
-            (should (eq (ai-code--find-visible-session-buffer) session-buf))))
+            (should (equal (ai-code--find-visible-session-buffers) (list session-buf)))))
       (kill-buffer session-buf))))
 
-(ert-deftest ai-code-test-find-visible-session-buffer-ignores-stopped-session ()
+(ert-deftest ai-code-test-find-visible-session-buffers-ignores-stopped-session ()
   "Ignore a visible terminal session buffer whose process has stopped."
   (let ((session-buf (get-buffer-create "*claude[stopped-project]*")))
     (unwind-protect
@@ -1458,69 +1458,18 @@ evaluates BODY, and ensures everything is cleaned up afterward."
                      (lambda (_buf) 'dead-proc))
                     ((symbol-function 'process-live-p)
                      (lambda (_proc) nil)))
-            (should-not (ai-code--find-visible-session-buffer))))
+            (should-not (ai-code--find-visible-session-buffers))))
       (kill-buffer session-buf))))
 
-(ert-deftest ai-code-test-find-visible-session-buffer-prefers-last-accessed ()
-  "Prefer the last accessed live session when multiple sessions are visible."
-  (let ((first-buf (get-buffer-create "*claude[multi-a]*"))
-        (second-buf (get-buffer-create "*codex[multi-b]*"))
-        (ai-code-backends-infra--last-accessed-buffer nil))
-    (unwind-protect
-        (progn
-          (dolist (buf (list first-buf second-buf))
-            (with-current-buffer buf
-              (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)))
-          (setq ai-code-backends-infra--last-accessed-buffer second-buf)
-          (cl-letf (((symbol-function 'window-list)
-                     (lambda (&rest _args) '(win1 win2)))
-                    ((symbol-function 'window-buffer)
-                     (lambda (win)
-                       (if (eq win 'win1) first-buf second-buf)))
-                    ((symbol-function 'get-buffer-process)
-                     (lambda (buf)
-                       (and (memq buf (list first-buf second-buf)) 'live-proc)))
-                    ((symbol-function 'process-live-p)
-                     (lambda (proc) (eq proc 'live-proc))))
-            (should (eq (ai-code--find-visible-session-buffer) second-buf))))
-      (kill-buffer first-buf)
-      (kill-buffer second-buf))))
-
-(ert-deftest ai-code-test-find-visible-session-buffer-prefers-current-session ()
-  "Prefer current buffer when it is itself a live visible session."
-  (let ((first-buf (get-buffer-create "*claude[self-a]*"))
-        (second-buf (get-buffer-create "*codex[self-b]*"))
-        (ai-code-backends-infra--last-accessed-buffer nil))
-    (unwind-protect
-        (progn
-          (dolist (buf (list first-buf second-buf))
-            (with-current-buffer buf
-              (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)))
-          (setq ai-code-backends-infra--last-accessed-buffer first-buf)
-          (with-current-buffer second-buf
-            (cl-letf (((symbol-function 'window-list)
-                       (lambda (&rest _args) '(win1 win2)))
-                      ((symbol-function 'window-buffer)
-                       (lambda (win)
-                         (if (eq win 'win1) first-buf second-buf)))
-                      ((symbol-function 'get-buffer-process)
-                       (lambda (buf)
-                         (and (memq buf (list first-buf second-buf)) 'live-proc)))
-                      ((symbol-function 'process-live-p)
-                       (lambda (proc) (eq proc 'live-proc))))
-              (should (eq (ai-code--find-visible-session-buffer) second-buf)))))
-      (kill-buffer first-buf)
-      (kill-buffer second-buf))))
-
-(ert-deftest ai-code-test-find-visible-session-buffer-nil-when-no-sessions ()
+(ert-deftest ai-code-test-find-visible-session-buffers-nil-when-no-sessions ()
   "Return nil when no session buffers are visible."
   (cl-letf (((symbol-function 'window-list)
              (lambda (&rest _args) '(win1)))
             ((symbol-function 'window-buffer)
              (lambda (_win) (get-buffer "*scratch*"))))
-    (should-not (ai-code--find-visible-session-buffer))))
+    (should-not (ai-code--find-visible-session-buffers))))
 
-(ert-deftest ai-code-test-find-visible-session-buffer-ignores-non-terminal-sessions ()
+(ert-deftest ai-code-test-find-visible-session-buffers-ignores-non-terminal-sessions ()
   "Ignore visible session-like buffers that are not terminal managed."
   (let ((session-buf (get-buffer-create "*claude[test-project]*")))
     (unwind-protect
@@ -1528,7 +1477,7 @@ evaluates BODY, and ensures everything is cleaned up afterward."
                    (lambda (&rest _args) '(win1)))
                   ((symbol-function 'window-buffer)
                    (lambda (_win) session-buf)))
-          (should-not (ai-code--find-visible-session-buffer)))
+          (should-not (ai-code--find-visible-session-buffers)))
       (kill-buffer session-buf))))
 
 (ert-deftest ai-code-test-find-project-session-buffers-finds-matching ()
@@ -1567,7 +1516,7 @@ evaluates BODY, and ensures everything is cleaned up afterward."
 
 (ert-deftest ai-code-test-prompt-choose-target-session-nil-when-no-visible ()
   "Return nil when no visible session buffers."
-  (cl-letf (((symbol-function 'ai-code--find-visible-session-buffer)
+  (cl-letf (((symbol-function 'ai-code--find-visible-session-buffers)
              (lambda () nil)))
     (should-not (ai-code--prompt-choose-target-session))))
 
@@ -1614,8 +1563,8 @@ evaluates BODY, and ensures everything is cleaned up afterward."
   (let ((visible-buf (get-buffer-create "*gemini[other-project]*"))
         (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal)))
     (unwind-protect
-        (cl-letf (((symbol-function 'ai-code--find-visible-session-buffer)
-                   (lambda () visible-buf))
+        (cl-letf (((symbol-function 'ai-code--find-visible-session-buffers)
+                   (lambda () (list visible-buf)))
                   ((symbol-function 'ai-code--find-project-session-buffers)
                    (lambda () nil)))
           (should (eq (ai-code--prompt-choose-target-session) visible-buf)))
@@ -2242,8 +2191,8 @@ command is invoked from inside a live session buffer."
   (let ((visible (generate-new-buffer " *unrelated-session*"))
         (ai-code--prompt-project-only t))
     (unwind-protect
-        (cl-letf (((symbol-function 'ai-code--find-visible-session-buffer)
-                   (lambda () visible))
+        (cl-letf (((symbol-function 'ai-code--find-visible-session-buffers)
+                   (lambda () (list visible)))
                   ((symbol-function 'ai-code--find-project-session-buffers)
                    (lambda () nil)))
           (should-not (ai-code--prompt-choose-target-session))

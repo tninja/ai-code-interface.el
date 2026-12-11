@@ -49,7 +49,6 @@ the terminal backend infrastructure.")
 (declare-function ai-code--confirm-and-send "ai-code-input")
 (declare-function ai-code--worktree-main-repo-root "ai-code-utils" ())
 (declare-function ai-code-current-backend-label "ai-code-backends" ())
-(defvar ai-code-backends-infra--last-accessed-buffer)
 (declare-function ai-code-backends-infra--associated-session-for-buffer
                   "ai-code-backends-infra" (&optional source-buffer))
 (declare-function ai-code-backends-infra--remember-associated-session
@@ -57,6 +56,8 @@ the terminal backend infrastructure.")
 (declare-function ai-code-backends-infra--live-terminal-session-p "ai-code-backends-infra" (buffer))
 (declare-function ai-code-backends-infra-current-buffer-session
                   "ai-code-backends-infra" (&optional buffer))
+(declare-function ai-code-backends-infra--preferred-session
+                  "ai-code-backends-infra" (sessions))
 (declare-function ai-code-backends-infra--session-buffer-p "ai-code-backends-infra" (buffer))
 (declare-function ai-code-backends-infra--session-buffer-matches-directory-p "ai-code-backends-infra" (buffer directory))
 (declare-function ai-code-backends-infra--submit-prompt
@@ -498,21 +499,6 @@ that should be recorded in the prompt history file."
           (push buf buffers))))
     (nreverse buffers)))
 
-(defun ai-code--last-accessed-session-buffer ()
-  "Return `ai-code-backends-infra--last-accessed-buffer' when bound."
-  (and (boundp 'ai-code-backends-infra--last-accessed-buffer)
-       ai-code-backends-infra--last-accessed-buffer))
-
-(defun ai-code--find-visible-session-buffer ()
-  "Return the preferred live visible AI session buffer in the current frame."
-  (let ((visible (ai-code--find-visible-session-buffers))
-        (last-accessed (ai-code--last-accessed-session-buffer)))
-    (when visible
-      (cond
-       ((memq (current-buffer) visible) (current-buffer))
-       ((memq last-accessed visible) last-accessed)
-       (t (car visible))))))
-
 (defun ai-code--find-project-session-buffers ()
   "Return terminal-managed AI session buffers associated with the current project."
   (when-let ((workspace-root (ai-code--session-project-root)))
@@ -548,14 +534,6 @@ visible session from another project does not silently take the prompt."
     (or (ai-code-backends-infra--associated-session-for-buffer (current-buffer))
         (ai-code-backends-infra-current-buffer-session))))
 
-(defun ai-code--prompt-visible-sessions ()
-  "Return live visible session buffers eligible for prompt routing."
-  (when-let* ((primary (ai-code--find-visible-session-buffer)))
-    (let ((found (ai-code--find-visible-session-buffers)))
-      (if (memq primary found)
-          found
-        (list primary)))))
-
 (defun ai-code--prompt-select-session-choice (visible-sessions associated)
   "Prompt user to choose among VISIBLE-SESSIONS and optional ASSOCIATED."
   (let* ((visible-choices
@@ -586,15 +564,10 @@ applies and a hidden associated session cannot override it."
    ((ai-code--live-session-buffer-p (current-buffer))
     (current-buffer))
    (t
-    (let* ((visible-sessions (ai-code--prompt-visible-sessions))
+    (let* ((visible-sessions (ai-code--find-visible-session-buffers))
            (associated (ai-code--prompt-associated-session))
-           (last-accessed (ai-code--last-accessed-session-buffer))
            (resolved-visible
-            (cond
-             ((null visible-sessions) nil)
-             ((null (cdr visible-sessions)) (car visible-sessions))
-             ((memq last-accessed visible-sessions) last-accessed)
-             (t nil))))
+            (ai-code-backends-infra--preferred-session visible-sessions)))
       (cond
        ((null visible-sessions) nil)
        (resolved-visible
