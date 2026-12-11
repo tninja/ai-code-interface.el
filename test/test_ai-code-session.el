@@ -13,6 +13,8 @@
 (require 'tab-bar)
 (require 'transient)
 
+(defvar evil-state)
+(defvar evil-mode-buffers)
 (declare-function evil-local-mode "evil-core" (&optional arg))
 (declare-function evil-normal-state "evil-states" (&optional arg))
 
@@ -752,35 +754,44 @@ another frame's tab first."
        (unwind-protect
            (progn
              (set-window-buffer session-window session-buffer)
-             (ai-code-session-register :buffer session-buffer :repo-root root
-                                       :task-file task)
-             (cl-letf (((symbol-function 'ai-code-session-dashboard--context)
-                        (lambda (_buffer)
-                          (list :project root :workspace root
-                                :branch "main" :task task)))
-                       ((symbol-function 'ai-code-session-refresh)
-                        (lambda () nil)))
-               (dolist (step '((task . "Session dashboard [Task]")
-                               (branch . "Session dashboard [Branch]")
-                               (project . "Session dashboard [Project]")
-                               (global . "Session dashboard [All]")))
+             (let* ((session (ai-code-session-register :buffer session-buffer
+                                                       :repo-root root
+                                                       :task-file task))
+                    (norm-root (ai-code-session-repo-root session)))
+               (cl-letf (((symbol-function 'ai-code-session-dashboard--context)
+                          (lambda (_buffer)
+                            (list :project norm-root :workspace norm-root
+                                  :branch "main" :task task)))
+                         ((symbol-function 'ai-code-session-refresh)
+                          #'ai-code-session-list))
+                 (dolist (step '((task . "Session dashboard [Task]")
+                                 (branch . "Session dashboard [Branch]")
+                                 (project . "Session dashboard [Project]")
+                                 (global . "Session dashboard [All]")))
+                   (ai-code-cycle-session-dashboard)
+                   (let ((window (get-buffer-window ai-code-session-dashboard-buffer-name)))
+                     (should window)
+                     (should (eq editor (selected-window)))
+                     (should (ai-code-test-session--full-width-p window))
+                     (should (ai-code-test-session--bottom-window-p window))
+                     (should-not (window-parameter window 'window-side))
+                     (should (window-live-p session-window))
+                     (should (eq (car step)
+                                 (buffer-local-value 'ai-code-session-dashboard--scope
+                                                     (window-buffer window))))
+                     (with-current-buffer (window-buffer window)
+                       (should (equal (tabulated-list-get-id (window-point window))
+                                      (ai-code-session-id session)))
+                       (should (= (overlay-start hl-line-overlay)
+                                  (save-excursion
+                                    (goto-char (window-point window))
+                                    (line-beginning-position)))))
+                     (should (equal (cdr step)
+                                    (ai-code-session-dashboard-description)))))
                  (ai-code-cycle-session-dashboard)
-                 (let ((window (get-buffer-window ai-code-session-dashboard-buffer-name)))
-                   (should window)
-                   (should (eq editor (selected-window)))
-                   (should (ai-code-test-session--full-width-p window))
-                   (should (ai-code-test-session--bottom-window-p window))
-                   (should-not (window-parameter window 'window-side))
-                   (should (window-live-p session-window))
-                   (should (eq (car step)
-                               (buffer-local-value 'ai-code-session-dashboard--scope
-                                                   (window-buffer window))))
-                   (should (equal (cdr step)
-                                  (ai-code-session-dashboard-description)))))
-               (ai-code-cycle-session-dashboard)
-               (should-not (get-buffer-window ai-code-session-dashboard-buffer-name))
-               (should (equal "Session dashboard [Hidden]"
-                              (ai-code-session-dashboard-description)))))
+                 (should-not (get-buffer-window ai-code-session-dashboard-buffer-name))
+                 (should (equal "Session dashboard [Hidden]"
+                                (ai-code-session-dashboard-description))))))
          (when (get-buffer ai-code-session-dashboard-buffer-name)
            (kill-buffer ai-code-session-dashboard-buffer-name))
          (kill-buffer session-buffer))))))
@@ -797,6 +808,213 @@ another frame's tab first."
     (let ((tabulated-list-entries nil))
       (tabulated-list-print)
       (should (string-match-p "Last prompt" (buffer-string))))))
+
+(ert-deftest ai-code-test-session-dashboard-highlights-session-row ()
+  "Highlight the current entry, not the in-buffer header or empty space."
+  (with-temp-buffer
+    (ai-code-session-dashboard-mode)
+    (let ((row (make-vector (length tabulated-list-format) "value")))
+      (setq tabulated-list-entries (list (list "one" row) (list "two" row)))
+      (tabulated-list-print)
+      (should hl-line-mode)
+      (ai-code-test-session-dashboard-goto-first-entry)
+      (hl-line-highlight)
+      (should (= (overlay-start hl-line-overlay) (line-beginning-position)))
+      (should (= (overlay-end hl-line-overlay) (line-beginning-position 2)))
+      (forward-line 1)
+      (hl-line-highlight)
+      (should (= (overlay-start hl-line-overlay) (line-beginning-position)))
+      (should (= (overlay-end hl-line-overlay) (line-beginning-position 2)))
+      (goto-char (point-min))
+      (should-not (tabulated-list-get-id))
+      (hl-line-highlight)
+      (should (= (overlay-start hl-line-overlay) (overlay-end hl-line-overlay)))
+      (goto-char (point-max))
+      (hl-line-highlight)
+      (should (= (overlay-start hl-line-overlay) (overlay-end hl-line-overlay))))))
+
+(ert-deftest ai-code-test-session-dashboard-shift-navigation-visits-adjacent-row ()
+  "Shift arrows switch sessions across multiple rows while keeping panel focus."
+  (ai-code-test-session--with-clean-registry
+   (save-window-excursion
+     (delete-other-windows)
+     (let ((tab-bar-mode nil)
+           (root (ai-code-session--normalize-directory temporary-file-directory))
+           (buffers (list (generate-new-buffer " *shift-nav-1*")
+                          (generate-new-buffer " *shift-nav-2*")
+                          (generate-new-buffer " *shift-nav-3*"))))
+       (unwind-protect
+           (let ((session-window (split-window-right)))
+             (dolist (buf buffers)
+               (ai-code-session-register :buffer buf :backend "codex"
+                                         :repo-root root))
+             (set-window-buffer session-window (car (last buffers)))
+             (cl-letf (((symbol-function 'ai-code-session-refresh)
+                        #'ai-code-session-list))
+               (ai-code-session-dashboard))
+             (let* ((panel (get-buffer-window ai-code-session-dashboard-buffer-name))
+                    (ordered (mapcar #'car tabulated-list-entries))
+                    (buf-for (lambda (id)
+                               (ai-code-session-buffer (ai-code-session-get id)))))
+               (should (= (length ordered) 3))
+               (should (eq (selected-window) panel))
+               (ai-code-test-session-dashboard-goto-first-entry)
+               ;; Top boundary: keep point and current session window unchanged.
+               (let ((start (point))
+                     (shown (window-buffer session-window)))
+                 (call-interactively (lookup-key (current-local-map) (kbd "<S-up>")))
+                 (should (= (point) start))
+                 (should (eq (selected-window) panel))
+                 (should (eq (window-buffer session-window) shown)))
+               ;; Step down twice consecutively without losing dashboard focus.
+               (call-interactively (lookup-key (current-local-map) (kbd "<S-down>")))
+               (should (eq (selected-window) panel))
+               (should (equal (tabulated-list-get-id) (nth 1 ordered)))
+               (should (eq (window-buffer session-window)
+                           (funcall buf-for (nth 1 ordered))))
+               (should (= (overlay-start hl-line-overlay) (line-beginning-position)))
+               (call-interactively (lookup-key (current-local-map) (kbd "<S-down>")))
+               (should (eq (selected-window) panel))
+               (should (equal (tabulated-list-get-id) (nth 2 ordered)))
+               (should (eq (window-buffer session-window)
+                           (funcall buf-for (nth 2 ordered))))
+               ;; Bottom boundary: keep point and current session window unchanged.
+               (let ((start (point)))
+                 (call-interactively (lookup-key (current-local-map) (kbd "<S-down>")))
+                 (should (= (point) start))
+                 (should (eq (selected-window) panel))
+                 (should (eq (window-buffer session-window)
+                             (funcall buf-for (nth 2 ordered)))))
+               ;; Step back up while still inside the dashboard.
+               (call-interactively (lookup-key (current-local-map) (kbd "<S-up>")))
+               (should (eq (selected-window) panel))
+               (should (equal (tabulated-list-get-id) (nth 1 ordered)))
+               (should (eq (window-buffer session-window)
+                           (funcall buf-for (nth 1 ordered))))))
+         (when (get-buffer ai-code-session-dashboard-buffer-name)
+           (kill-buffer ai-code-session-dashboard-buffer-name))
+         (mapc #'kill-buffer buffers))))))
+
+(ert-deftest ai-code-test-session-dashboard-shift-navigation-keeps-panel-across-tabs ()
+  "Shift arrows keep the dashboard open and focused when switching tabs."
+  (ai-code-test-session--with-tabs
+    (let ((second-session (generate-new-buffer " *dashboard-tab2-session*"))
+          (root (ai-code-session--normalize-directory temporary-file-directory)))
+      (unwind-protect
+          (progn
+            (ai-code-session-register :buffer session-buffer :backend "codex"
+                                      :repo-root root)
+            (switch-to-buffer session-buffer)
+            (tab-bar-new-tab)
+            (switch-to-buffer second-session)
+            (ai-code-session-register :buffer second-session :backend "claude"
+                                      :repo-root root)
+            (cl-letf (((symbol-function 'ai-code-session-refresh)
+                       #'ai-code-session-list))
+              (ai-code-session-dashboard))
+            (let ((first-id (ai-code-session-id
+                             (ai-code-session-get session-buffer)))
+                  (second-id (ai-code-session-id
+                              (ai-code-session-get second-session))))
+              (ai-code-test-session-dashboard-goto-first-entry)
+              (should (equal (tabulated-list-get-id) second-id))
+              ;; Move to the session in tab 1: panel stays open and focused.
+              (call-interactively (lookup-key (current-local-map) (kbd "<S-down>")))
+              (should (get-buffer-window session-buffer))
+              (should (eq (current-buffer)
+                          (get-buffer ai-code-session-dashboard-buffer-name)))
+              (should (equal (tabulated-list-get-id) first-id))
+              ;; Move back to the session in tab 2: panel point updates to second-id.
+              (call-interactively (lookup-key (current-local-map) (kbd "<S-up>")))
+              (should (get-buffer-window second-session))
+              (should (eq (current-buffer)
+                          (get-buffer ai-code-session-dashboard-buffer-name)))
+              (should (equal (tabulated-list-get-id) second-id))))
+        (kill-buffer second-session)))))
+
+(ert-deftest ai-code-test-session-dashboard-double-click-visits-clicked-row ()
+  "Double-click visits session rows, preserves header sort, and exits Evil visual."
+  (ai-code-test-session--with-clean-registry
+   (save-window-excursion
+     (delete-other-windows)
+     (let* ((tab-bar-mode nil)
+            (root (ai-code-session--normalize-directory temporary-file-directory))
+            (sess1 (generate-new-buffer " *dbl-click-1*"))
+            (sess2 (generate-new-buffer " *dbl-click-2*"))
+            (sess-win (split-window-right)))
+       (unwind-protect
+           (progn
+             (ai-code-session-register :buffer sess1 :backend "codex" :repo-root root)
+             (ai-code-session-register :buffer sess2 :backend "claude" :repo-root root)
+             (set-window-buffer sess-win sess2)
+             (cl-letf (((symbol-function 'ai-code-session-refresh)
+                        #'ai-code-session-list))
+               (ai-code-session-dashboard))
+             (let* ((panel (get-buffer-window ai-code-session-dashboard-buffer-name))
+                    (dash-buf (window-buffer panel)))
+               ;; 1. Fast double-click on a sortable column header reverses sort.
+               (let* ((hdr-pt 4)
+                      (posn (list panel hdr-pt (cons 4 0) 0 nil hdr-pt nil nil (cons 4 0) nil))
+                      (ev-down1 (list 'down-mouse-1 posn 1))
+                      (ev-up1   (list 'mouse-1 posn 1))
+                      (ev-down2 (list 'double-down-mouse-1 posn 2))
+                      (ev-up2   (list 'double-mouse-1 posn 2)))
+                 (execute-kbd-macro (vector ev-down1 ev-up1))
+                 (should (equal (buffer-local-value 'tabulated-list-sort-key dash-buf)
+                                '("Session")))
+                 (execute-kbd-macro (vector ev-down2 ev-up2))
+                 (should (equal (buffer-local-value 'tabulated-list-sort-key dash-buf)
+                                '("Session" . t))))
+               ;; 2. Double-clicking a row (with Evil if available) visits it and
+               ;;    does not leave the dashboard stuck in Visual state.
+               (let ((evil-loaded (require 'evil nil t))
+                     (evil-mode-buffers (and (boundp 'evil-mode-buffers)
+                                             evil-mode-buffers)))
+                 (when evil-loaded
+                   (with-current-buffer dash-buf
+                     (evil-local-mode 1)
+                     (evil-normal-state)))
+                 (let* ((target-pt (with-current-buffer dash-buf
+                                     (goto-char (point-min))
+                                     (forward-line 2)
+                                     (+ (point) 3)))
+                        (target-id (with-current-buffer dash-buf
+                                     (save-excursion
+                                       (goto-char target-pt)
+                                       (tabulated-list-get-id))))
+                        (target-buf (ai-code-session-buffer
+                                     (ai-code-session-get target-id)))
+                        (posn (list panel target-pt (cons 6 2) 0 nil
+                                    target-pt nil nil (cons 6 2) nil))
+                        (ev-down1 (list 'down-mouse-1 posn 1))
+                        (ev-up1   (list 'mouse-1 posn 1))
+                        (ev-down2 (list 'double-down-mouse-1 posn 2))
+                        (ev-up2   (list 'double-mouse-1 posn 2)))
+                   (select-window (frame-first-window))
+                   (execute-kbd-macro (vector ev-down1 ev-up1 ev-down2 ev-up2))
+                   (should (eq (selected-window) sess-win))
+                   (should (eq (window-buffer sess-win) target-buf))
+                   (with-current-buffer dash-buf
+                     (should-not mark-active)
+                     (when evil-loaded
+                       (should (eq evil-state 'normal))
+                       (should (eq (key-binding (kbd "RET"))
+                                   #'ai-code-session-dashboard-visit))
+                       (should (eq (key-binding (kbd "k"))
+                                   #'ai-code-session-dashboard-kill-session)))))
+                 ;; 3. Non-session lines are ignored without visiting.
+                 (with-current-buffer dash-buf
+                   (let ((visits 0))
+                     (cl-letf (((symbol-function 'mouse-set-point)
+                                (lambda (_event) (goto-char (point-max))))
+                               ((symbol-function 'ai-code-session-dashboard-visit)
+                                (lambda (&rest _) (cl-incf visits))))
+                       (ai-code-session-dashboard-mouse-visit 'mock-event)
+                       (should (zerop visits))))))))
+         (when (get-buffer ai-code-session-dashboard-buffer-name)
+           (kill-buffer ai-code-session-dashboard-buffer-name))
+         (kill-buffer sess1)
+         (kill-buffer sess2))))))
 
 (ert-deftest ai-code-test-session-dashboard-cycle-from-panel ()
   (ai-code-test-session--with-clean-registry
@@ -1129,7 +1347,7 @@ another frame's tab first."
     (ai-code-session-dashboard-mode)
     (evil-local-mode 1)
     (evil-normal-state)
-    (dolist (key '("Z" "q" "RET" "r" "g" "k" "D"))
+    (dolist (key '("Z" "q" "RET" "r" "g" "k" "D" "<S-up>" "<S-down>" "<double-mouse-1>"))
       (should (eq (key-binding (kbd key))
                   (lookup-key ai-code-session-dashboard-mode-map (kbd key)))))))
 
