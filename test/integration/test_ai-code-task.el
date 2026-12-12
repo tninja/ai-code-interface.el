@@ -150,8 +150,8 @@
                              (list linked-session)))
               ;; Strict task dispatch must not use a visible session in main.
               (let ((ai-code--prompt-project-only t))
-                (cl-letf (((symbol-function 'ai-code--find-visible-session-buffer)
-                           (lambda () main-session)))
+                (cl-letf (((symbol-function 'ai-code--find-visible-session-buffers)
+                           (lambda () (list main-session))))
                   (should-not (ai-code--prompt-choose-target-session))))
               (should (file-equal-p (ai-code--get-files-directory)
                                     (file-name-directory task-file)))

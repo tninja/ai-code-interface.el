@@ -49,6 +49,15 @@ the terminal backend infrastructure.")
 (declare-function ai-code--confirm-and-send "ai-code-input")
 (declare-function ai-code--worktree-main-repo-root "ai-code-utils" ())
 (declare-function ai-code-current-backend-label "ai-code-backends" ())
+(declare-function ai-code-backends-infra--associated-session-for-buffer
+                  "ai-code-backends-infra" (&optional source-buffer))
+(declare-function ai-code-backends-infra--remember-associated-session
+                  "ai-code-backends-infra" (source-buffer session-buffer))
+(declare-function ai-code-backends-infra--live-terminal-session-p "ai-code-backends-infra" (buffer))
+(declare-function ai-code-backends-infra-current-buffer-session
+                  "ai-code-backends-infra" (&optional buffer))
+(declare-function ai-code-backends-infra--preferred-session
+                  "ai-code-backends-infra" (sessions))
 (declare-function ai-code-backends-infra--session-buffer-p "ai-code-backends-infra" (buffer))
 (declare-function ai-code-backends-infra--session-buffer-matches-directory-p "ai-code-backends-infra" (buffer directory))
 (declare-function ai-code-backends-infra--submit-prompt
@@ -318,8 +327,12 @@ writable."
 (defun ai-code--execute-command (command)
   "Execute COMMAND directly without saving to prompt file."
   (message "Executing command: %s" command)
-  (when (ignore-errors (ai-code-cli-send-command command))
-    (ai-code-cli-switch-to-buffer)))
+  (let ((target (ai-code--prompt-choose-target-session)))
+    (if target
+        (ignore-errors
+          (ai-code--send-prompt-to-session-buffer command target t))
+      (when (ignore-errors (ai-code-cli-send-command command))
+        (ai-code-cli-switch-to-buffer)))))
 
 (defun ai-code--generate-prompt-headline (prompt-text)
   "Generate an Org headline for PROMPT-TEXT."
@@ -466,17 +479,25 @@ that should be recorded in the prompt history file."
   (ai-code--insert-backend-label-drawer)
   (ai-code--format-and-insert-prompt stored-prompt-text))
 
-(defun ai-code--find-visible-session-buffer ()
-  "Return a visible terminal-managed AI session buffer in the current frame."
-  (cl-some
-   (lambda (win)
-     (let ((buf (window-buffer win)))
-       (when (and (buffer-live-p buf)
-                  (ai-code-backends-infra--session-buffer-p buf)
-                  (buffer-local-value
-                   'ai-code-backends-infra--session-terminal-backend buf))
-         buf)))
-   (window-list nil 'no-minibuffer)))
+(defun ai-code--live-session-buffer-p (buffer)
+  "Return non-nil when BUFFER is a live terminal-managed AI session."
+  (if (fboundp 'ai-code-backends-infra--live-terminal-session-p)
+      (ai-code-backends-infra--live-terminal-session-p buffer)
+    (and (buffer-live-p buffer)
+         (buffer-local-value
+          'ai-code-backends-infra--session-terminal-backend buffer)
+         (let ((process (get-buffer-process buffer)))
+           (and process (process-live-p process))))))
+
+(defun ai-code--find-visible-session-buffers ()
+  "Return live terminal-managed AI session buffers visible in the current frame."
+  (let (buffers)
+    (dolist (win (window-list nil 'no-minibuffer))
+      (let ((buf (window-buffer win)))
+        (when (and (ai-code--live-session-buffer-p buf)
+                   (not (memq buf buffers)))
+          (push buf buffers))))
+    (nreverse buffers)))
 
 (defun ai-code--find-project-session-buffers ()
   "Return terminal-managed AI session buffers associated with the current project."
@@ -490,50 +511,101 @@ that should be recorded in the prompt history file."
      (buffer-list))))
 
 (defvar ai-code--prompt-project-only nil
-  "When non-nil, do not send prompts to a visible session in another project.
-Bind this for task workflows that explicitly choose their working directory.")
+  "When non-nil, always use default dispatch for the current backend.
+Bind this for workflows that explicitly choose their working directory or
+address the current backend, so visible, associated, or current session
+buffers of another project or backend cannot capture the prompt.")
+
+(defun ai-code--prompt-completion-table (candidates)
+  "Return a completion table preserving the order of CANDIDATES."
+  (lambda (string predicate action)
+    (if (eq action 'metadata)
+        '(metadata
+          (display-sort-function . identity)
+          (cycle-sort-function . identity))
+      (complete-with-action action candidates string predicate))))
+
+(defun ai-code--prompt-associated-session ()
+  "Return the live associated session for the current buffer, or nil.
+Prefer the buffer's explicit association.  Otherwise use the session
+attached to its file or the unambiguous session of its project, so a
+visible session from another project does not silently take the prompt."
+  (when (fboundp 'ai-code-backends-infra--associated-session-for-buffer)
+    (or (ai-code-backends-infra--associated-session-for-buffer (current-buffer))
+        (ai-code-backends-infra-current-buffer-session))))
+
+(defun ai-code--prompt-select-session-choice (visible-sessions associated)
+  "Prompt user to choose among VISIBLE-SESSIONS and optional ASSOCIATED."
+  (let* ((visible-choices
+          (mapcar (lambda (buf)
+                    (cons (format "Visible: %s" (buffer-name buf)) buf))
+                  visible-sessions))
+         (associated-choice
+          (when (and associated (not (memq associated visible-sessions)))
+            (list (cons (format "Associated: %s" (buffer-name associated))
+                        associated))))
+         (choice-alist (append visible-choices associated-choice))
+         (candidates (mapcar #'car choice-alist))
+         (default-choice (car candidates))
+         (selection (completing-read
+                     "Send prompt to AI session: "
+                     (ai-code--prompt-completion-table candidates)
+                     nil t nil nil default-choice)))
+    (cdr (assoc selection choice-alist))))
 
 (defun ai-code--prompt-choose-target-session ()
   "Choose AI session buffer to send prompt to.
-Return a session buffer, or nil for default backend dispatch."
-  (when-let ((visible-session (ai-code--find-visible-session-buffer)))
-    (let* ((project-sessions (ai-code--find-project-session-buffers))
-           (visible-is-project-session (memq visible-session project-sessions))
-           (competing-sessions
-            (cl-remove visible-session project-sessions)))
+Return a session buffer, or nil for default backend dispatch.
+Use default dispatch when `ai-code--prompt-project-only' is non-nil or no
+live session is visible, so the current backend's own session resolution
+applies and a hidden associated session cannot override it."
+  (cond
+   (ai-code--prompt-project-only nil)
+   ((ai-code--live-session-buffer-p (current-buffer))
+    (current-buffer))
+   (t
+    (let* ((visible-sessions (ai-code--find-visible-session-buffers))
+           (associated (ai-code--prompt-associated-session))
+           (resolved-visible
+            (ai-code-backends-infra--preferred-session visible-sessions)))
       (cond
-       ((and ai-code--prompt-project-only (not visible-is-project-session)) nil)
-       (visible-is-project-session nil)
-       ((null competing-sessions)
-        visible-session)
+       ((null visible-sessions) nil)
+       (resolved-visible
+        (if (or (null associated) (eq associated resolved-visible))
+            resolved-visible
+          (ai-code--prompt-select-session-choice
+           (list resolved-visible) associated)))
        (t
-        (let* ((choice-alist (mapcar (lambda (buf)
-                                       (cons (buffer-name buf) buf))
-                                     (cons visible-session competing-sessions)))
-               (selection (completing-read
-                           "Multiple AI sessions available.  Send to: "
-                           (mapcar #'car choice-alist)
-                           nil t nil nil (buffer-name visible-session))))
-          (cdr (assoc selection choice-alist))))))))
+        (ai-code--prompt-select-session-choice
+         visible-sessions associated)))))))
 
-(defun ai-code--send-prompt-to-session-buffer (prompt buffer)
-  "Send PROMPT directly to session BUFFER and display it.  Return t."
-  (ai-code-backends-infra--submit-prompt buffer prompt (current-buffer))
-  (if-let ((window (get-buffer-window buffer)))
-      (select-window window)
-    (ai-code-backends-infra--display-buffer-in-side-window buffer))
-  t)
+(defun ai-code--send-prompt-to-session-buffer (prompt buffer &optional remember-association)
+  "Send PROMPT directly to session BUFFER and display it.  Return t.
+When REMEMBER-ASSOCIATION is non-nil, update the current buffer's
+associated session after submission succeeds."
+  (let ((source-buffer (current-buffer)))
+    (ai-code-backends-infra--submit-prompt buffer prompt source-buffer)
+    (when (and remember-association
+               (fboundp 'ai-code-backends-infra--remember-associated-session))
+      (ai-code-backends-infra--remember-associated-session source-buffer buffer))
+    (let ((window (get-buffer-window buffer)))
+      (if window
+          (select-window window)
+        (ai-code-backends-infra--display-buffer-in-side-window buffer)))
+    t))
 
 (defun ai-code--send-prompt (full-prompt)
   "Send FULL-PROMPT to AI.
-When a visible AI session buffer is detected in the current frame,
-send the prompt directly to it instead of going through the default
-backend dispatch.  Return t when sent, nil when the user cancelled."
-  (if-let ((target (ai-code--prompt-choose-target-session)))
-      (ai-code--send-prompt-to-session-buffer full-prompt target)
-    (when (ai-code-cli-send-command full-prompt)
-      (ai-code-cli-switch-to-buffer)
-      t)))
+Route directly to a resolved visible AI session buffer, or to the
+associated session when the user picks it on conflict; otherwise fall back
+to default backend dispatch.
+Return t when sent, nil when the user cancelled."
+  (let ((target (ai-code--prompt-choose-target-session)))
+    (if target
+        (ai-code--send-prompt-to-session-buffer full-prompt target t)
+      (when (ai-code-cli-send-command full-prompt)
+        (ai-code-cli-switch-to-buffer)
+        t))))
 
 (defun ai-code--write-prompt-to-file-and-send (prompt-text &optional send-function)
   "Prepare PROMPT-TEXT, record the final text, and send it to the AI.

@@ -1424,8 +1424,8 @@ evaluates BODY, and ensures everything is cleaned up afterward."
 
 ;;; Tests for visible session routing in ai-code--send-prompt
 
-(ert-deftest ai-code-test-find-visible-session-buffer-returns-session ()
-  "Find a session buffer in visible windows."
+(ert-deftest ai-code-test-find-visible-session-buffers-returns-session ()
+  "Find a live session buffer in visible windows."
   (let ((session-buf (get-buffer-create "*claude[test-project]*")))
     (unwind-protect
         (with-current-buffer session-buf
@@ -1435,19 +1435,41 @@ evaluates BODY, and ensures everything is cleaned up afterward."
                        '(win1 win2)))
                     ((symbol-function 'window-buffer)
                      (lambda (win)
-                       (if (eq win 'win1) (get-buffer "*scratch*") session-buf))))
-            (should (eq (ai-code--find-visible-session-buffer) session-buf))))
+                       (if (eq win 'win1) (get-buffer "*scratch*") session-buf)))
+                    ((symbol-function 'get-buffer-process)
+                     (lambda (buf)
+                       (and (eq buf session-buf) 'live-proc)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (proc) (eq proc 'live-proc))))
+            (should (equal (ai-code--find-visible-session-buffers) (list session-buf)))))
       (kill-buffer session-buf))))
 
-(ert-deftest ai-code-test-find-visible-session-buffer-nil-when-no-sessions ()
+(ert-deftest ai-code-test-find-visible-session-buffers-ignores-stopped-session ()
+  "Ignore a visible terminal session buffer whose process has stopped."
+  (let ((session-buf (get-buffer-create "*claude[stopped-project]*")))
+    (unwind-protect
+        (with-current-buffer session-buf
+          (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+          (cl-letf (((symbol-function 'window-list)
+                     (lambda (&rest _args) '(win1)))
+                    ((symbol-function 'window-buffer)
+                     (lambda (_win) session-buf))
+                    ((symbol-function 'get-buffer-process)
+                     (lambda (_buf) 'dead-proc))
+                    ((symbol-function 'process-live-p)
+                     (lambda (_proc) nil)))
+            (should-not (ai-code--find-visible-session-buffers))))
+      (kill-buffer session-buf))))
+
+(ert-deftest ai-code-test-find-visible-session-buffers-nil-when-no-sessions ()
   "Return nil when no session buffers are visible."
   (cl-letf (((symbol-function 'window-list)
              (lambda (&rest _args) '(win1)))
             ((symbol-function 'window-buffer)
              (lambda (_win) (get-buffer "*scratch*"))))
-    (should-not (ai-code--find-visible-session-buffer))))
+    (should-not (ai-code--find-visible-session-buffers))))
 
-(ert-deftest ai-code-test-find-visible-session-buffer-ignores-non-terminal-sessions ()
+(ert-deftest ai-code-test-find-visible-session-buffers-ignores-non-terminal-sessions ()
   "Ignore visible session-like buffers that are not terminal managed."
   (let ((session-buf (get-buffer-create "*claude[test-project]*")))
     (unwind-protect
@@ -1455,7 +1477,7 @@ evaluates BODY, and ensures everything is cleaned up afterward."
                    (lambda (&rest _args) '(win1)))
                   ((symbol-function 'window-buffer)
                    (lambda (_win) session-buf)))
-          (should-not (ai-code--find-visible-session-buffer)))
+          (should-not (ai-code--find-visible-session-buffers)))
       (kill-buffer session-buf))))
 
 (ert-deftest ai-code-test-find-project-session-buffers-finds-matching ()
@@ -1494,52 +1516,602 @@ evaluates BODY, and ensures everything is cleaned up afterward."
 
 (ert-deftest ai-code-test-prompt-choose-target-session-nil-when-no-visible ()
   "Return nil when no visible session buffers."
-  (cl-letf (((symbol-function 'ai-code--find-visible-session-buffer)
+  (cl-letf (((symbol-function 'ai-code--find-visible-session-buffers)
              (lambda () nil)))
     (should-not (ai-code--prompt-choose-target-session))))
 
 (ert-deftest ai-code-test-prompt-choose-target-session-returns-visible-when-only-option ()
-  "Return nil when visible session belongs to the same project (default dispatch)."
-  (let ((session-buf (get-buffer-create "*claude[test]*")))
+  "Return visible session directly for unassociated or matching same-project files."
+  (let ((repo "/tmp/ai-code-target-same-proj/")
+        (source (generate-new-buffer " *same-proj-source*"))
+        (session-buf (get-buffer-create "*claude[test]*"))
+        (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal))
+        (ai-code-backends-infra--file-session-map (make-hash-table :test 'equal)))
     (unwind-protect
-        (cl-letf (((symbol-function 'ai-code--find-visible-session-buffer)
-                   (lambda () session-buf))
-                  ((symbol-function 'ai-code--find-project-session-buffers)
-                   (lambda () (list session-buf))))
-          (should-not (ai-code--prompt-choose-target-session)))
+        (progn
+          (with-current-buffer source
+            (setq default-directory repo
+                  buffer-file-name (expand-file-name "app.el" repo)))
+          (with-current-buffer session-buf
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-prefix "claude")
+            (setq-local ai-code-backends-infra--session-directory repo))
+          (with-current-buffer source
+            (cl-letf (((symbol-function 'ai-code--session-project-root)
+                       (lambda (&optional _project-only) repo))
+                      ((symbol-function 'window-list)
+                       (lambda (&rest _args) '(win1)))
+                      ((symbol-function 'window-buffer)
+                       (lambda (_win) session-buf))
+                      ((symbol-function 'get-buffer-process)
+                       (lambda (buf) (and (eq buf session-buf) 'live-proc)))
+                      ((symbol-function 'process-live-p)
+                       (lambda (proc) (eq proc 'live-proc)))
+                      ((symbol-function 'completing-read)
+                       (lambda (&rest _args)
+                         (ert-fail "Should not prompt when unassociated or matching"))))
+              ;; Unassociated file buffer -> direct to visible session (S1).
+              (should (eq (ai-code--prompt-choose-target-session) session-buf))
+              ;; Associated == visible -> direct to visible session (S2).
+              (ai-code-backends-infra--remember-associated-session source session-buf)
+              (should (eq (ai-code--prompt-choose-target-session) session-buf)))))
+      (kill-buffer source)
       (kill-buffer session-buf))))
 
 (ert-deftest ai-code-test-prompt-choose-target-session-returns-visible-when-no-project-session ()
   "Return visible session buffer when current project has no sessions."
-  (let ((visible-buf (get-buffer-create "*gemini[other-project]*")))
+  (let ((visible-buf (get-buffer-create "*gemini[other-project]*"))
+        (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal)))
     (unwind-protect
-        (cl-letf (((symbol-function 'ai-code--find-visible-session-buffer)
-                   (lambda () visible-buf))
+        (cl-letf (((symbol-function 'ai-code--find-visible-session-buffers)
+                   (lambda () (list visible-buf)))
                   ((symbol-function 'ai-code--find-project-session-buffers)
                    (lambda () nil)))
           (should (eq (ai-code--prompt-choose-target-session) visible-buf)))
       (kill-buffer visible-buf))))
 
 (ert-deftest ai-code-test-prompt-choose-target-session-asks-when-sessions-differ ()
-  "Ask user to choose when visible and project sessions differ."
-  (let ((visible-buf (get-buffer-create "*gemini[other-project]*"))
-        (project-buf (get-buffer-create "*claude[my-project]*"))
-        (offered-choices nil))
+  "Prompt with Visible first/default then Associated when they differ."
+  (let ((repo "/tmp/ai-code-target-conflict/")
+        (source (generate-new-buffer " *conflict-source*"))
+        (visible-buf (get-buffer-create "*codex[repo:feat]*"))
+        (associated-buf (get-buffer-create "*claude[repo:main]*"))
+        (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal))
+        (ai-code-backends-infra--file-session-map (make-hash-table :test 'equal))
+        offered-choices
+        offered-default)
     (unwind-protect
-        (cl-letf (((symbol-function 'ai-code--find-visible-session-buffer)
-                   (lambda () visible-buf))
-                  ((symbol-function 'ai-code--find-project-session-buffers)
-                   (lambda () (list project-buf)))
-                  ((symbol-function 'completing-read)
-                   (lambda (_prompt collection &rest _args)
-                     (setq offered-choices collection)
-                     (buffer-name project-buf))))
-          (let ((result (ai-code--prompt-choose-target-session)))
-            (should (eq result project-buf))
-            (should (member (buffer-name visible-buf) offered-choices))
-            (should (member (buffer-name project-buf) offered-choices))))
-      (kill-buffer visible-buf)
-      (kill-buffer project-buf))))
+        (progn
+          (with-current-buffer source
+            (setq default-directory repo
+                  buffer-file-name (expand-file-name "conflict.el" repo)))
+          (dolist (pair (list (cons visible-buf "codex") (cons associated-buf "claude")))
+            (with-current-buffer (car pair)
+              (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+              (setq-local ai-code-backends-infra--session-prefix (cdr pair))
+              (setq-local ai-code-backends-infra--session-directory repo)))
+          (with-current-buffer source
+            (cl-letf (((symbol-function 'ai-code--session-project-root)
+                       (lambda (&optional _project-only) repo))
+                      ((symbol-function 'window-list)
+                       (lambda (&rest _args) '(win1)))
+                      ((symbol-function 'window-buffer)
+                       (lambda (_win) visible-buf))
+                      ((symbol-function 'get-buffer-process)
+                       (lambda (buf)
+                         (and (memq buf (list visible-buf associated-buf)) 'live-proc)))
+                      ((symbol-function 'process-live-p)
+                       (lambda (proc) (eq proc 'live-proc))))
+              (ai-code-backends-infra--remember-associated-session source associated-buf)
+              ;; Pick Associated.
+              (let (offered-metadata)
+                (cl-letf (((symbol-function 'completing-read)
+                           (lambda (_prompt collection _pred _req _init _hist def)
+                             (setq offered-choices (all-completions "" collection)
+                                   offered-metadata (completion-metadata "" collection nil)
+                                   offered-default def)
+                             (concat "Associated: " (buffer-name associated-buf)))))
+                  (should (eq (ai-code--prompt-choose-target-session) associated-buf))
+                  (should (equal offered-choices
+                                 (list (concat "Visible: " (buffer-name visible-buf))
+                                       (concat "Associated: " (buffer-name associated-buf)))))
+                  (should (equal offered-default
+                                 (concat "Visible: " (buffer-name visible-buf))))
+                  (should (eq (completion-metadata-get offered-metadata 'display-sort-function)
+                              #'identity))
+                  (should (eq (completion-metadata-get offered-metadata 'cycle-sort-function)
+                              #'identity))))
+              ;; Pick Visible (default).
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_prompt _collection _pred _req _init _hist def)
+                           def)))
+                (should (eq (ai-code--prompt-choose-target-session) visible-buf))))))
+      (mapc #'kill-buffer (list source visible-buf associated-buf)))))
+
+(ert-deftest ai-code-test-prompt-choose-target-session-unassociated-cross-project-asks ()
+  "An unassociated file treats its project's session as the implicit association.
+A foreign-project visible session must not silently receive the prompt while
+the file's own project has a live session; without one, use the visible session."
+  (let* ((repo-a "/tmp/ai-code-cross-proj-a/")
+         (repo-b "/tmp/ai-code-cross-proj-b/")
+         (source (generate-new-buffer " *cross-source*"))
+         (hidden-a (get-buffer-create "*claude[cross-a]*"))
+         (visible-b (get-buffer-create "*codex[cross-b]*"))
+         (live (list hidden-a visible-b))
+         (ai-code--prompt-project-only nil)
+         (ai-code-backends-infra--last-accessed-buffer nil)
+         (ai-code-backends-infra--file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal))
+         offered)
+    (unwind-protect
+        (progn
+          (with-current-buffer source
+            (setq default-directory repo-a
+                  buffer-file-name (expand-file-name "a.el" repo-a)))
+          (with-current-buffer hidden-a
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-directory repo-a))
+          (with-current-buffer visible-b
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-directory repo-b))
+          (with-current-buffer source
+            (cl-letf (((symbol-function 'ai-code--session-project-root)
+                       (lambda (&optional _project-only) repo-a))
+                      ((symbol-function 'window-list)
+                       (lambda (&rest _args) '(win1)))
+                      ((symbol-function 'window-buffer)
+                       (lambda (_win) visible-b))
+                      ((symbol-function 'get-buffer-process)
+                       (lambda (buf) (and (memq buf live) 'live-proc)))
+                      ((symbol-function 'process-live-p)
+                       (lambda (proc) (eq proc 'live-proc)))
+                      ((symbol-function 'completing-read)
+                       (lambda (_prompt collection &rest _args)
+                         (setq offered (all-completions "" collection))
+                         (format "Associated: %s" (buffer-name hidden-a)))))
+              (should (eq (ai-code--prompt-choose-target-session) hidden-a))
+              (should (equal offered
+                             (list (format "Visible: %s" (buffer-name visible-b))
+                                   (format "Associated: %s" (buffer-name hidden-a)))))
+              ;; The file's project has no live session: send to visible directly.
+              (setq live (list visible-b)
+                    offered nil)
+              (should (eq (ai-code--prompt-choose-target-session) visible-b))
+              (should-not offered))))
+      (with-current-buffer source (setq buffer-file-name nil))
+      (mapc #'kill-buffer (list source hidden-a visible-b)))))
+
+(ert-deftest ai-code-test-prompt-choose-target-session-multiple-visible-prompts-when-ambiguous ()
+  "Prompt across visible sessions and distinct associated session when last-accessed is unset."
+  (let ((repo "/tmp/ai-code-multi-ambig/")
+        (source (generate-new-buffer " *multi-ambig-source*"))
+        (vis-1 (get-buffer-create "*claude[ambig-1]*"))
+        (vis-2 (get-buffer-create "*codex[ambig-2]*"))
+        (assoc-buf (get-buffer-create "*gemini[ambig-3]*"))
+        (ai-code-backends-infra--last-accessed-buffer nil)
+        (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal))
+        offered-choices
+        offered-default)
+    (unwind-protect
+        (progn
+          (with-current-buffer source
+            (setq default-directory repo
+                  buffer-file-name (expand-file-name "ambig.el" repo)))
+          (dolist (buf (list vis-1 vis-2 assoc-buf))
+            (with-current-buffer buf
+              (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+              (setq-local ai-code-backends-infra--session-directory repo)))
+          (with-current-buffer source
+            (cl-letf (((symbol-function 'ai-code--session-project-root)
+                       (lambda (&optional _project-only) repo))
+                      ((symbol-function 'window-list)
+                       (lambda (&rest _args) '(win1 win2)))
+                      ((symbol-function 'window-buffer)
+                       (lambda (win) (if (eq win 'win1) vis-1 vis-2)))
+                      ((symbol-function 'get-buffer-process)
+                       (lambda (buf)
+                         (and (memq buf (list vis-1 vis-2 assoc-buf)) 'live-proc)))
+                      ((symbol-function 'process-live-p)
+                       (lambda (proc) (eq proc 'live-proc)))
+                      ((symbol-function 'completing-read)
+                       (lambda (_prompt collection _pred _req _init _hist def)
+                         (setq offered-choices (all-completions "" collection)
+                               offered-default def)
+                         (concat "Visible: " (buffer-name vis-2)))))
+              (ai-code-backends-infra--remember-associated-session source assoc-buf)
+              (should (eq (ai-code--prompt-choose-target-session) vis-2))
+              (should (equal offered-choices
+                             (list (concat "Visible: " (buffer-name vis-1))
+                                   (concat "Visible: " (buffer-name vis-2))
+                                   (concat "Associated: " (buffer-name assoc-buf)))))
+              (should (equal offered-default
+                             (concat "Visible: " (buffer-name vis-1)))))))
+      (mapc #'kill-buffer (list source vis-1 vis-2 assoc-buf)))))
+
+(ert-deftest ai-code-test-prompt-choose-target-session-multiple-visible-uses-last-accessed ()
+  "Use last-accessed visible session without prompting when multiple sessions are visible."
+  (let ((repo "/tmp/ai-code-multi-last/")
+        (source (generate-new-buffer " *multi-last-source*"))
+        (vis-1 (get-buffer-create "*claude[last-1]*"))
+        (vis-2 (get-buffer-create "*codex[last-2]*"))
+        (ai-code-backends-infra--last-accessed-buffer nil)
+        (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (with-current-buffer source
+            (setq default-directory repo
+                  buffer-file-name (expand-file-name "last.el" repo)))
+          (dolist (buf (list vis-1 vis-2))
+            (with-current-buffer buf
+              (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+              (setq-local ai-code-backends-infra--session-directory repo)))
+          (setq ai-code-backends-infra--last-accessed-buffer vis-2)
+          (with-current-buffer source
+            (cl-letf (((symbol-function 'ai-code--session-project-root)
+                       (lambda (&optional _project-only) repo))
+                      ((symbol-function 'window-list)
+                       (lambda (&rest _args) '(win1 win2)))
+                      ((symbol-function 'window-buffer)
+                       (lambda (win) (if (eq win 'win1) vis-1 vis-2)))
+                      ((symbol-function 'get-buffer-process)
+                       (lambda (buf) (and (memq buf (list vis-1 vis-2)) 'live-proc)))
+                      ((symbol-function 'process-live-p)
+                       (lambda (proc) (eq proc 'live-proc)))
+                      ((symbol-function 'completing-read)
+                       (lambda (&rest _args)
+                         (ert-fail "Should not prompt when last-accessed disambiguates"))))
+              (should (eq (ai-code--prompt-choose-target-session) vis-2)))))
+      (mapc #'kill-buffer (list source vis-1 vis-2)))))
+
+(ert-deftest ai-code-test-prompt-choose-target-session-defers-to-backend-when-no-visible ()
+  "With no visible session, use default dispatch even if the file has an association.
+A hidden associated session must not override an explicit backend switch."
+  (let ((repo "/tmp/ai-code-novis/")
+        (source (generate-new-buffer " *novis-source*"))
+        (old-backend (get-buffer-create "*claude[novis]*"))
+        (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (with-current-buffer source
+            (setq default-directory repo
+                  buffer-file-name (expand-file-name "novis.el" repo)))
+          (with-current-buffer old-backend
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-directory repo))
+          (with-current-buffer source
+            (cl-letf (((symbol-function 'ai-code--session-project-root)
+                       (lambda (&optional _project-only) repo))
+                      ((symbol-function 'window-list)
+                       (lambda (&rest _args) '(win1)))
+                      ((symbol-function 'window-buffer)
+                       (lambda (_win) source))
+                      ((symbol-function 'get-buffer-process)
+                       (lambda (buf) (and (eq buf old-backend) 'live-proc)))
+                      ((symbol-function 'process-live-p)
+                       (lambda (proc) (eq proc 'live-proc))))
+              (ai-code-backends-infra--remember-associated-session source old-backend)
+              (should (eq (ai-code-backends-infra--associated-session-for-buffer source)
+                          old-backend))
+              (should-not (ai-code--prompt-choose-target-session)))))
+      (with-current-buffer source (setq buffer-file-name nil))
+      (mapc #'kill-buffer (list source old-backend)))))
+
+(ert-deftest ai-code-test-prompt-choose-target-session-project-only-uses-default-dispatch ()
+  "Project-only workflows always use default dispatch for the current backend.
+This holds for a visible in-project session of another backend and when the
+command is invoked from inside a live session buffer."
+  (let ((repo "/tmp/ai-code-project-only/")
+        (other-backend (get-buffer-create "*codex[project-only]*"))
+        (ai-code--prompt-project-only t))
+    (unwind-protect
+        (progn
+          (with-current-buffer other-backend
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-directory repo))
+          (cl-letf (((symbol-function 'ai-code--session-project-root)
+                     (lambda (&optional _project-only) repo))
+                    ((symbol-function 'window-list)
+                     (lambda (&rest _args) '(win1)))
+                    ((symbol-function 'window-buffer)
+                     (lambda (_win) other-backend))
+                    ((symbol-function 'get-buffer-process)
+                     (lambda (buf) (and (eq buf other-backend) 'live-proc)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (proc) (eq proc 'live-proc)))
+                    ((symbol-function 'completing-read)
+                     (lambda (&rest _args)
+                       (ert-fail "Project-only routing must not prompt"))))
+            (with-temp-buffer
+              (should-not (ai-code--prompt-choose-target-session)))
+            (with-current-buffer other-backend
+              (should-not (ai-code--prompt-choose-target-session)))
+            ;; Ordinary prompts still follow the visible session.
+            (let ((ai-code--prompt-project-only nil))
+              (with-temp-buffer
+                (should (eq (ai-code--prompt-choose-target-session) other-backend))))))
+      (kill-buffer other-backend))))
+
+(ert-deftest ai-code-test-prompt-choose-target-session-evicts-dead-associated ()
+  "Evict a stopped associated session and target the live visible session directly."
+  (let ((repo "/tmp/ai-code-evict-assoc/")
+        (source (generate-new-buffer " *evict-assoc-source*"))
+        (dead-assoc (get-buffer-create "*claude[dead-assoc]*"))
+        (visible-buf (get-buffer-create "*codex[live-vis]*"))
+        (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (with-current-buffer source
+            (setq default-directory repo
+                  buffer-file-name (expand-file-name "stale.el" repo)))
+          (dolist (buf (list dead-assoc visible-buf))
+            (with-current-buffer buf
+              (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+              (setq-local ai-code-backends-infra--session-directory repo)))
+          (with-current-buffer source
+            (cl-letf (((symbol-function 'ai-code--session-project-root)
+                       (lambda (&optional _project-only) repo))
+                      ((symbol-function 'window-list)
+                       (lambda (&rest _args) '(win1)))
+                      ((symbol-function 'window-buffer)
+                       (lambda (_win) visible-buf))
+                      ((symbol-function 'get-buffer-process)
+                       (lambda (buf)
+                         (if (eq buf visible-buf) 'live-proc 'dead-proc)))
+                      ((symbol-function 'process-live-p)
+                       (lambda (proc) (eq proc 'live-proc)))
+                      ((symbol-function 'completing-read)
+                       (lambda (&rest _args)
+                         (ert-fail "Should not prompt for a dead associated session"))))
+              (ai-code-backends-infra--remember-associated-session source dead-assoc)
+              (should (eq (ai-code--prompt-choose-target-session) visible-buf))
+              (should (= 0 (hash-table-count ai-code-backends-infra--associated-file-session-map))))))
+      (mapc #'kill-buffer (list source dead-assoc visible-buf)))))
+
+(ert-deftest ai-code-test-send-prompt-updates-association-without-changing-repo-backend ()
+  "Sending to a chosen visible session binds association without mutating repo backend."
+  (let* ((repo-a "/tmp/ai-code-send-bind-a/")
+         (repo-b "/tmp/ai-code-send-bind-b/")
+         (source (generate-new-buffer " *send-bind-source*"))
+         (nonfile (generate-new-buffer " *send-bind-nonfile*"))
+         (claude (get-buffer-create "*claude[bind-a]*"))
+         (codex (get-buffer-create "*codex[bind-b]*"))
+         (ai-code-selected-backend 'claude-code)
+         (ai-code--repo-backend-alist (list (cons repo-a 'claude-code)))
+         (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--directory-buffer-map (make-hash-table :test 'equal))
+         sent-targets)
+    (unwind-protect
+        (progn
+          (with-current-buffer source
+            (setq default-directory repo-a
+                  buffer-file-name (expand-file-name "bind.el" repo-a)))
+          (with-current-buffer claude
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-prefix "claude")
+            (setq-local ai-code-backends-infra--session-directory repo-a))
+          (with-current-buffer codex
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-prefix "codex")
+            (setq-local ai-code-backends-infra--session-directory repo-b))
+          (cl-letf (((symbol-function 'ai-code--session-project-root)
+                     (lambda (&optional _project-only) repo-a))
+                    ((symbol-function 'window-list)
+                     (lambda (&rest _args) '(win1)))
+                    ((symbol-function 'window-buffer)
+                     (lambda (_win) codex))
+                    ((symbol-function 'get-buffer-process)
+                     (lambda (buf)
+                       (and (memq buf (list claude codex)) 'live-proc)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (proc) (eq proc 'live-proc)))
+                    ((symbol-function 'ai-code-mcp-agent-refresh-source-context) #'ignore)
+                    ((symbol-function 'ai-code-session-note-prompt) #'ignore)
+                    ((symbol-function 'ai-code-backends-infra--terminal-send-string)
+                     (lambda (&rest _args) (push (current-buffer) sent-targets)))
+                    ((symbol-function 'ai-code-backends-infra--terminal-send-return) #'ignore)
+                    ((symbol-function 'sit-for) #'ignore)
+                    ((symbol-function 'get-buffer-window) (lambda (&rest _args) nil))
+                    ((symbol-function 'ai-code-backends-infra--display-buffer-in-side-window) #'ignore))
+            ;; 1. Unassociated file: its project's claude session is the implicit
+            ;; association, so the foreign visible codex is offered first and,
+            ;; once chosen, becomes the file's association (S1/S7a).
+            (with-current-buffer source
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_p _c _pr _r _i _h def) def)))
+                (should (eq t (ai-code--send-prompt "first\n"))))
+              (should (eq (ai-code-backends-infra--associated-session-for-buffer source) codex)))
+            ;; 2. Rebind back to claude, then conflict with visible codex: pick Associated (S3b).
+            (ai-code-backends-infra--remember-associated-session source claude)
+            (with-current-buffer source
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (&rest _args)
+                           (concat "Associated: " (buffer-name claude)))))
+                (should (eq t (ai-code--send-prompt "second\n")))
+                (should (eq (ai-code-backends-infra--associated-session-for-buffer source) claude))))
+            ;; 3. Conflict again: pick Visible codex -> updates association (S3a/S7b).
+            (with-current-buffer source
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_p _c _pr _r _i _h def) def)))
+                (should (eq t (ai-code--send-prompt "third\n")))
+                (should (eq (ai-code-backends-infra--associated-session-for-buffer source) codex))))
+            ;; 4. Non-file buffer sends to visible without creating a file association (S5).
+            (with-current-buffer nonfile
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_p _c _pr _r _i _h def) def)))
+                (should (eq t (ai-code--send-prompt "nonfile\n"))))
+              (should-not (ai-code-backends-infra--associated-session-for-buffer nonfile)))
+            (should (equal (nreverse sent-targets) (list codex claude codex codex)))
+            ;; Repo backend affinity must remain untouched (Q5).
+            (should (eq ai-code-selected-backend 'claude-code))
+            (should (equal ai-code--repo-backend-alist (list (cons repo-a 'claude-code))))))
+      (mapc #'kill-buffer (list source nonfile claude codex)))))
+
+(ert-deftest ai-code-test-send-prompt-cancel-preserves-association ()
+  "Cancelling the session picker with quit must not send or change association."
+  (let* ((repo "/tmp/ai-code-cancel-assoc/")
+         (source (generate-new-buffer " *cancel-source*"))
+         (claude (get-buffer-create "*claude[cancel]*"))
+         (codex (get-buffer-create "*codex[cancel]*"))
+         (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal))
+         (sent nil))
+    (unwind-protect
+        (progn
+          (with-current-buffer source
+            (setq default-directory repo
+                  buffer-file-name (expand-file-name "cancel.el" repo)))
+          (dolist (buf (list claude codex))
+            (with-current-buffer buf
+              (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+              (setq-local ai-code-backends-infra--session-directory repo)))
+          (with-current-buffer source
+            (cl-letf (((symbol-function 'ai-code--session-project-root)
+                       (lambda (&optional _project-only) repo))
+                      ((symbol-function 'window-list)
+                       (lambda (&rest _args) '(win1)))
+                      ((symbol-function 'window-buffer)
+                       (lambda (_win) codex))
+                      ((symbol-function 'get-buffer-process)
+                       (lambda (buf) (and (memq buf (list claude codex)) 'live-proc)))
+                      ((symbol-function 'process-live-p)
+                       (lambda (proc) (eq proc 'live-proc)))
+                      ((symbol-function 'completing-read)
+                       (lambda (&rest _args) (signal 'quit nil)))
+                      ((symbol-function 'ai-code-backends-infra--submit-prompt)
+                       (lambda (&rest _args) (setq sent t))))
+              (ai-code-backends-infra--remember-associated-session source claude)
+              (let ((cancelled nil))
+                (condition-case nil
+                    (progn
+                      (ai-code--send-prompt "aborted\n")
+                      (ert-fail "Expected quit when cancelling session picker"))
+                  (quit (setq cancelled t)))
+                (should cancelled))
+              (should-not sent)
+              (should (eq (ai-code-backends-infra--associated-session-for-buffer source) claude)))))
+      (mapc #'kill-buffer (list source claude codex)))))
+
+(ert-deftest ai-code-test-prompt-choose-target-session-current-live-session ()
+  "Targeting from inside a live session buffer selects that buffer without prompting."
+  (let ((vis-1 (get-buffer-create "*claude[self-target-1]*"))
+        (vis-2 (get-buffer-create "*codex[self-target-2]*"))
+        (ai-code-backends-infra--last-accessed-buffer nil))
+    (unwind-protect
+        (progn
+          (dolist (buf (list vis-1 vis-2))
+            (with-current-buffer buf
+              (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)))
+          (with-current-buffer vis-2
+            (cl-letf (((symbol-function 'window-list)
+                       (lambda (&rest _args) '(win1 win2)))
+                      ((symbol-function 'window-buffer)
+                       (lambda (win) (if (eq win 'win1) vis-1 vis-2)))
+                      ((symbol-function 'get-buffer-process)
+                       (lambda (buf) (and (memq buf (list vis-1 vis-2)) 'live-proc)))
+                      ((symbol-function 'process-live-p)
+                       (lambda (proc) (eq proc 'live-proc)))
+                      ((symbol-function 'completing-read)
+                       (lambda (&rest _args)
+                         (ert-fail "Should not prompt when invoked inside a live session"))))
+              (should (eq (ai-code--prompt-choose-target-session) vis-2)))))
+      (mapc #'kill-buffer (list vis-1 vis-2)))))
+
+(ert-deftest ai-code-test-send-prompt-to-session-buffer-keeps-association-by-default ()
+  "Explicit direct sends without remember-association preserve existing file association."
+  (let* ((repo "/tmp/ai-code-explicit-direct/")
+         (source (generate-new-buffer " *explicit-source*"))
+         (primary (get-buffer-create "*claude[explicit-primary]*"))
+         (reviewer (get-buffer-create "*codex[explicit-reviewer]*"))
+         (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--directory-buffer-map (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (with-current-buffer source
+            (setq default-directory repo
+                  buffer-file-name (expand-file-name "review.org" repo)))
+          (dolist (pair (list (cons primary "claude") (cons reviewer "codex")))
+            (with-current-buffer (car pair)
+              (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+              (setq-local ai-code-backends-infra--session-prefix (cdr pair))
+              (setq-local ai-code-backends-infra--session-directory repo)))
+          (cl-letf (((symbol-function 'ai-code--session-project-root)
+                     (lambda (&optional _project-only) repo))
+                    ((symbol-function 'get-buffer-process)
+                     (lambda (buf) (and (memq buf (list primary reviewer)) 'live-proc)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (proc) (eq proc 'live-proc)))
+                    ((symbol-function 'ai-code-mcp-agent-refresh-source-context) #'ignore)
+                    ((symbol-function 'ai-code-session-note-prompt) #'ignore)
+                    ((symbol-function 'ai-code-backends-infra--terminal-send-string) #'ignore)
+                    ((symbol-function 'ai-code-backends-infra--terminal-send-return) #'ignore)
+                    ((symbol-function 'sit-for) #'ignore)
+                    ((symbol-function 'get-buffer-window) (lambda (&rest _args) nil))
+                    ((symbol-function 'ai-code-backends-infra--display-buffer-in-side-window) #'ignore))
+            (ai-code-backends-infra--remember-associated-session source primary)
+            (with-current-buffer source
+              (ai-code--send-prompt-to-session-buffer "verify this" reviewer)
+              (should (eq (ai-code-backends-infra--associated-session-for-buffer source)
+                          primary)))))
+      (mapc #'kill-buffer (list source primary reviewer)))))
+
+(ert-deftest ai-code-test-execute-command-uses-visible-and-associated-routing ()
+  "Direct slash commands should use visible/associated routing and skip history."
+  (let* ((repo "/tmp/ai-code-slash-route/")
+         (source (generate-new-buffer " *slash-source*"))
+         (claude (get-buffer-create "*claude[slash]*"))
+         (codex (get-buffer-create "*codex[slash]*"))
+         (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--directory-buffer-map (make-hash-table :test 'equal))
+         (ai-code-prompt-preprocess-filepaths nil)
+         (ai-code-use-compose-buffer nil)
+         (history-written nil)
+         (cli-send-called nil)
+         sent-calls)
+    (unwind-protect
+        (progn
+          (with-current-buffer source
+            (setq default-directory repo
+                  buffer-file-name (expand-file-name "slash.el" repo)))
+          (dolist (pair (list (cons claude "claude") (cons codex "codex")))
+            (with-current-buffer (car pair)
+              (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+              (setq-local ai-code-backends-infra--session-prefix (cdr pair))
+              (setq-local ai-code-backends-infra--session-directory repo)))
+          (with-current-buffer source
+            (cl-letf (((symbol-function 'ai-code--session-project-root)
+                       (lambda (&optional _project-only) repo))
+                      ((symbol-function 'window-list)
+                       (lambda (&rest _args) '(win1)))
+                      ((symbol-function 'window-buffer)
+                       (lambda (_win) codex))
+                      ((symbol-function 'get-buffer-process)
+                       (lambda (buf) (and (memq buf (list claude codex)) 'live-proc)))
+                      ((symbol-function 'process-live-p)
+                       (lambda (proc) (eq proc 'live-proc)))
+                      ((symbol-function 'ai-code--write-prompt-to-file-and-send)
+                       (lambda (&rest _args) (setq history-written t)))
+                      ((symbol-function 'ai-code-cli-send-command)
+                       (lambda (&rest _args) (setq cli-send-called t)))
+                      ((symbol-function 'ai-code-mcp-agent-refresh-source-context) #'ignore)
+                      ((symbol-function 'ai-code-session-note-prompt) #'ignore)
+                      ((symbol-function 'ai-code-backends-infra--terminal-send-string)
+                       (lambda (str &optional _paste)
+                         (push (cons (current-buffer) str) sent-calls)))
+                      ((symbol-function 'ai-code-backends-infra--terminal-send-return) #'ignore)
+                      ((symbol-function 'sit-for) #'ignore)
+                      ((symbol-function 'get-buffer-window) (lambda (&rest _args) nil))
+                      ((symbol-function 'ai-code-backends-infra--display-buffer-in-side-window) #'ignore))
+              (ai-code-backends-infra--remember-associated-session source claude)
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_p _c _pr _r _i _h def) def)))
+                (ai-code--insert-prompt "/compact"))
+              (should-not history-written)
+              (should-not cli-send-called)
+              (should (equal sent-calls (list (cons codex "/compact"))))
+              (should (eq (ai-code-backends-infra--associated-session-for-buffer source) codex)))))
+      (mapc #'kill-buffer (list source claude codex)))))
 
 (ert-deftest ai-code-test-send-prompt-uses-visible-session-directly ()
   "Send prompt directly to visible session when target is resolved."
@@ -1619,8 +2191,8 @@ evaluates BODY, and ensures everything is cleaned up afterward."
   (let ((visible (generate-new-buffer " *unrelated-session*"))
         (ai-code--prompt-project-only t))
     (unwind-protect
-        (cl-letf (((symbol-function 'ai-code--find-visible-session-buffer)
-                   (lambda () visible))
+        (cl-letf (((symbol-function 'ai-code--find-visible-session-buffers)
+                   (lambda () (list visible)))
                   ((symbol-function 'ai-code--find-project-session-buffers)
                    (lambda () nil)))
           (should-not (ai-code--prompt-choose-target-session))

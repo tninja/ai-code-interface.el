@@ -6037,6 +6037,128 @@ Otherwise a lost end marker would keep batching every later chunk."
                     "\033[2Jmid\033[H\033[J")))
           (should (equal out "<SCROLL>mid\033[H\033[J")))))))
 
+(ert-deftest test-ai-code-backends-infra-associated-session-rebinds-across-backends ()
+  "Unified file association should rebind across backends and cross-project sessions."
+  (let* ((repo-a "/tmp/ai-code-assoc-repo-a/")
+         (repo-b "/tmp/ai-code-assoc-repo-b/")
+         (source (generate-new-buffer " *ai-code-assoc-source*"))
+         (claude (generate-new-buffer "*claude[assoc-a]*"))
+         (codex (generate-new-buffer "*codex[assoc-a]*"))
+         (foreign (generate-new-buffer "*gemini[assoc-b]*"))
+         (ai-code-backends-infra--file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--directory-buffer-map (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (with-current-buffer source
+            (setq default-directory repo-a
+                  buffer-file-name (expand-file-name "main.el" repo-a)))
+          (with-current-buffer claude
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-prefix "claude")
+            (setq-local ai-code-backends-infra--session-directory repo-a))
+          (with-current-buffer codex
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-prefix "codex")
+            (setq-local ai-code-backends-infra--session-directory repo-a))
+          (with-current-buffer foreign
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-prefix "gemini")
+            (setq-local ai-code-backends-infra--session-directory repo-b))
+          (cl-letf (((symbol-function 'ai-code--session-project-root)
+                     (lambda (&optional _project-only) repo-a))
+                    ((symbol-function 'get-buffer-process)
+                     (lambda (buf)
+                       (and (memq buf (list claude codex foreign)) 'live-proc)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (proc) (eq proc 'live-proc))))
+            (ai-code-backends-infra--remember-file-session-buffer "claude" source claude)
+            (should (eq (ai-code-backends-infra--associated-session-for-buffer source) claude))
+            (ai-code-backends-infra--remember-associated-session source codex)
+            (should (eq (ai-code-backends-infra--associated-session-for-buffer source) codex))
+            (should (eq (gethash (ai-code-backends-infra--session-map-key "codex" repo-a)
+                                 ai-code-backends-infra--directory-buffer-map)
+                        codex))
+            (should (eq (gethash (ai-code-backends-infra--file-session-map-key "codex" source)
+                                 ai-code-backends-infra--file-session-map)
+                        codex))
+            ;; Cross-project rebinding updates unified association and foreign dir memory
+            ;; without writing a mismatched directory entry into per-prefix file-session-map.
+            (ai-code-backends-infra--remember-associated-session source foreign)
+            (should (eq (ai-code-backends-infra--associated-session-for-buffer source) foreign))
+            (should (eq (gethash (ai-code-backends-infra--session-map-key "gemini" repo-b)
+                                 ai-code-backends-infra--directory-buffer-map)
+                        foreign))
+            (should-not (gethash (ai-code-backends-infra--file-session-map-key "gemini" source)
+                                 ai-code-backends-infra--file-session-map))))
+      (mapc #'kill-buffer (list source claude codex foreign)))))
+
+(ert-deftest test-ai-code-backends-infra-associated-session-ignores-non-file-buffers ()
+  "Non-file buffers should not record file associations."
+  (let* ((repo-a "/tmp/ai-code-assoc-nonfile/")
+         (source (generate-new-buffer " *ai-code-nonfile*"))
+         (codex (generate-new-buffer "*codex[nonfile]*"))
+         (ai-code-backends-infra--file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--directory-buffer-map (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (with-current-buffer codex
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-prefix "codex")
+            (setq-local ai-code-backends-infra--session-directory repo-a))
+          (cl-letf (((symbol-function 'get-buffer-process)
+                     (lambda (buf) (and (eq buf codex) 'live-proc)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (proc) (eq proc 'live-proc))))
+            (ai-code-backends-infra--remember-associated-session source codex)
+            (should (= 0 (hash-table-count ai-code-backends-infra--associated-file-session-map)))
+            (should-not (ai-code-backends-infra--associated-session-for-buffer source))
+            (should (eq (gethash (ai-code-backends-infra--session-map-key "codex" repo-a)
+                                 ai-code-backends-infra--directory-buffer-map)
+                        codex))))
+      (mapc #'kill-buffer (list source codex)))))
+
+(ert-deftest test-ai-code-backends-infra-associated-session-evicts-stopped-or-killed ()
+  "Stopped or killed associated sessions should be evicted and return nil."
+  (let* ((repo-a "/tmp/ai-code-assoc-evict/")
+         (source (generate-new-buffer " *ai-code-evict-source*"))
+         (claude (generate-new-buffer "*claude[evict]*"))
+         (live-p t)
+         (ai-code-backends-infra--file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--directory-buffer-map (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (with-current-buffer source
+            (setq default-directory repo-a
+                  buffer-file-name (expand-file-name "evict.el" repo-a)))
+          (with-current-buffer claude
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-prefix "claude")
+            (setq-local ai-code-backends-infra--session-directory repo-a))
+          (cl-letf (((symbol-function 'ai-code--session-project-root)
+                     (lambda (&optional _project-only) repo-a))
+                    ((symbol-function 'get-buffer-process)
+                     (lambda (buf) (and (eq buf claude) 'proc)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (_proc) live-p)))
+            (ai-code-backends-infra--remember-associated-session source claude)
+            (should (eq (ai-code-backends-infra--associated-session-for-buffer source) claude))
+            (setq live-p nil)
+            (should-not (ai-code-backends-infra--associated-session-for-buffer source))
+            (should (= 0 (hash-table-count ai-code-backends-infra--associated-file-session-map)))
+            ;; Also verify eviction when buffer is killed.
+            (setq live-p t)
+            (ai-code-backends-infra--remember-associated-session source claude)
+            (should (= 1 (hash-table-count ai-code-backends-infra--associated-file-session-map)))
+            (let ((kill-buffer-query-functions nil))
+              (kill-buffer claude))
+            (should-not (ai-code-backends-infra--associated-session-for-buffer source))
+            (should (= 0 (hash-table-count ai-code-backends-infra--associated-file-session-map)))))
+      (when (buffer-live-p source) (kill-buffer source))
+      (when (buffer-live-p claude) (kill-buffer claude)))))
+
 (provide 'test_ai-code-backends-infra)
 
 ;;; test_ai-code-backends-infra.el ends here
