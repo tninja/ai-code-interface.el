@@ -838,10 +838,18 @@ buffer is in scroll/copy mode, working around bug #1422."
       (dolist (win (window-list))
         (when (eq (window-buffer win) target-buffer)
           (let* ((new-width (window-width win))
-                 (cached-width (window-parameter win 'ai-code-backends-infra-cached-width)))
-            (unless (eql new-width cached-width)
+                 (tab-line-height (if (window-live-p win)
+                                      (window-tab-line-height win)
+                                    (if (bound-and-true-p tab-line-mode) 1 0)))
+                 (new-state (list new-width target-buffer tab-line-height))
+                 (cached (window-parameter win 'ai-code-backends-infra-cached-width))
+                 (unchanged (if (integerp cached)
+                                (eql new-width cached)
+                              (equal cached new-state))))
+            (unless unchanged
               (setq dimensions-stable nil)
-              (set-window-parameter win 'ai-code-backends-infra-cached-width new-width)))))
+              (set-window-parameter win 'ai-code-backends-infra-cached-width
+                                    new-state)))))
       (if (or (not dimensions-stable)
               (not ai-code-backends-infra-prevent-reflow-glitch))
           (apply original-fn args)
@@ -1090,6 +1098,14 @@ from the window where it was initially created."
                (when result
                  (ai-code-backends-infra-vterm-flush-render-queue buffer))
                result))
+            ('eat
+             (when-let* ((handler (ai-code-backends-infra--terminal-resize-handler
+                                   'eat))
+                         ((fboundp handler))
+                         (size (funcall handler proc windows))
+                         ((consp size)))
+               (set-process-window-size proc (cdr size) (car size))
+               size))
             ('mistty (ai-code-backends-infra-mistty-sync-dimensions))
             (_
              (set-process-window-size proc
