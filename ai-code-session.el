@@ -13,6 +13,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'tabulated-list)
+(require 'tab-line)
 (require 'face-remap)
 (require 'hl-line)
 
@@ -26,6 +27,7 @@
 (defvar transient-post-exit-hook)
 (defvar evil-local-mode)
 (defvar evil-state)
+(defvar ai-code-backends-infra--last-accessed-buffer)
 
 (declare-function evil-define-key* "evil-core" (state keymap key def &rest bindings))
 (declare-function evil-exit-visual-state "evil-states" (&optional later buffer) t)
@@ -45,6 +47,17 @@
 
 (defvar ai-code-session--sessions (make-hash-table :test 'equal)
   "Hash table mapping AI session ids to `ai-code-session' objects.")
+
+(defcustom ai-code-session-tab-line-enabled t
+  "Whether to show AI session tabs for the current branch/worktree.
+Only groups of two or more registered live buffers get session tabs.
+This does not affect the frame-level tab bar or ordinary editor tabs."
+  :type 'boolean
+  :group 'ai-code
+  :set (lambda (symbol value)
+         (set-default symbol value)
+         (when (fboundp 'ai-code-session-tab-line--sync)
+           (ai-code-session-tab-line--sync))))
 
 (defvar ai-code-session--next-id 0
   "Counter used to generate lightweight AI session ids.")
@@ -135,6 +148,7 @@ describe the session.  ID is optional and mainly useful when restoring state."
   (let* ((now (current-time))
          (session (or (and id (gethash id ai-code-session--sessions))
                       (ai-code-session--find-by-buffer buffer)))
+         (old-buffer (and session (ai-code-session-buffer session)))
          (normalized-backend (and backend (ai-code-session--normalize-backend backend)))
          (normalized-root (and repo-root (ai-code-session--normalize-directory repo-root)))
          (normalized-task (and task-file (ai-code-session--normalize-file task-file)))
@@ -174,6 +188,16 @@ describe the session.  ID is optional and mainly useful when restoring state."
              :updated-at now
              :metadata (copy-sequence metadata)))
       (puthash (ai-code-session-id session) session ai-code-session--sessions))
+    (when (and (buffer-live-p old-buffer) (not (eq old-buffer buffer)))
+      (with-current-buffer old-buffer
+        (remove-hook 'kill-buffer-hook #'ai-code-session-tab-line--on-kill t)
+        (ai-code-session-tab-line--restore)))
+    (with-current-buffer buffer
+      (add-hook 'kill-buffer-hook #'ai-code-session-tab-line--on-kill nil t))
+    (when (or changed
+              (not (eq old-buffer buffer))
+              (plist-member metadata :branch))
+      (ai-code-session-tab-line--sync))
     (when changed
       (ai-code-session-dashboard--refresh-visible))
     session))
@@ -182,6 +206,12 @@ describe the session.  ID is optional and mainly useful when restoring state."
   "Remove the session identified by ID-OR-BUFFER from the registry."
   (when-let* ((session (ai-code-session-get id-or-buffer)))
     (remhash (ai-code-session-id session) ai-code-session--sessions)
+    (when (buffer-live-p (ai-code-session-buffer session))
+      (with-current-buffer (ai-code-session-buffer session)
+        (remove-hook 'kill-buffer-hook #'ai-code-session-tab-line--on-kill t)
+        (ai-code-session-tab-line--restore)))
+    (unless ai-code-session--in-refresh
+      (ai-code-session-tab-line--sync))
     (ai-code-session-dashboard--refresh-visible)))
 
 (defun ai-code-session-get (id-or-buffer)
@@ -209,6 +239,9 @@ describe the session.  ID is optional and mainly useful when restoring state."
            (ai-code-session-metadata session)
            metadata)
           (ai-code-session-updated-at session) (current-time))
+    (when (and (plist-member metadata :branch)
+               (not ai-code-session--in-refresh))
+      (ai-code-session-tab-line--sync))
     (when (cl-some (lambda (key) (plist-member metadata key))
                    '(:last-prompt :attention :working :status))
       (ai-code-session-dashboard--refresh-visible t))
@@ -280,6 +313,7 @@ describe the session.  ID is optional and mainly useful when restoring state."
           (ai-code-session-update-metadata
            (ai-code-session-id session)
            (ai-code-session--default-metadata session))))))
+  (ai-code-session-tab-line--sync)
   (ai-code-session-list))
 
 ;;; Prompts
@@ -497,24 +531,28 @@ It uses the same states as the tab-bar badge."
            (ai-code-session-dashboard--prompt-cell
             (plist-get metadata :last-prompt))))))
 
+(defun ai-code-session--matches-workspace-p (session workspace branch)
+  "Return non-nil if SESSION matches WORKSPACE and BRANCH.
+Unknown branch metadata does not exclude a session in the same worktree.
+Use only stored session data; this is also used during tab-line redisplay."
+  (let ((session-branch (plist-get (ai-code-session-metadata session) :branch)))
+    (and workspace
+         (equal workspace (ai-code-session-repo-root session))
+         (or (null branch)
+             (null session-branch)
+             (equal branch session-branch)))))
+
 (defun ai-code-session-dashboard--matches-p (session scope context)
   "Return whether SESSION belongs to SCOPE for CONTEXT."
-  (let* ((project (plist-get context :project))
-         (workspace (plist-get context :workspace))
-         (branch (plist-get context :branch))
-         (session-workspace (ai-code-session-repo-root session))
-         (session-project (ai-code-session--project-root session-workspace))
-         (session-branch (plist-get (ai-code-session-metadata session) :branch)))
-    (pcase scope
-      ('branch
-       (and workspace
-            (equal workspace session-workspace)
-            (or (null branch)
-                (null session-branch)
-                (equal branch session-branch))))
-      ('project
-       (and project (equal project session-project)))
-      (_ t))))
+  (pcase scope
+    ('branch
+     (ai-code-session--matches-workspace-p
+      session (plist-get context :workspace) (plist-get context :branch)))
+    ('project
+     (when-let* ((project (plist-get context :project)))
+       (equal project
+              (ai-code-session--project-root (ai-code-session-repo-root session)))))
+    (_ t)))
 
 (defun ai-code-session-dashboard--entries (&optional lightweight)
   "Return dashboard entries for the current scope.
@@ -573,7 +611,9 @@ spawning Git subprocesses."
                (save-excursion (forward-line 1) (tabulated-list-get-id)))
       (forward-line 1))
     (when hl-line-mode
-      (hl-line-highlight))))
+      (hl-line-highlight)))
+  (unless lightweight
+    (ai-code-session-tab-line--sync)))
 
 (declare-function ai-code-backends-infra--display-buffer-in-side-window
                   "ai-code-backends-infra" (buffer))
@@ -1195,6 +1235,161 @@ invoked as a non-exiting Transient suffix."
               (set-window-parameter panel 'ai-code-session-dashboard-anchor active))
             (set-window-hscroll panel 0)
             (ai-code-session-dashboard--fit-panel panel)))))))
+
+;;; Branch/worktree session tabs
+
+(defvar-local ai-code-session-tab-line--saved-state nil
+  "Tab-line settings saved before AI Code took ownership of this buffer.")
+
+(defun ai-code-session-tab-line--buffers ()
+  "Return live buffers in the current session's branch/worktree.
+Return them in creation order, independent of prompt activity.
+Do not query Git or refresh the dashboard during redisplay."
+  (when-let* ((session (ai-code-session-get (current-buffer)))
+              (workspace (ai-code-session-repo-root session)))
+    (let ((branch (plist-get (ai-code-session-metadata session) :branch)))
+      (mapcar
+       #'ai-code-session-buffer
+       (sort
+        (cl-remove-if-not
+         (lambda (candidate)
+           (and (buffer-live-p (ai-code-session-buffer candidate))
+                (ai-code-session--matches-workspace-p candidate workspace branch)))
+         (hash-table-values ai-code-session--sessions))
+        (lambda (left right)
+          (let ((a (ai-code-session-created-at left))
+                (b (ai-code-session-created-at right)))
+            (if (time-equal-p a b)
+                (string-version-lessp (ai-code-session-id left)
+                                      (ai-code-session-id right))
+              (time-less-p a b)))))))))
+
+(defun ai-code-session-tab-line--name (buffer &optional _buffers)
+  "Return a short backend and instance label for BUFFER."
+  (if-let* ((session (ai-code-session-get buffer)))
+      (let ((backend (ai-code-session-dashboard--backend-label
+                      (ai-code-session-backend session)))
+            (label (ai-code-session-dashboard--instance-label session)))
+        (if (string-empty-p label)
+            backend
+          (format "%s: %s" backend label)))
+    (buffer-name buffer)))
+
+(defun ai-code-session-tab-line--cache-key (tabs)
+  "Return native cache key for TABS, including their current labels."
+  (append (tab-line-cache-key-default tabs)
+          (list (mapcar #'ai-code-session-tab-line--name tabs))))
+
+(defun ai-code-session-tab-line--restore ()
+  "Restore the current buffer's previous tab-line settings, if owned."
+  (when ai-code-session-tab-line--saved-state
+    (dolist (entry ai-code-session-tab-line--saved-state)
+      (if (nth 1 entry)
+          (set (make-local-variable (car entry)) (nth 2 entry))
+        (kill-local-variable (car entry))))
+    (setq ai-code-session-tab-line--saved-state nil)
+    (force-mode-line-update)))
+
+(defun ai-code-session-tab-line--enable ()
+  "Set up native session tabs in the current buffer."
+  (unless ai-code-session-tab-line--saved-state
+    (setq ai-code-session-tab-line--saved-state
+          (mapcar (lambda (symbol)
+                    (list symbol (local-variable-p symbol) (symbol-value symbol)))
+                  '(tab-line-mode tab-line-format tab-line-tabs-function
+                    tab-line-tab-name-function tab-line-tab-name-format-function
+                    tab-line-cache-key-function tab-line-new-button-show
+                    tab-line-close-button-show tab-line-close-tab-function)))
+    (setq-local tab-line-format nil)
+    (tab-line-mode 1)
+    (setq-local tab-line-tabs-function #'ai-code-session-tab-line--buffers
+                tab-line-tab-name-function #'ai-code-session-tab-line--name
+                tab-line-tab-name-format-function #'tab-line-tab-name-format-default
+                tab-line-cache-key-function #'ai-code-session-tab-line--cache-key
+                tab-line-new-button-show nil
+                tab-line-close-button-show nil
+                tab-line-close-tab-function #'ignore)))
+
+(defun ai-code-session-tab-line--sync ()
+  "Synchronize session tabs with the registry and branch metadata.
+Preserve ordinary tab-line settings when the feature is not needed."
+  (unless ai-code-session--in-refresh
+    (dolist (session (hash-table-values ai-code-session--sessions))
+      (when (buffer-live-p (ai-code-session-buffer session))
+        (with-current-buffer (ai-code-session-buffer session)
+          (if (and ai-code-session-tab-line-enabled
+                   (cdr (ai-code-session-tab-line--buffers)))
+              (ai-code-session-tab-line--enable)
+            (ai-code-session-tab-line--restore)))))
+    (force-mode-line-update t)))
+
+(defun ai-code-session-tab-line--on-kill ()
+  "Remove the killed session buffer from the registry."
+  (ai-code-session-unregister (current-buffer)))
+
+(defun ai-code-session-tab-line--active-p (window)
+  "Return non-nil if WINDOW displays AI Code session tabs."
+  (and (window-live-p window)
+       ai-code-session-tab-line-enabled
+       (buffer-local-value 'tab-line-mode (window-buffer window))
+       (buffer-local-value 'ai-code-session-tab-line--saved-state
+                           (window-buffer window))))
+
+(defun ai-code-session-tab-line--select (window buffer)
+  "Switch WINDOW to BUFFER if it is still in the same session group.
+Do not visit another frame tab, change the editor, or resize the layout."
+  (with-selected-window window
+    (when (and (memq buffer (ai-code-session-tab-line--buffers))
+               (not (eq buffer (window-buffer window))))
+      (ai-code-session-dashboard--replace-session-window window buffer)
+      (when (boundp 'ai-code-backends-infra--last-accessed-buffer)
+        (setq ai-code-backends-infra--last-accessed-buffer buffer))
+      (force-mode-line-update t))))
+
+(defun ai-code-session-tab-line--select-advice (original buffer &optional window)
+  "Route native tab selection through the session window helper.
+ORIGINAL handles BUFFER and WINDOW unchanged outside session tabs."
+  (let ((target (or window (selected-window))))
+    (if (ai-code-session-tab-line--active-p target)
+        (ai-code-session-tab-line--select target buffer)
+      (funcall original buffer window))))
+
+(defun ai-code-session-tab-line--step (original direction args)
+  "Handle native tab navigation in DIRECTION, or call ORIGINAL with ARGS.
+Emacs 30 passes an optional numeric prefix after the event."
+  (let* ((event (car args))
+         (window (or (and (consp event) (posn-window (event-start event)))
+                     (selected-window))))
+    (if (not (ai-code-session-tab-line--active-p window))
+        (apply original args)
+      (with-selected-window window
+        (let* ((buffers (ai-code-session-tab-line--buffers))
+               (position (cl-position (current-buffer) buffers))
+               (length (length buffers)))
+          (when position
+            (let* ((index (+ position (* direction (or (cadr args) 1))))
+                   (target (if tab-line-switch-cycling
+                               (mod index length)
+                             (max 0 (min index (1- length))))))
+              (ai-code-session-tab-line--select window (nth target buffers)))))))))
+
+(defun ai-code-session-tab-line--previous-advice (original &rest args)
+  "Use session-safe previous tab navigation, or call ORIGINAL with ARGS."
+  (ai-code-session-tab-line--step original -1 args))
+
+(defun ai-code-session-tab-line--next-advice (original &rest args)
+  "Use session-safe next tab navigation, or call ORIGINAL with ARGS."
+  (ai-code-session-tab-line--step original 1 args))
+
+;; The native mouse and keyboard paths use switch-to-buffer, which can
+;; reject a dedicated side window or obey user display actions.  Keep the
+;; native UI and intercept only navigation from managed session tab lines.
+(advice-add 'tab-line-select-tab-buffer :around
+            #'ai-code-session-tab-line--select-advice)
+(advice-add 'tab-line-switch-to-prev-tab :around
+            #'ai-code-session-tab-line--previous-advice)
+(advice-add 'tab-line-switch-to-next-tab :around
+            #'ai-code-session-tab-line--next-advice)
 
 (provide 'ai-code-session)
 

@@ -92,6 +92,8 @@ Guards against a lost end marker keeping output queued forever.")
   "Non-nil while the subprocess holds DEC 2026 synchronized output open.")
 (defvar-local ai-code-backends-infra--vterm-applied-window-size nil
   "Window size (WIDTH . HEIGHT) last applied to the vterm terminal.")
+(defvar-local ai-code-backends-infra--vterm-applied-tab-line-height nil
+  "Tab-line height in lines when the last vterm window size was applied.")
 (defvar-local ai-code-backends-infra--vterm-initial-sync-pending nil
   "Non-nil until the session's initial terminal size sync completes.
 New vterm sessions are created inside `save-window-excursion' using the
@@ -361,18 +363,30 @@ in place.  Other buffers redraw untouched."
       (ai-code-backends-infra--vterm-render-preserving-copy-mode-view
        (lambda () (funcall orig-fun buffer))))))
 
-(defun ai-code-backends-infra--vterm-height-jitter-p (size)
+(defun ai-code-backends-infra--vterm-tab-line-height (windows)
+  "Return the current tab-line height in lines for WINDOWS."
+  (if-let* ((window (cl-find-if #'window-live-p windows)))
+      (window-tab-line-height window)
+    (if (bound-and-true-p tab-line-mode) 1 0)))
+
+(defun ai-code-backends-infra--vterm-height-jitter-p (size &optional tab-line-height)
   "Return non-nil when SIZE moves the terminal height by one row only.
 SIZE is the (WIDTH . HEIGHT) window size wanted for the terminal.
-Mode-line or echo-area height changes make a window gain or lose a
-single line, and resizing the terminal for that sends SIGWINCH, which
-makes the CLI repaint its whole screen."
-  (let ((applied ai-code-backends-infra--vterm-applied-window-size))
+TAB-LINE-HEIGHT, when non-nil, is the window's current tab-line height in
+lines; a change in tab-line visibility is a permanent height change rather
+than transient mode-line or echo-area jitter.  Mode-line or echo-area height
+changes make a window gain or lose a single line, and resizing the terminal
+for that sends SIGWINCH, which makes the CLI repaint its whole screen."
+  (let ((applied ai-code-backends-infra--vterm-applied-window-size)
+        (applied-tab-line ai-code-backends-infra--vterm-applied-tab-line-height))
     (and ai-code-backends-infra-prevent-reflow-glitch
          (consp applied)
          (consp size)
          (numberp (cdr size))
          (equal (car size) (car applied))
+         (or (null applied-tab-line)
+             (null tab-line-height)
+             (eql applied-tab-line tab-line-height))
          (= 1 (abs (- (cdr size) (cdr applied)))))))
 
 (defun ai-code-backends-infra--vterm-flush-pending-redraw ()
@@ -408,8 +422,11 @@ is kept for `window--adjust-process-windows'."
         (funcall orig-fun process windows)
       (with-current-buffer buffer
         (let ((size (funcall window-adjust-process-window-size-function
-                             process windows)))
-          (unless (ai-code-backends-infra--vterm-height-jitter-p size)
+                             process windows))
+              (tab-line-height (ai-code-backends-infra--vterm-tab-line-height
+                                windows)))
+          (unless (ai-code-backends-infra--vterm-height-jitter-p
+                   size tab-line-height)
             (let* ((resize-fn
                     (lambda ()
                       (unless (bound-and-true-p vterm-copy-mode)
@@ -426,6 +443,8 @@ is kept for `window--adjust-process-windows'."
               ;; vterm returns nil without resizing in `vterm-copy-mode'.
               (when result
                 (setq ai-code-backends-infra--vterm-applied-window-size size
+                      ai-code-backends-infra--vterm-applied-tab-line-height
+                      tab-line-height
                       ai-code-backends-infra--vterm-initial-sync-pending nil))
               result)))))))
 
