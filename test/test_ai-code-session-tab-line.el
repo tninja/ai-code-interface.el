@@ -146,5 +146,80 @@
           (with-current-buffer b
             (should-not tab-line-mode)))))))
 
+(ert-deftest ai-code-test-tab-line-dashboard-kill-restores-survivor ()
+  "Killing one of two sessions from the dashboard restores the survivor."
+  (ai-code-test-tab-line--with-sessions
+    (let* ((root (make-temp-file "ai-tab-dashboard-kill-" t))
+           (a (session "codex" root "feature"))
+           (b (session "claude" root "feature")))
+      (unwind-protect
+          (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+                    ((symbol-function 'magit-get-current-branch)
+                     (lambda () "feature"))
+                    ((symbol-function 'magit-git-lines) (lambda (&rest _) nil)))
+            (with-current-buffer a (should tab-line-mode))
+            (with-current-buffer b (should tab-line-mode))
+            (ai-code-session-dashboard)
+            (with-current-buffer ai-code-session-dashboard-buffer-name
+              (goto-char (point-min))
+              (while (and (not (eobp)) (not (tabulated-list-get-id)))
+                (forward-line 1))
+              (should (tabulated-list-get-id))
+              (ai-code-session-dashboard-kill-session))
+            (let ((survivor (if (buffer-live-p a) a b)))
+              (should (buffer-live-p survivor))
+              (with-current-buffer survivor
+                (should-not tab-line-mode)
+                (should-not ai-code-session-tab-line--saved-state))))
+        (when-let* ((dashboard (get-buffer ai-code-session-dashboard-buffer-name)))
+          (kill-buffer dashboard))
+        (when (file-directory-p root)
+          (delete-directory root t))))))
+
+(ert-deftest ai-code-test-tab-line-dashboard-refresh-syncs-branch-changes ()
+  "Dashboard refresh updates session tabs when Git branch metadata changes."
+  (ai-code-test-tab-line--with-sessions
+    (let* ((root (make-temp-file "ai-tab-dashboard-refresh-" t))
+           (a (session "codex" root "old-branch"))
+           (b (session "claude" root "new-branch"))
+           (current-branch "new-branch"))
+      (unwind-protect
+          (cl-letf (((symbol-function 'magit-get-current-branch)
+                     (lambda () current-branch))
+                    ((symbol-function 'magit-git-lines) (lambda (&rest _) nil)))
+            (with-current-buffer a (should-not tab-line-mode))
+            (with-current-buffer b (should-not tab-line-mode))
+            (ai-code-session-dashboard)
+            (with-current-buffer a
+              (should tab-line-mode)
+              (should (equal (funcall tab-line-tabs-function) (list a b))))
+            (with-current-buffer b
+              (should tab-line-mode)
+              (should (equal (funcall tab-line-tabs-function) (list a b)))))
+        (when-let* ((dashboard (get-buffer ai-code-session-dashboard-buffer-name)))
+          (kill-buffer dashboard))
+        (when (file-directory-p root)
+          (delete-directory root t))))))
+
+(ert-deftest ai-code-test-tab-line-enable-overrides-tab-line-mode-hook ()
+  "Enabling session tabs overrides conflicting `tab-line-mode-hook' settings."
+  (ai-code-test-tab-line--with-sessions
+    (let ((hook (lambda ()
+                  (setq-local tab-line-tabs-function #'tab-line-tabs-window-buffers
+                              tab-line-close-button-show t
+                              tab-line-close-tab-function #'kill-buffer))))
+      (add-hook 'tab-line-mode-hook hook)
+      (unwind-protect
+          (let* ((a (session "codex" "/tmp/ai-tab-hook/" "feature"))
+                 (b (session "claude" "/tmp/ai-tab-hook/" "feature")))
+            (dolist (buffer (list a b))
+              (with-current-buffer buffer
+                (should tab-line-mode)
+                (should (eq tab-line-tabs-function
+                            #'ai-code-session-tab-line--buffers))
+                (should-not tab-line-close-button-show)
+                (should (eq tab-line-close-tab-function #'ignore)))))
+        (remove-hook 'tab-line-mode-hook hook)))))
+
 (provide 'test_ai-code-session-tab-line)
 ;;; test_ai-code-session-tab-line.el ends here

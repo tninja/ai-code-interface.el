@@ -611,7 +611,9 @@ spawning Git subprocesses."
                (save-excursion (forward-line 1) (tabulated-list-get-id)))
       (forward-line 1))
     (when hl-line-mode
-      (hl-line-highlight))))
+      (hl-line-highlight)))
+  (unless lightweight
+    (ai-code-session-tab-line--sync)))
 
 (declare-function ai-code-backends-infra--display-buffer-in-side-window
                   "ai-code-backends-infra" (buffer))
@@ -1298,18 +1300,18 @@ Do not query Git or refresh the dashboard during redisplay."
                     tab-line-tab-name-function tab-line-tab-name-format-function
                     tab-line-cache-key-function tab-line-new-button-show
                     tab-line-close-button-show tab-line-close-tab-function)))
-    (setq-local tab-line-format nil
-                tab-line-tabs-function #'ai-code-session-tab-line--buffers
+    (setq-local tab-line-format nil)
+    (tab-line-mode 1)
+    (setq-local tab-line-tabs-function #'ai-code-session-tab-line--buffers
                 tab-line-tab-name-function #'ai-code-session-tab-line--name
                 tab-line-tab-name-format-function #'tab-line-tab-name-format-default
                 tab-line-cache-key-function #'ai-code-session-tab-line--cache-key
                 tab-line-new-button-show nil
                 tab-line-close-button-show nil
-                tab-line-close-tab-function #'ignore)
-    (tab-line-mode 1)))
+                tab-line-close-tab-function #'ignore)))
 
 (defun ai-code-session-tab-line--sync ()
-  "Update session tabs after changes to the registry or branch metadata.
+  "Synchronize session tabs with the registry and branch metadata.
 Preserve ordinary tab-line settings when the feature is not needed."
   (unless ai-code-session--in-refresh
     (dolist (session (hash-table-values ai-code-session--sessions))
