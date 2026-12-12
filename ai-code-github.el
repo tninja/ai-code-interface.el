@@ -155,39 +155,46 @@ When `ai-code-default-review-source' is set, return it directly."
       "Name missing or inaccessible references.\n"
       "2. Value: Is this PR genuinely useful to the repository, or "
       "redundant? Weigh its benefits against complexity and maintenance "
-      "cost; consider simpler alternatives or no change.\n"
-      "3. Bug hunting: Prioritize real correctness regressions, security, "
+      "cost; consider simpler alternatives or no change, and actively test "
+      "the strongest counterexample against the PR's core approach.\n"
+      "3. Verification and gate integrity: Check whether tests were deleted, "
+      "skipped, or had assertions weakened to pass instead of fixing the "
+      "underlying issue; whether new linter, compiler, or type-checker "
+      "suppressions or loosened CI/build/coverage gates mask failures; and "
+      "whether any newly added dependencies are real, legitimate, and "
+      "justified.\n"
+      "4. Bug hunting: Prioritize real correctness regressions, security, "
       "data loss, and significant performance or code quality problems. "
       "Trace the actual "
       "control flow, callers, safeguards, and root cause; identify a "
       "concrete failure scenario rather than guessing from a name.\n"
-      "4. Regression check: Compare suspected failures with the PR base. "
+      "5. Regression check: Compare suspected failures with the PR base. "
       "Label each finding Introduced by PR, Pre-existing, or Unknown, with "
       "supporting reasoning. Do not attribute old behavior to this PR "
       "without evidence.\n"
-      "5. Challenge findings: Try to disprove each hypothesis using "
+      "6. Challenge findings: Try to disprove each hypothesis using "
       "nearby code, existing tests, and existing CI results. Avoid duplicate "
       "findings and do not claim to have run checks or read sources that "
       "were not inspected.\n"
-      "6. Actionable findings only: For each credible defect, provide "
+      "7. Actionable findings only: For each credible defect, provide "
       "priority, precise file:line in the reviewed revision, the incorrect "
       "behavior and failure scenario, code or test evidence, regression "
       "status, confidence with reasons, and a specific verification or "
       "fix suggestion. Distinguish direct evidence from inference.\n"
-      "7. Noise control: Skip style-only nits, formatting, speculative "
+      "8. Noise control: Skip style-only nits, formatting, speculative "
       "cleanup, and routine diagnostics already handled by existing CI "
       "unless they cause a material behavioral risk. Do not inflate a "
       "low-confidence possibility into a definite bug.\n"
-      "8. Uncertainty: Put potentially important but unproven problems "
+      "9. Uncertainty: Put potentially important but unproven problems "
       "under needs confirmation with the missing evidence or next check; "
       "do not mix them with established findings.\n"
-      "9. Result: Start with the number of actionable findings. If none "
+      "10. Result: Start with the number of actionable findings. If none "
       "were established, say no actionable findings discovered (not a "
       "guarantee of correctness). Summarize residual risks, checks "
       "actually performed, and checks not performed. End with an overall "
       "assessment, including whether to merge, simplify, or close the "
       "PR.\n"
-      "10. %s")
+      "11. %s")
      pr-url source-instruction ai-code-github--analysis-only-note)))
 
 (defun ai-code--build-send-current-branch-pr-init-prompt
@@ -551,10 +558,16 @@ ARG is the optional prefix argument to force including context."
                                "Enter PR creation prompt: "
                              "Enter review prompt: ")))
         (let ((ai-code--grill-me-workflow review-mode))
-          (if (eq review-mode 'value-simplify-pr)
-              (ai-code-with-prompt-policy ()
-                (ai-code--confirm-and-send prompt-label init-prompt))
-            (ai-code--confirm-and-send prompt-label init-prompt))))))))
+          (cond
+           ((eq review-mode 'value-simplify-pr)
+            (ai-code-with-prompt-policy ()
+              (ai-code--confirm-and-send prompt-label init-prompt)))
+           ((eq review-mode 'review-pr)
+            (ai-code--confirm-and-send
+             prompt-label init-prompt
+             :select-session-prompt "Review PR with session: "))
+           (t
+            (ai-code--confirm-and-send prompt-label init-prompt)))))))))
 
 (defun ai-code--get-git-web-repo-url ()
   "Get Git repository web URL from git remote.
@@ -617,9 +630,10 @@ ARG is the optional prefix argument to force including context."
 
 **Review Steps**:
 1. **Requirement Fit** (Top Priority): Verify if the code change fulfills the requirement below. Identify gaps or missing implementations.
-2. **Code Quality**: Check for quality, security, performance, and coding patterns.
-3. **Issues Found**: For each issue: Location, Issue, Solution, Priority (High/Medium/Low)
-4. %s
+2. **Verification & Gate Integrity**: Check for deleted, skipped, or weakened tests/assertions, unjustified linter/type suppressions, loosened CI/build gates, and unverified new dependencies.
+3. **Code Quality**: Check for correctness, security, performance, coding patterns, and realistic counterexamples or simpler alternatives.
+4. **Issues Found**: For each issue: Location, Issue, Solution, Priority (High/Medium/Low)
+5. %s
 
 Provide overall assessment." file-name
                                   ai-code-github--analysis-only-note))
@@ -627,7 +641,8 @@ Provide overall assessment." file-name
                                   "\n\n**Requirement**: ")))
         (ai-code--confirm-and-send
          "Enter review prompt (type requirement at end): "
-         init-prompt))
+         init-prompt
+         :select-session-prompt "Review diff with session: "))
     ;; For non-diff files, let user choose PR review via MCP/gh CLI.
     (unless ai-code-default-review-source
       (ai-code--message-review-source-config-hint))

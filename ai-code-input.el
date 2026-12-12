@@ -28,6 +28,8 @@
 (declare-function ai-code--prompt-filepath-candidates "ai-code-prompt-mode" ())
 (declare-function ai-code--insert-prompt "ai-code-prompt-mode"
                   (prompt-text &optional send-function))
+(declare-function ai-code-send--maybe-select-session-sender "ai-code-send"
+                  (prompt))
 (defvar ai-code--prompt-already-edited)
 (declare-function whisper-run "whisper" ())
 (declare-function treesit-node-parent "treesit" (node))
@@ -81,15 +83,27 @@ Return nil when compose is cancelled."
    (t (ai-code-read-string prompt-label initial-prompt))))
 
 (cl-defun ai-code--confirm-and-send (prompt-label initial-prompt
-                                                  &key force-compose after-edit)
+                                                  &key force-compose after-edit
+                                                  select-session-prompt)
   "Edit INITIAL-PROMPT with PROMPT-LABEL, then send to AI once.
 FORCE-COMPOSE always uses compose.  AFTER-EDIT, when non-nil, transforms
 the accepted text before sending, for example to append mandatory rules.
-Cancellation or blank text skips the transform and all send side effects."
-  (when-let ((prompt (ai-code--read-prompt prompt-label initial-prompt force-compose)))
+When SELECT-SESSION-PROMPT is non-nil, offer to pick one of the current
+project's sessions if it has more than one.  Cancellation or blank
+text skips the transform and all send side effects."
+  (when-let* ((prompt (ai-code--read-prompt prompt-label initial-prompt force-compose)))
     (unless (string-blank-p prompt)
-      (let ((ai-code--prompt-already-edited t))
-        (ai-code--insert-prompt (if after-edit (funcall after-edit prompt) prompt))))))
+      (let* ((resolved-send-function
+              (when select-session-prompt
+                (require 'ai-code-send nil t)
+                (when (fboundp 'ai-code-send--maybe-select-session-sender)
+                  (ai-code-send--maybe-select-session-sender
+                   select-session-prompt))))
+             (final-prompt (if after-edit (funcall after-edit prompt) prompt))
+             (ai-code--prompt-already-edited t))
+        (if resolved-send-function
+            (ai-code--insert-prompt final-prompt resolved-send-function)
+          (ai-code--insert-prompt final-prompt))))))
 
 (defun ai-code--read-input-history (file)
   "Read the saved input history list from FILE.

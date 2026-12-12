@@ -327,7 +327,11 @@ description, and CONTEXT is selected editor text or an Org subtree."
     "tests, and surrounding code as needed. Distinguish observed facts, "
     "inferences, and assumptions; cite concrete files, locations, "
     "test commands/results or CI evidence. Passing tests are not proof "
-    "unless they exercise the required behavior. Check for regressions, "
+    "unless they exercise the required behavior. Specifically check "
+    "whether tests were deleted, skipped, or weakened to obtain a green "
+    "result, whether linter/type suppressions or CI/gate changes mask "
+    "failures, and whether any newly added dependencies are real and "
+    "justified. Check for regressions, "
     "unwanted scope, unnecessary complexity, and realistic counterexamples. "
     "For reported bugs, compare failing and working behavior when useful "
     "and possible; a similar symptom is not necessarily the same cause.\n"
@@ -358,14 +362,17 @@ description, and CONTEXT is selected editor text or an Org subtree."
     "implementation as separate actions. If requested, provide a final "
     "assessment that distinguishes demonstrated behavior from uncertainty.")))
 
-(defun ai-code-verify--confirm-and-send (prompt &optional code-state extra-rule source-rule)
+(defun ai-code-verify--confirm-and-send (prompt &optional code-state extra-rule
+                                                source-rule select-session-prompt)
   "Let the user edit the complete Verify PROMPT, then send if accepted.
 Always append mandatory read-only and original-source rules after editing.
 Cancellation does not send anything or update task or repository state.
 When CODE-STATE is supplied, reobserve that checkout after Compose and
 remember it in the invoking buffer only after the prompt is actually sent.
 EXTRA-RULE, when non-nil, is also appended after editing.
-SOURCE-RULE replaces the default code-specific source rule when non-nil."
+SOURCE-RULE replaces the default code-specific source rule when non-nil.
+SELECT-SESSION-PROMPT, when non-nil, offers to pick a live session when
+multiple sessions are running."
   (let* ((origin (current-buffer))
          current
          (sent
@@ -376,6 +383,7 @@ SOURCE-RULE replaces the default code-specific source rule when non-nil."
                      (concat "\n\nInitial code observation before Compose:\n"
                              (ai-code-verify--code-state-text code-state))))
            :force-compose t
+           :select-session-prompt select-session-prompt
            :after-edit
            (lambda (edited)
              (when code-state
@@ -434,7 +442,8 @@ without changing code, PR metadata, or Org task state."
       (ai-code-verify--confirm-and-send
        (ai-code-verify--prompt target-scope requirements context)
        (when (eq target 'branch)
-         (ai-code-verify--capture-code-state (ai-code--git-root)))))))
+         (ai-code-verify--capture-code-state (ai-code--git-root)))
+       nil nil "Verify with session: "))))
 
 (defconst ai-code-verify--mandatory-context-rule
   (concat

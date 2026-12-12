@@ -292,20 +292,49 @@ hidden keys out of its active keymap."
           (user-error "No AI session for this project")
         (user-error "No AI sessions are running; start one first"))))
 
-(defun ai-code-send--select-session (&optional prompt)
-  "Prompt for any live AI session and return its buffer.
-PROMPT defaults to the Insert menu session-selection prompt."
-  (let* ((buffers (ai-code-backends-infra-session-buffers))
-         (names (mapcar #'buffer-name buffers))
+(defun ai-code-send--select-session-from-buffers (buffers prompt)
+  "Prompt to choose one live session from BUFFERS using PROMPT."
+  (let* ((names (mapcar #'buffer-name buffers))
          selected)
     (unless names
       (user-error "No AI sessions are running; start one first"))
     (setq selected
           (get-buffer
-           (completing-read (or prompt "Insert into session: ") names nil t)))
+           (completing-read prompt names nil t nil nil (car names))))
     (unless (memq selected (ai-code-backends-infra-session-buffers))
       (user-error "AI session is no longer available"))
     selected))
+
+(defun ai-code-send--select-session (&optional prompt)
+  "Prompt for any live AI session and return its buffer.
+PROMPT defaults to the Insert menu session-selection prompt."
+  (ai-code-send--select-session-from-buffers
+   (ai-code-backends-infra-session-buffers)
+   (or prompt "Insert into session: ")))
+
+(defun ai-code-send--maybe-select-session-sender (prompt)
+  "Return a send function for a chosen session of the current project.
+Offer only the current project's live sessions, so a review never
+defaults to an agent working in another repository.  Order sessions
+other than the current session first so review prompts default away
+from the authoring session.  PROMPT is the minibuffer prompt.  Return
+nil when the current project has fewer than two live sessions.  Skip
+the project lookup entirely unless two or more sessions are running."
+  (let ((buffers (and (cdr (ai-code-backends-infra-session-buffers))
+                      (ai-code-backends-infra--project-sessions
+                       (current-buffer)))))
+    (when (> (length buffers) 1)
+      (let* ((current (ai-code-backends-infra-current-buffer-session))
+             (ordered (if (and current (memq current buffers))
+                          (append (seq-remove (lambda (buf) (eq buf current))
+                                              buffers)
+                                  (list current))
+                        buffers))
+             (target (ai-code-send--select-session-from-buffers ordered prompt)))
+        (lambda (text)
+          (unless (buffer-live-p target)
+            (user-error "AI session is no longer available"))
+          (ai-code--send-prompt-to-session-buffer text target))))))
 
 (defun ai-code-send--content-text (content root)
   "Return CONTENT rendered for ROOT.

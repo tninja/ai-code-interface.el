@@ -966,6 +966,65 @@
       (set-buffer-modified-p t)
       (should-error (ai-code-verify-org-section) :type 'user-error))))
 
+(ert-deftest ai-code-verify-test-prompt-guards-against-test-and-gate-gaming ()
+  "Verify prompts should inspect test weakening, gate changes, and new deps."
+  (let ((prompt (ai-code-verify--prompt "Current branch: feature" "Fix bug" nil)))
+    (dolist (required '("deleted, skipped, or weakened"
+                        "linter/type suppressions or CI/gate changes"
+                        "newly added dependencies are real and justified"))
+      (should (string-match-p (regexp-quote required) prompt)))))
+
+(ert-deftest ai-code-verify-test-current-work-routes-to-selected-independent-session ()
+  "When 2+ live sessions exist, branch Verify can send to a chosen reviewer."
+  (let ((author (generate-new-buffer " *verify-author*"))
+        (reviewer (generate-new-buffer " *verify-reviewer*"))
+        (state '(:root "/tmp/repo/" :head "abc" :staged "s" :unstaged "u"
+                 :status "" :unsaved nil))
+        routed)
+    (unwind-protect
+        (with-temp-buffer
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (prompt collection &rest _)
+                       (if (string-prefix-p "Verify changes in:" prompt)
+                           "Current branch"
+                         (should (equal prompt "Verify with session: "))
+                         (should (equal collection
+                                        (list (buffer-name reviewer)
+                                              (buffer-name author))))
+                         (car collection))))
+                    ((symbol-function 'ai-code--session-project-root)
+                     (lambda (&optional _) "/tmp/repo/"))
+                    ((symbol-function 'ai-code--git-root)
+                     (lambda (&optional _) "/tmp/repo/"))
+                    ((symbol-function 'magit-get-current-branch)
+                     (lambda () "feat/test"))
+                    ((symbol-function 'ai-code-read-string)
+                     (lambda (&rest _) "Ensure auth retry works"))
+                    ((symbol-function 'ai-code-verify--capture-code-state)
+                     (lambda (_root) state))
+                    ((symbol-function 'ai-code-compose-read)
+                     (lambda (_label initial) initial))
+                    ((symbol-function 'ai-code-backends-infra-session-buffers)
+                     (lambda () (list author reviewer)))
+                    ((symbol-function 'ai-code-backends-infra--project-sessions)
+                     (lambda (_source) (list author reviewer)))
+                    ((symbol-function 'ai-code-backends-infra-current-buffer-session)
+                     (lambda () author))
+                    ((symbol-function 'ai-code--insert-prompt)
+                     (lambda (text &optional send-fn)
+                       (should (functionp send-fn))
+                       (funcall send-fn text)))
+                    ((symbol-function 'ai-code--send-prompt-to-session-buffer)
+                     (lambda (text buffer)
+                       (setq routed (list buffer text))
+                       t)))
+            (ai-code-verify-current-work)
+            (should (eq (car routed) reviewer))
+            (should (string-match-p "VERIFY MODE SAFETY RULE" (cadr routed)))
+            (should (equal ai-code-verify--last-code-state state))))
+      (kill-buffer author)
+      (kill-buffer reviewer))))
+
 (provide 'test_ai-code-verify)
 
 ;;; test_ai-code-verify.el ends here
