@@ -2,7 +2,23 @@
 * Release history
 
 ** Main branch change
-- Refactor: Simplify session dashboard cycling to branch/worktree, project, and all projects while preserving task associations (#681)
+
+** 2.03
+- Feat: Add branch/worktree session tabs to AI session windows using native =tab-line-mode= (#680, #683)
+- Refactor: Simplify session dashboard cycling to branch/worktree, project, and all projects while preserving task associations (#681, #682)
+- Feat: Add verification integrity checks and optional independent reviewer session routing to PR review (=C-c a v=) and Verify (=C-c a K=) (#676)
+- Feat: Route prompts to visible AI sessions with cross-backend file association (#673, #675)
+- Feat: Add Value-driven Simplification for PR to the GitHub PR review menu (=C-c a v=) (#672)
+- Feat: Allow per-backend CLI install and upgrade command overrides via =ai-code-backend-install-upgrade-commands= (#663, #670)
+- Feat: Add =Verify with a different agent= to verify the current Org section using another running AI session (=C-c a K=) (#664, #669)
+- Feat: Improve session dashboard row highlighting, =Shift+Up=/=Shift+Down= navigation, and double-click activation (#667, #668)
+- Feat: Add branch-scoped Simplify Test action to the TDD menu (=C-c a t=) (#660, #661)
+- Fix: Avoid locking vterm viewport at =point-max= on initial resize and preserve native alternate-screen handling in Antigravity sessions (#662, #665)
+- Fix: Preserve native alternate-screen handling in Pi session buffers (#666)
+- Feat: Add PR learning document derivation to =C-c a v= and adopt SVG-first rendered figure exports across Org guides (#658, #659)
+- Feat: Add read-only Verify context workflow to the Verify menu (=C-c a v=) (#656, #657)
+- Feat: Preserve visual artifacts and structured results in Org result summaries (#654, #655)
+- Doc: Add 2026 AI-assisted programming books to README (#650)
 
 ** 2.02
 - Refactor: Unify MCP runtime path cleanup across backends and drop unused modern-protocol opt-out (#647)
