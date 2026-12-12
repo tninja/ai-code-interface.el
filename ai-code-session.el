@@ -463,12 +463,11 @@ It uses the same states as the tab-bar badge."
 
 (defvar-local ai-code-session-dashboard--scope 'global)
 (defvar-local ai-code-session-dashboard--context-data nil
-  "Plist with `:project', `:workspace', `:branch' and `:task' for the dashboard.")
+  "Plist with `:project', `:workspace' and `:branch' for the dashboard.")
 
 (defun ai-code-session-dashboard--column-indices (scope)
   "Return the ordered column indices for SCOPE."
   (pcase scope
-    ('task '(0 3 4 6 7))
     ('branch '(0 3 4 2 6 7))
     ('project '(0 3 4 5 2 6 7))
     (_ (number-sequence 0 (1- (length ai-code-session-dashboard--columns))))))
@@ -498,27 +497,15 @@ It uses the same states as the tab-bar badge."
            (ai-code-session-dashboard--prompt-cell
             (plist-get metadata :last-prompt))))))
 
-(defun ai-code-session-dashboard--same-task-p (left right)
-  "Return non-nil if LEFT and RIGHT identify the same task file."
-  (and left right
-       (equal (or (ignore-errors (file-truename left)) left)
-              (or (ignore-errors (file-truename right)) right))))
-
 (defun ai-code-session-dashboard--matches-p (session scope context)
   "Return whether SESSION belongs to SCOPE for CONTEXT."
   (let* ((project (plist-get context :project))
          (workspace (plist-get context :workspace))
          (branch (plist-get context :branch))
-         (task (plist-get context :task))
          (session-workspace (ai-code-session-repo-root session))
          (session-project (ai-code-session--project-root session-workspace))
          (session-branch (plist-get (ai-code-session-metadata session) :branch)))
     (pcase scope
-      ('task
-       (and project
-            (equal project session-project)
-            (ai-code-session-dashboard--same-task-p
-             task (ai-code-session-task-file session))))
       ('branch
        (and workspace
             (equal workspace session-workspace)
@@ -1008,30 +995,22 @@ side window."
              (branch
               (or (and workspace (ai-code-session--branch workspace))
                   (and session
-                       (plist-get (ai-code-session-metadata session) :branch))))
-             (task
-              (and project
-                   (or (and session (ai-code-session-task-file session))
-                       (and (fboundp 'ai-code-backends-infra--source-task-file)
-                            (ai-code-backends-infra--source-task-file buffer))))))
+                       (plist-get (ai-code-session-metadata session) :branch)))))
         (list :project project
               :workspace workspace
-              :branch branch
-              :task task)))))
+              :branch branch)))))
 
 (defun ai-code-session-dashboard--available-scopes (context)
   "Return available visible scopes for CONTEXT in cycle order."
   (let ((project (plist-get context :project))
-        (workspace (plist-get context :workspace))
-        (task (plist-get context :task)))
-    (append (and project task '(task))
-            (and workspace '(branch))
+        (workspace (plist-get context :workspace)))
+    (append (and workspace '(branch))
             (and project '(project))
             '(global))))
 
 (defun ai-code-session-dashboard--next-scope (scope context &optional visible-only)
   "Return the scope after SCOPE for CONTEXT.
-Cycle order: `task', `branch', `project', `global', then `hidden'.
+Cycle order: `branch', `project', `global', then `hidden'.
 When VISIBLE-ONLY is non-nil, wrap `global' to the first available scope."
   (let* ((scopes (ai-code-session-dashboard--available-scopes context))
          (tail (cdr (memq scope scopes))))
@@ -1064,11 +1043,9 @@ When LIGHTWEIGHT is non-nil, skip Git queries and keep window height fixed."
   (let* ((project (plist-get context :project))
          (workspace (plist-get context :workspace))
          (branch (plist-get context :branch))
-         (task (plist-get context :task))
          (ws-name (and workspace
                        (file-name-nondirectory (directory-file-name workspace)))))
     (pcase scope
-      ('task (concat "Task: " (file-name-nondirectory task)))
       ('branch
        (if (and project workspace (not (equal workspace project)))
            (if branch
@@ -1145,9 +1122,6 @@ Prefer SOURCE itself, then the same branch/worktree, then the same repo."
   "Return non-nil when CONTEXT continues OLD-SCOPE from SAVED context."
   (and (equal (plist-get context :project) (plist-get saved :project))
        (pcase old-scope
-         ('task
-          (ai-code-session-dashboard--same-task-p
-           (plist-get context :task) (plist-get saved :task)))
          ('branch
           (and (equal (plist-get context :workspace) (plist-get saved :workspace))
                (equal (plist-get context :branch) (plist-get saved :branch))))
@@ -1173,7 +1147,7 @@ Prefer SOURCE itself, then the same branch/worktree, then the same repo."
 
 ;;;###autoload
 (defun ai-code-cycle-session-dashboard ()
-  "Cycle the bottom session dashboard: task, branch, project, all, hidden.
+  "Cycle the bottom session dashboard: branch, project, all, hidden.
 Skip unavailable scopes.  Inside the dashboard, cycle only visible scopes;
 use q to close it.  Keep focus in the original window, including when
 invoked as a non-exiting Transient suffix."

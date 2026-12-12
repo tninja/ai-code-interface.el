@@ -2,6 +2,7 @@
 * Release history
 
 ** Main branch change
+- Refactor: Simplify session dashboard cycling to branch/worktree, project, and all projects while preserving task associations (#681)
 
 ** 2.02
 - Refactor: Unify MCP runtime path cleanup across backends and drop unused modern-protocol opt-out (#647)
