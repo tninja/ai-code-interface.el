@@ -4892,6 +4892,48 @@ line; resizing for that sends SIGWINCH and the CLI repaints its screen."
                     '(80 . 58) nil)
                    '(t (80 . 58) (80 . 58))))))
 
+(ert-deftest test-ai-code-backends-infra-vterm-resize-applies-tab-line-height-change ()
+  "One-row height changes caused by tab-line visibility changes must resize vterm."
+  (let* ((buffer (generate-new-buffer "*testclaude[resize-tab-line]*"))
+         (process (make-pipe-process :name "ai-code-resize-tab-line-test"
+                                     :buffer buffer :noquery t))
+         (ai-code-backends-infra-prevent-reflow-glitch t)
+         (wanted '(80 . 20))
+         (window-adjust-process-window-size-function
+          (lambda (_process _windows) wanted))
+         (resizes nil))
+    (unwind-protect
+        (with-current-buffer buffer
+          ;; Initial sync without tab-line (20 rows).
+          (setq-local tab-line-mode nil)
+          (should (equal (ai-code-backends-infra--vterm-preserve-viewport-on-resize
+                          (lambda (_process _windows) (push wanted resizes) wanted)
+                          process nil)
+                         '(80 . 20)))
+          ;; Enabling tab-line reduces height by 1 row: must resize.
+          (setq-local tab-line-mode t)
+          (setq wanted '(80 . 19))
+          (should (equal (ai-code-backends-infra--vterm-preserve-viewport-on-resize
+                          (lambda (_process _windows) (push wanted resizes) wanted)
+                          process nil)
+                         '(80 . 19)))
+          ;; Transient 1-row jitter while tab-line stays on is still suppressed.
+          (setq wanted '(80 . 18))
+          (should-not (ai-code-backends-infra--vterm-preserve-viewport-on-resize
+                       (lambda (_process _windows) (push wanted resizes) wanted)
+                       process nil))
+          ;; Disabling tab-line restores height by 1 row: must resize.
+          (setq-local tab-line-mode nil)
+          (setq wanted '(80 . 20))
+          (should (equal (ai-code-backends-infra--vterm-preserve-viewport-on-resize
+                          (lambda (_process _windows) (push wanted resizes) wanted)
+                          process nil)
+                         '(80 . 20)))
+          (should (equal (nreverse resizes)
+                         '((80 . 20) (80 . 19) (80 . 20)))))
+      (delete-process process)
+      (kill-buffer buffer))))
+
 (ert-deftest test-ai-code-backends-infra-vterm-resize-applies-jitter-without-glitch-prevention ()
   "Disabling reflow glitch prevention resizes for every height change."
   (let ((ai-code-backends-infra-prevent-reflow-glitch nil))
@@ -5906,6 +5948,95 @@ Otherwise a lost end marker would keep batching every later chunk."
       (dolist (buf (list buf-eat buf-a buf-b))
         (when (buffer-live-p buf)
           (kill-buffer buf))))))
+
+(ert-deftest test-ai-code-backends-infra-terminal-reflow-filter-allows-buffer-and-tab-line-changes ()
+  "Reflow filter allows resize on buffer switch or tab-line toggle in the same window."
+  (let ((buf-a (get-buffer-create "*codex[reflow-tab-a]*"))
+        (buf-b (get-buffer-create "*claude[reflow-tab-b]*"))
+        (win-params (make-hash-table :test #'equal))
+        (current-buf nil)
+        (ai-code-backends-infra-prevent-reflow-glitch t)
+        (resized nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'window-list)
+                   (lambda (&rest _args) '(shared-win)))
+                  ((symbol-function 'window-buffer)
+                   (lambda (_win) current-buf))
+                  ((symbol-function 'window-width)
+                   (lambda (_win) 50))
+                  ((symbol-function 'window-parameter)
+                   (lambda (win param) (gethash (cons win param) win-params)))
+                  ((symbol-function 'set-window-parameter)
+                   (lambda (win param val) (puthash (cons win param) val win-params)))
+                  ((symbol-function 'ai-code-backends-infra--terminal-navigation-mode-p)
+                   (lambda () nil)))
+          (let ((resize-fn (lambda (&rest _args)
+                             (push (buffer-name (current-buffer)) resized)
+                             'resized)))
+            ;; Prime shared-win with buf-a (no tab-line).
+            (setq current-buf buf-a)
+            (with-current-buffer buf-a
+              (setq-local tab-line-mode nil)
+              (should (eq (ai-code-backends-infra--terminal-reflow-filter resize-fn 'arg)
+                          'resized))
+              ;; Same buffer, same width, same tab-line: suppressed.
+              (should-not (ai-code-backends-infra--terminal-reflow-filter resize-fn 'arg))
+              ;; Tab-line enabled on buf-a: allowed.
+              (setq-local tab-line-mode t)
+              (should (eq (ai-code-backends-infra--terminal-reflow-filter resize-fn 'arg)
+                          'resized)))
+            ;; Switching shared-win to buf-b with the same width: allowed.
+            (setq current-buf buf-b)
+            (with-current-buffer buf-b
+              (setq-local tab-line-mode t)
+              (should (eq (ai-code-backends-infra--terminal-reflow-filter resize-fn 'arg)
+                          'resized)))
+            (should (equal (nreverse resized)
+                           '("*codex[reflow-tab-a]*"
+                             "*codex[reflow-tab-a]*"
+                             "*claude[reflow-tab-b]*")))))
+      (dolist (buf (list buf-a buf-b))
+        (when (buffer-live-p buf)
+          (kill-buffer buf))))))
+
+(ert-deftest test-ai-code-backends-infra-sync-terminal-dimensions-eat-uses-native-resize-handler ()
+  "Eat dimension sync should resize both the eat display model and PTY."
+  (let* ((buffer (get-buffer-create "*codex[eat-sync-test]*"))
+         (process (make-pipe-process :name "ai-code-eat-sync-test"
+                                     :buffer buffer :noquery t))
+         (window 'fake-window)
+         (handler-result '(49 . 19))
+         handler-calls
+         pty-calls)
+    (unwind-protect
+        (cl-letf (((symbol-function 'window-live-p)
+                   (lambda (candidate) (eq candidate window)))
+                  ((symbol-function 'get-buffer-window-list)
+                   (lambda (_buffer &rest _args) (list window)))
+                  ((symbol-function 'set-process-window-size)
+                   (lambda (proc height width)
+                     (push (list proc height width) pty-calls)))
+                  ((symbol-function 'ai-code-backends-infra--terminal-resize-handler)
+                   (lambda (&optional backend)
+                     (should (eq backend 'eat))
+                     'mock-eat-resize-handler))
+                  ((symbol-function 'mock-eat-resize-handler)
+                   (lambda (proc windows)
+                     (push (list proc windows) handler-calls)
+                     handler-result)))
+          (with-current-buffer buffer
+            (setq-local ai-code-backends-infra--session-terminal-backend 'eat)
+            (should (equal (ai-code-backends-infra--sync-terminal-dimensions buffer window)
+                           '(49 . 19)))
+            ;; When the resize handler suppresses resizing, do not desync the PTY.
+            (setq handler-result nil)
+            (should-not (ai-code-backends-infra--sync-terminal-dimensions buffer window)))
+          (should (equal (length handler-calls) 2))
+          (should (equal pty-calls `((,process 19 49)))))
+      (when (process-live-p process)
+        (delete-process process))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
 
 (ert-deftest test-ai-code-backends-infra-configure-ghostel-buffer-loads-core-when-ime-disabled ()
   "Ghostel buffer config must load `ghostel' before localizing title vars even with IME disabled."
