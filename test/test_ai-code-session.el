@@ -17,6 +17,7 @@
 (defvar evil-mode-buffers)
 (declare-function evil-local-mode "evil-core" (&optional arg))
 (declare-function evil-normal-state "evil-states" (&optional arg))
+(declare-function ai-code--set-session-project-root "ai-code-utils" (root))
 
 (defmacro ai-code-test-session--with-clean-registry (&rest body)
   "Run BODY with a fresh session registry."
@@ -701,9 +702,23 @@ another frame's tab first."
     (should (eq 'global (ai-code-session-dashboard--next-scope 'hidden nil)))
     (should (eq 'hidden (ai-code-session-dashboard--next-scope 'global nil)))))
 
+(defun ai-code-test-session--require-utils ()
+  "Load `ai-code-utils', falling back to `test/stubs' when Magit is absent."
+  (unless (featurep 'ai-code-utils)
+    (let* ((repo-file (locate-library "ai-code-session"))
+           (stubs-dir (and repo-file
+                           (expand-file-name "test/stubs"
+                                             (file-name-directory repo-file))))
+           (load-path (if (and (not (locate-library "magit"))
+                               stubs-dir
+                               (file-directory-p stubs-dir))
+                          (append load-path (list stubs-dir))
+                        load-path)))
+      (require 'ai-code-utils))))
+
 (ert-deftest ai-code-test-session-dashboard-cycle-from-bound-task-and-code ()
   "A shared task and code in its bound worktree use the same three scopes."
-  (require 'ai-code-utils)
+  (ai-code-test-session--require-utils)
   (ai-code-test-session--with-clean-registry
    (save-window-excursion
      (delete-other-windows)
