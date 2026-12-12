@@ -313,11 +313,16 @@ PROMPT defaults to the Insert menu session-selection prompt."
    (or prompt "Insert into session: ")))
 
 (defun ai-code-send--maybe-select-session-sender (prompt)
-  "Return a send function for a chosen live session when 2+ sessions exist.
-Order sessions other than the current session first so review prompts
-default away from the authoring session.  PROMPT is the minibuffer
-prompt.  Return nil when fewer than two live sessions are running."
-  (let ((buffers (ai-code-backends-infra-session-buffers)))
+  "Return a send function for a chosen session of the current project.
+Offer only the current project's live sessions, so a review never
+defaults to an agent working in another repository.  Order sessions
+other than the current session first so review prompts default away
+from the authoring session.  PROMPT is the minibuffer prompt.  Return
+nil when the current project has fewer than two live sessions.  Skip
+the project lookup entirely unless two or more sessions are running."
+  (let ((buffers (and (cdr (ai-code-backends-infra-session-buffers))
+                      (ai-code-backends-infra--project-sessions
+                       (current-buffer)))))
     (when (> (length buffers) 1)
       (let* ((current (ai-code-backends-infra-current-buffer-session))
              (ordered (if (and current (memq current buffers))

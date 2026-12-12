@@ -84,24 +84,21 @@ Return nil when compose is cancelled."
 
 (cl-defun ai-code--confirm-and-send (prompt-label initial-prompt
                                                   &key force-compose after-edit
-                                                  send-function
                                                   select-session-prompt)
   "Edit INITIAL-PROMPT with PROMPT-LABEL, then send to AI once.
 FORCE-COMPOSE always uses compose.  AFTER-EDIT, when non-nil, transforms
 the accepted text before sending, for example to append mandatory rules.
-SEND-FUNCTION overrides the default transport when non-nil.  When
-SELECT-SESSION-PROMPT is non-nil and SEND-FUNCTION is nil, offer to pick
-a live session if multiple sessions are running.  Cancellation or blank
+When SELECT-SESSION-PROMPT is non-nil, offer to pick one of the current
+project's sessions if it has more than one.  Cancellation or blank
 text skips the transform and all send side effects."
   (when-let* ((prompt (ai-code--read-prompt prompt-label initial-prompt force-compose)))
     (unless (string-blank-p prompt)
       (let* ((resolved-send-function
-              (or send-function
-                  (when select-session-prompt
-                    (require 'ai-code-send nil t)
-                    (when (fboundp 'ai-code-send--maybe-select-session-sender)
-                      (ai-code-send--maybe-select-session-sender
-                       select-session-prompt)))))
+              (when select-session-prompt
+                (require 'ai-code-send nil t)
+                (when (fboundp 'ai-code-send--maybe-select-session-sender)
+                  (ai-code-send--maybe-select-session-sender
+                   select-session-prompt))))
              (final-prompt (if after-edit (funcall after-edit prompt) prompt))
              (ai-code--prompt-already-edited t))
         (if resolved-send-function

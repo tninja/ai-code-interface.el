@@ -1006,6 +1006,8 @@
                      (lambda (_label initial) initial))
                     ((symbol-function 'ai-code-backends-infra-session-buffers)
                      (lambda () (list author reviewer)))
+                    ((symbol-function 'ai-code-backends-infra--project-sessions)
+                     (lambda (_source) (list author reviewer)))
                     ((symbol-function 'ai-code-backends-infra-current-buffer-session)
                      (lambda () author))
                     ((symbol-function 'ai-code--insert-prompt)
