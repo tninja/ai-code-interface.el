@@ -177,24 +177,81 @@ Otherwise, return the current `default-directory'."
       (when (stringp text)
         (substring-no-properties text)))))
 
+(defcustom ai-code-context-sensitive-file-regexps
+  '("\\`\\.env\\(?:rc\\|\\..+\\)?\\'"
+    "\\`\\.\\(?:authinfo\\|netrc\\|npmrc\\|pypirc\\|pgpass\\|my\\.cnf\\)\\(?:\\.gpg\\)?\\'"
+    "\\`id_\\(?:rsa\\|dsa\\|ecdsa\\|ed25519\\)\\'"
+    "\\`\\(?:.*[-_.]\\)?\\(?:secrets?\\|credentials?\\)\\.\\(?:ya?ml\\|json\\|toml\\|ini\\|env\\|conf\\|cfg\\|txt\\|xml\\|enc\\|properties\\)\\'"
+    "\\`\\.secrets?\\'"
+    "\\.\\(?:pem\\|key\\|p12\\|pfx\\|jks\\|keystore\\|kdbx\\|secret\\|secrets\\)\\'"
+    "/\\.aws/credentials\\'"
+    "/\\.docker/config\\.json\\'"
+    "/\\.kube/config\\'")
+  "List of regexps for sensitive files omitted from automatic window context.
+Patterns without a slash match against the file's basename; patterns
+containing a slash match against the normalized file path.  Matching is
+case-insensitive.  Example or template filenames (such as \".env.example\")
+are exempt.  Set to nil to disable automatic filtering."
+  :type '(repeat regexp)
+  :group 'ai-code)
+
+(defconst ai-code--context-template-file-regexp
+  "\\.\\(?:example\\|sample\\|template\\|dist\\)\\'"
+  "Regexp matching template filenames allowed in automatic window context.")
+
+(defun ai-code--sensitive-context-file-p (file)
+  "Return non-nil when FILE should be omitted from automatic window context."
+  (when (and (stringp file)
+             ai-code-context-sensitive-file-regexps)
+    (let* ((normalized (replace-regexp-in-string "\\\\" "/" file))
+           (basename (file-name-nondirectory normalized))
+           (case-fold-search t))
+      (and (not (string-match-p ai-code--context-template-file-regexp basename))
+           (cl-some (lambda (regexp)
+                      (and (stringp regexp)
+                           (string-match-p
+                            regexp
+                            (if (string-match-p "/" regexp)
+                                normalized
+                              basename))))
+                    ai-code-context-sensitive-file-regexps)))))
+
 (defun ai-code--get-window-files ()
-  "Get a list of unique file paths from all visible windows."
-  (let ((files nil))
+  "Get a list of unique non-sensitive file paths from all visible windows."
+  (let ((files nil)
+        (skipped nil))
     (dolist (window (window-list))
-      (let ((buffer (window-buffer window)))
-        (when (and buffer (buffer-file-name buffer))
-          (cl-pushnew (buffer-file-name buffer) files :test #'string=))))
+      (let* ((buffer (window-buffer window))
+             (file (and buffer (buffer-file-name buffer))))
+        (when file
+          (if (ai-code--sensitive-context-file-p file)
+              (cl-pushnew (file-name-nondirectory
+                           (replace-regexp-in-string "\\\\" "/" file))
+                          skipped :test #'string=)
+            (cl-pushnew file files :test #'string=)))))
+    (when skipped
+      (message "AI Code: skipped %d sensitive file(s) from context: %s"
+               (length skipped)
+               (mapconcat #'identity (nreverse skipped) ", ")))
     files))
 
 (defun ai-code--get-context-files-string ()
-  "Get a string of files in the current window for context.
-The current buffer's file is always first."
+  "Get a string of non-sensitive files in visible windows for context.
+The current buffer's file is first unless it is excluded as sensitive."
   (if (not buffer-file-name)
       ""
     (let* ((current-buffer-file-name buffer-file-name)
+           (current-sensitive
+            (ai-code--sensitive-context-file-p current-buffer-file-name))
            (all-buffer-files (ai-code--get-window-files))
-           (other-buffer-files (remove current-buffer-file-name all-buffer-files))
-           (sorted-files (cons current-buffer-file-name other-buffer-files)))
+           (other-buffer-files
+            (cl-remove-if (lambda (file)
+                            (or (string= file current-buffer-file-name)
+                                (ai-code--sensitive-context-file-p file)))
+                          all-buffer-files))
+           (sorted-files (if current-sensitive
+                             other-buffer-files
+                           (cons current-buffer-file-name other-buffer-files))))
       (if sorted-files
           (concat "\nFiles:\n" (mapconcat #'identity sorted-files "\n"))
         ""))))
