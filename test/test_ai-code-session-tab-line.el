@@ -10,6 +10,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'ai-code-session)
+(require 'ai-code-backends-infra)
 (require 'tab-line)
 
 (defvar ai-code-backends-infra--last-accessed-buffer)
@@ -82,6 +83,9 @@
           (should (equal (funcall tab-line-tabs-function) (list a b c))))
         (ai-code-session-unregister b)
         (with-current-buffer b (should-not tab-line-mode))
+        ;; Real sessions are unregistered on kill by infra's kill hook.
+        (ai-code-backends-infra--install-session-kill-hook
+         c nil "/tmp/ai-tab-main/" (buffer-name c) nil nil nil)
         (kill-buffer c)
         (with-current-buffer a
           (should-not tab-line-mode)
@@ -125,6 +129,23 @@
         (should (equal (window-edges panel) edges))
         (should (= (length (window-list)) count))
         (should (eq (window-buffer editor) original))))))
+
+(ert-deftest ai-code-test-tab-line-non-session-buffer-keeps-native-selection ()
+  "Selecting a non-session buffer from a session tab window stays native.
+Only AI session buffers are routed through the session window helper."
+  (ai-code-test-tab-line--with-sessions
+    (delete-other-windows)
+    (let* ((a (session "codex" "/tmp/ai-tab-main/" "feature"))
+           (_b (session "claude" "/tmp/ai-tab-main/" "feature"))
+           (plain (generate-new-buffer " *tab-test-plain*"))
+           (panel (display-buffer-in-side-window
+                   a '((side . right) (slot . 0)))))
+      (push plain buffers)
+      (cl-letf (((symbol-function 'ai-code-session-dashboard--replace-session-window)
+                 (lambda (&rest _)
+                   (ert-fail "Non-session buffers must not use the session helper"))))
+        (tab-line-select-tab-buffer plain panel)
+        (should (eq (window-buffer panel) plain))))))
 
 (ert-deftest ai-code-test-tab-line-opt-out-restores-existing-local-settings ()
   "Disabling the feature restores the user's previous tab-line settings."

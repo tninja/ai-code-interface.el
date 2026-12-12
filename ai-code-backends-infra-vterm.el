@@ -93,7 +93,8 @@ Guards against a lost end marker keeping output queued forever.")
 (defvar-local ai-code-backends-infra--vterm-applied-window-size nil
   "Window size (WIDTH . HEIGHT) last applied to the vterm terminal.")
 (defvar-local ai-code-backends-infra--vterm-applied-tab-line-height nil
-  "Tab-line height in lines when the last vterm window size was applied.")
+  "Tab-line height when the last vterm window size was applied.
+The value comes from `ai-code-backends-infra--vterm-tab-line-height'.")
 (defvar-local ai-code-backends-infra--vterm-initial-sync-pending nil
   "Non-nil until the session's initial terminal size sync completes.
 New vterm sessions are created inside `save-window-excursion' using the
@@ -364,7 +365,10 @@ in place.  Other buffers redraw untouched."
        (lambda () (funcall orig-fun buffer))))))
 
 (defun ai-code-backends-infra--vterm-tab-line-height (windows)
-  "Return the current tab-line height in lines for WINDOWS."
+  "Return the tab-line height of the first live window in WINDOWS.
+The height is in `window-tab-line-height' units (pixels; one per line on
+a text terminal).  Without a live window, return 1 or 0 from
+`tab-line-mode'.  Callers only compare values to detect a change."
   (if-let* ((window (cl-find-if #'window-live-p windows)))
       (window-tab-line-height window)
     (if (bound-and-true-p tab-line-mode) 1 0)))
@@ -372,8 +376,9 @@ in place.  Other buffers redraw untouched."
 (defun ai-code-backends-infra--vterm-height-jitter-p (size &optional tab-line-height)
   "Return non-nil when SIZE moves the terminal height by one row only.
 SIZE is the (WIDTH . HEIGHT) window size wanted for the terminal.
-TAB-LINE-HEIGHT, when non-nil, is the window's current tab-line height in
-lines; a change in tab-line visibility is a permanent height change rather
+TAB-LINE-HEIGHT, when non-nil, is the window's current tab-line height
+from `ai-code-backends-infra--vterm-tab-line-height'; a change in tab-line
+visibility is a permanent height change rather
 than transient mode-line or echo-area jitter.  Mode-line or echo-area height
 changes make a window gain or lose a single line, and resizing the terminal
 for that sends SIGWINCH, which makes the CLI repaint its whole screen."

@@ -190,10 +190,7 @@ describe the session.  ID is optional and mainly useful when restoring state."
       (puthash (ai-code-session-id session) session ai-code-session--sessions))
     (when (and (buffer-live-p old-buffer) (not (eq old-buffer buffer)))
       (with-current-buffer old-buffer
-        (remove-hook 'kill-buffer-hook #'ai-code-session-tab-line--on-kill t)
         (ai-code-session-tab-line--restore)))
-    (with-current-buffer buffer
-      (add-hook 'kill-buffer-hook #'ai-code-session-tab-line--on-kill nil t))
     (when (or changed
               (not (eq old-buffer buffer))
               (plist-member metadata :branch))
@@ -208,7 +205,6 @@ describe the session.  ID is optional and mainly useful when restoring state."
     (remhash (ai-code-session-id session) ai-code-session--sessions)
     (when (buffer-live-p (ai-code-session-buffer session))
       (with-current-buffer (ai-code-session-buffer session)
-        (remove-hook 'kill-buffer-hook #'ai-code-session-tab-line--on-kill t)
         (ai-code-session-tab-line--restore)))
     (unless ai-code-session--in-refresh
       (ai-code-session-tab-line--sync))
@@ -1323,10 +1319,6 @@ Preserve ordinary tab-line settings when the feature is not needed."
             (ai-code-session-tab-line--restore)))))
     (force-mode-line-update t)))
 
-(defun ai-code-session-tab-line--on-kill ()
-  "Remove the killed session buffer from the registry."
-  (ai-code-session-unregister (current-buffer)))
-
 (defun ai-code-session-tab-line--active-p (window)
   "Return non-nil if WINDOW displays AI Code session tabs."
   (and (window-live-p window)
@@ -1348,9 +1340,12 @@ Do not visit another frame tab, change the editor, or resize the layout."
 
 (defun ai-code-session-tab-line--select-advice (original buffer &optional window)
   "Route native tab selection through the session window helper.
-ORIGINAL handles BUFFER and WINDOW unchanged outside session tabs."
+ORIGINAL handles BUFFER and WINDOW unchanged outside session tabs and
+for buffers that are not AI sessions.  A stale tab for a session that
+left this group is ignored by `ai-code-session-tab-line--select'."
   (let ((target (or window (selected-window))))
-    (if (ai-code-session-tab-line--active-p target)
+    (if (and (ai-code-session-tab-line--active-p target)
+             (ai-code-session-get buffer))
         (ai-code-session-tab-line--select target buffer)
       (funcall original buffer window))))
 
