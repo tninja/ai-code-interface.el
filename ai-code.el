@@ -279,6 +279,67 @@ ARG is the prefix argument."
     (ai-code--confirm-and-send "Edit checkpoint prompt: "
                                ai-code-session-checkpoint-prompt)))
 
+(defconst ai-code-harness-retro-prompt
+  (concat
+   "Retrospect recent friction, retries, or corrections from this session, task, or git diff, "
+   "and propose at most 1-3 small, high-leverage improvements to this repository's agent harness.\n"
+   "- Ground every proposal in observed evidence; if it was a one-off issue, say \"No harness change warranted\" and stop.\n"
+   "- Follow the enforcement ladder: (1) deterministic test, linter, checkdoc, CI gate, or hook first; "
+   "(2) compact on-demand SKILL.md (Trigger, Steps, Exit Criterion, Anti-Rationalization Excuse|Rebuttal, Gotchas) second; "
+   "(3) minimal root agent file rule (AGENTS.md/CLAUDE.md/GEMINI.md) last, recording only non-inferable commands, invariants, or pointers to canonical examples, and warning if the file is bloated (>60 dense rule lines or >200 lines).\n"
+   "- Also run harness GC: inspect existing agent/skill files for dead paths, obsolete commands, or rules already enforced by tests/linters, and propose deleting or trimming them.\n"
+   "- Do not modify any file on this turn. For each proposal, show observed evidence, target layer (test/check, skill, agent-file, or prune), and the exact proposed diff/snippet, "
+   "then ask which numbered proposal(s) I want applied.")
+  "Prompt sent by `ai-code-harness-retro'.")
+
+(defun ai-code--harness-retro-prompt ()
+  "Build the initial prompt for `ai-code-harness-retro'."
+  (let* ((region-text
+          (when (use-region-p)
+            (let ((text (string-trim
+                         (buffer-substring-no-properties (region-beginning)
+                                                         (region-end)))))
+              (unless (string-empty-p text) text))))
+         (org-context
+          (when (and (not region-text)
+                     (derived-mode-p 'org-mode)
+                     (stringp buffer-file-name))
+            (save-excursion
+              (when (ignore-errors (org-back-to-heading t) t)
+                (let* ((root (ai-code--git-root))
+                       (file (expand-file-name buffer-file-name))
+                       (display-file
+                        (if (and root
+                                 (file-in-directory-p
+                                  (file-truename file)
+                                  (file-name-as-directory (file-truename root))))
+                            (file-relative-name (file-truename file)
+                                                (file-truename root))
+                          file)))
+                  (format "Org task context: %S at line %d in @%s"
+                          (org-get-heading t t t t)
+                          (line-number-at-pos)
+                          display-file))))))
+         (repo-context (ai-code--format-repo-context-info)))
+    (concat
+     ai-code-harness-retro-prompt
+     (if region-text
+         (format "\n\nSelected focus:\n%s" region-text)
+       "")
+     (if org-context
+         (format "\n\n%s" org-context)
+       "")
+     (or repo-context ""))))
+
+;;;###autoload
+(defun ai-code-harness-retro ()
+  "Retrospect recent friction and propose minimal repo harness improvements.
+The first turn is read-only; applying edits requires explicit approval."
+  (interactive)
+  (ai-code-with-prompt-policy ()
+    (ai-code--confirm-and-send "Edit harness retrospective prompt: "
+                               (ai-code--harness-retro-prompt))))
+
 (defconst ai-code--handoff-or-checkpoint-choices
   '(("Agent handoff" . ai-code-agent-handoff)
     ("Session checkpoint" . ai-code-session-checkpoint))
@@ -314,6 +375,7 @@ which of the two commands to run."
     ("Verify branch / PR vs requirements" . ai-code-verify-current-work)
     ("Grow next step" . ai-code-grow-next-step)
     ("Handoff / checkpoint" . ai-code-agent-handoff-or-checkpoint)
+    ("Retrospect & improve harness" . ai-code-harness-retro)
     ("Generate deployment verification document" . ai-code-verify-generate-deployment-document)
     ;; DONE: Add a sub task: Generate verification document. Example document: /Users/kangtu/feldspar/dataeng-docs/docs/knowledge_base/analysis/xedge/rdar_189661427_cors_options_support_news_edge_v1_configs/verify.org
     ;; The command should ask user the directory to generate the document, the default filename is verify.org. Test cases can came from (and / or) the current task file, context of ai coding session, or user provided document list (it might ask user to provide, enter to bypass), as optional.
