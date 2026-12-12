@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="690" viewBox="0 0 1200 690">
+<title>Task-scoped AI session tabs — proposed Emacs layout</title>
+<desc>Two editor windows above a full-width session dashboard. The right window has three tabs for Codex, Claude, and Pi, all attached to issue-667.org.</desc>
+<defs><style>
+text{font-family:monospace;fill:#d9e2f1;font-size:16px} .small{font-size:13px} .muted{fill:#a1adbf} .green{fill:#8fd5a6} .blue{fill:#9dbcf7} .violet{fill:#c7a2ec} .bold{font-weight:bold} .head{font-size:18px;font-weight:bold} .callout{font-size:14px;fill:#b8c9e5}
+</style></defs>
+<rect width="1200" height="690" rx="12" fill="#171b23"/>
+<rect x="14" y="12" width="1172" height="35" rx="7" fill="#292f3b"/>
+<circle cx="32" cy="29" r="5" fill="#e58a8a"/><circle cx="49" cy="29" r="5" fill="#e7c479"/><circle cx="66" cy="29" r="5" fill="#8fd5a6"/>
+<text x="600" y="34" text-anchor="middle" class="small">Emacs — proposed UI mockup</text>
+<rect x="14" y="48" width="1172" height="42" fill="#252a35"/>
+<rect x="23" y="55" width="230" height="31" rx="4" fill="#3c465a"/>
+<text x="36" y="76" class="bold">ai-code-interface.el</text>
+<text x="274" y="76" class="muted">games-for-kids</text><text x="454" y="76" class="muted">Work</text><text x="525" y="76" class="muted">+</text>
+<rect x="14" y="90" width="512" height="395" fill="#1e2430"/>
+<rect x="528" y="90" width="658" height="395" fill="#1b202a"/>
+<rect x="14" y="90" width="512" height="39" fill="#2c3442"/>
+<text x="31" y="115" class="bold">issue-667.org</text>
+<rect x="528" y="90" width="658" height="39" fill="#293341"/>
+<rect x="537" y="95" width="180" height="34" rx="4" fill="#1b202a"/>
+<rect x="537" y="126" width="180" height="3" fill="#8fd5a6"/>
+<text x="549" y="117" class="green bold">Codex: impl</text>
+<text x="739" y="117" class="muted">Claude: review</text>
+<text x="945" y="117" class="muted">Pi: verify</text>
+<rect x="530" y="91" width="655" height="39" rx="4" fill="none" stroke="#8fd5a6" stroke-width="1.5"/>
+<text x="32" y="166" class="violet head">* TODO Improve dashboard</text>
+<text x="32" y="208" class="blue bold">** Requirements</text>
+<text x="32" y="240">- Implement the feature</text>
+<text x="32" y="269">- Review the changes</text>
+<text x="32" y="298">- Verify the tests</text>
+<text x="32" y="351" class="blue bold">** AI Implementation Summary</text>
+<text x="32" y="382" class="muted">Implementation in progress...</text>
+<text x="548" y="163" class="head">Codex CLI</text>
+<text x="548" y="201" class="muted">Implementing dashboard changes...</text>
+<text x="548" y="244" class="green">✓ Added regression tests</text>
+<text x="548" y="274" class="blue">› Running unit tests</text>
+<text x="548" y="321">❯</text><rect x="573" y="305" width="9" height="18" fill="#8fd5a6"/>
+<rect x="548" y="379" width="608" height="57" rx="6" fill="#23372f" stroke="#426851"/>
+<text x="563" y="402" class="green bold small">Same task file → three session tabs</text>
+<text x="563" y="422" class="small">Click a tab to switch agents without changing the layout.</text>
+<rect x="14" y="455" width="512" height="30" fill="#323b4b"/>
+<rect x="528" y="455" width="658" height="30" fill="#323b4b"/>
+<text x="27" y="475" class="small">Org  issue-667.org</text>
+<text x="541" y="475" class="small">AI session  Codex: impl</text>
+<rect x="14" y="488" width="1172" height="170" fill="#212835"/>
+<rect x="14" y="488" width="1172" height="33" fill="#303a4a"/>
+<text x="31" y="510" class="bold">Session Dashboard — Task: issue-667.org</text>
+<text x="31" y="541" class="small muted">AGENT</text><text x="300" y="541" class="small muted">LABEL</text><text x="540" y="541" class="small muted">STATUS</text><text x="778" y="541" class="small muted">TASK FILE</text>
+<rect x="21" y="550" width="1158" height="27" rx="3" fill="#364456"/>
+<text x="31" y="569" class="bold">Codex</text><text x="300" y="569">impl</text><text x="540" y="569" class="green">Running</text><text x="778" y="569">issue-667.org</text>
+<text x="31" y="602">Claude</text><text x="300" y="602">review</text><text x="540" y="602" class="muted">Idle</text><text x="778" y="602">issue-667.org</text>
+<text x="31" y="635">Pi</text><text x="300" y="635">verify</text><text x="540" y="635" class="green">Ready</text><text x="778" y="635">issue-667.org</text>
+<text x="600" y="678" text-anchor="middle" class="callout">Concept only · The dashboard remains optional; the task tabs work independently.</text>
+</svg>
