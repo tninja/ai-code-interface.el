@@ -472,6 +472,79 @@
      (equal inserted-prompt
             "Please stop and output a CHECKPOINT:\n- Goal\n- Files changed\n- Current hypothesis\n- Tests/build result\n- Blockers\n- Recommended next action\nDo not continue editing after this checkpoint"))))
 
+(ert-deftest ai-code-test-harness-retro-sends-read-only-enforcement-prompt ()
+  "Test that harness retro sends the read-only enforcement and GC prompt."
+  (let (inserted-prompt)
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (_prompt initial)
+                 initial))
+              ((symbol-function 'ai-code--format-repo-context-info)
+               (lambda () nil))
+              ((symbol-function 'ai-code--insert-prompt)
+               (lambda (prompt)
+                 (setq inserted-prompt prompt))))
+      (with-temp-buffer
+        (ai-code-harness-retro)))
+    (should (equal inserted-prompt ai-code-harness-retro-prompt))
+    (should (string-match-p "No harness change warranted" inserted-prompt))
+    (should (string-match-p "enforcement ladder" inserted-prompt))
+    (should (string-match-p "harness GC" inserted-prompt))
+    (should (string-match-p "Do not modify any file on this turn" inserted-prompt))))
+
+(ert-deftest ai-code-test-harness-retro-includes-selected-region-and-repo-context ()
+  "Test that harness retro appends active region focus and stored repo context."
+  (let (inserted-prompt)
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (_prompt initial)
+                 initial))
+              ((symbol-function 'ai-code--format-repo-context-info)
+               (lambda () "\nStored repository context:\n  - AGENTS.md"))
+              ((symbol-function 'ai-code--insert-prompt)
+               (lambda (prompt)
+                 (setq inserted-prompt prompt))))
+      (with-temp-buffer
+        (insert "Cannot open load file: magit\n")
+        (let ((transient-mark-mode t))
+          (push-mark (point-min) t t)
+          (goto-char (point-max))
+          (ai-code-harness-retro))))
+    (should (string-match-p "Selected focus:\nCannot open load file: magit"
+                            inserted-prompt))
+    (should (string-match-p "Stored repository context:\n  - AGENTS\\.md"
+                            inserted-prompt))))
+
+(ert-deftest ai-code-test-harness-retro-includes-org-task-context ()
+  "Test that harness retro includes saved Org headline context when no region is active."
+  (let* ((dir (file-name-as-directory
+               (file-truename (make-temp-file "ai-code-retro-org-" t))))
+         (file (expand-file-name "task.org" dir))
+         buffer inserted-prompt)
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert "* TODO Fix flaky test\nDetails here.\n"))
+          (setq buffer (find-file-noselect file))
+          (with-current-buffer buffer
+            (org-mode)
+            (goto-char (point-min))
+            (forward-line 1)
+            (cl-letf (((symbol-function 'ai-code--git-root)
+                       (lambda (&optional _dir) dir))
+                      ((symbol-function 'ai-code--format-repo-context-info)
+                       (lambda () nil))
+                      ((symbol-function 'read-string)
+                       (lambda (_prompt initial)
+                         initial))
+                      ((symbol-function 'ai-code--insert-prompt)
+                       (lambda (prompt)
+                         (setq inserted-prompt prompt))))
+              (ai-code-harness-retro))
+            (should-not (buffer-modified-p))))
+      (when (buffer-live-p buffer) (kill-buffer buffer))
+      (delete-directory dir t))
+    (should (string-match-p "Org task context: \"Fix flaky test\" at line 1 in @task\\.org"
+                            inserted-prompt))))
+
 (ert-deftest ai-code-test-cli-resume-with-session-checkpoint-delegates-to-resume ()
   "Test that resume delegates to `ai-code-cli-resume`."
   (let (resume-arg)
@@ -562,7 +635,9 @@
                   ("Verify branch / PR vs requirements"
                    . ai-code-verify-current-work)
                   ("Handoff / checkpoint"
-                   . ai-code-agent-handoff-or-checkpoint)))
+                   . ai-code-agent-handoff-or-checkpoint)
+                  ("Retrospect & improve harness"
+                   . ai-code-harness-retro)))
     (let (called)
       (cl-letf (((symbol-function 'completing-read)
                  (lambda (&rest _args) (car case)))
@@ -575,7 +650,10 @@
                    (setq called 'ai-code-verify-current-work)))
                 ((symbol-function 'ai-code-agent-handoff-or-checkpoint)
                  (lambda (&optional _arg) (interactive "P")
-                   (setq called 'ai-code-agent-handoff-or-checkpoint))))
+                   (setq called 'ai-code-agent-handoff-or-checkpoint)))
+                ((symbol-function 'ai-code-harness-retro)
+                 (lambda () (interactive)
+                   (setq called 'ai-code-harness-retro))))
         (ai-code-task-file-action))
       (should (eq called (cdr case))))))
 
