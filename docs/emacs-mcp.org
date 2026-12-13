@@ -1,0 +1,133 @@
+* Built-in Emacs MCP tools
+
+[[file:../README.org][AI Code Interface]]
+
+The Emacs MCP server gives a connected agent access to editor context,
+project files, and diagnostics. See [[file:./verification.org][testing and review]] for a diagnostics
+workflow. Arbitrary Lisp evaluation requires a separate opt-in.
+
+** Use It with an AI CLI
+
+Start a session with =C-c a a=. For =claude-code=, =codex=, =github-copilot-cli=,
+=open-interpreter=, =antigravity=, and =pi=, AI Code starts a local HTTP server,
+registers the project and buffer, and passes an MCP configuration to that
+session.
+
+Pi sessions load a per-launch temporary extension (=--extension=) that calls =pi.registerMcpServer= with the session token read from the child process environment. Each Pi instance gets its own token, session, and extension file, so several Pi sessions can use the Emacs tools independently. By default, =ai-code-mcp-agent-pi-exposure= uses ="codemode"= (which automatically enables Pi's =codemode= script runner for parallel tool batching and keeps large tool schemas out of every turn) while =ai-code-mcp-agent-pi-tool-exposure= keeps =diagnostics_baseline=, =get_diagnostics=, and =get_org_heading_context= directly declared; customize either option if you prefer full ="direct"= exposure. This requires a Pi build with built-in MCP support.
+
+Antigravity does not expand environment variables in MCP headers, so each Antigravity launch creates a private per-session temporary directory containing =.agents/mcp_config.json= (mode =0700=/=0600=) and passes it via =--add-dir=. Project workspaces stay untouched, multiple concurrent Antigravity sessions stay isolated with independent tokens and contexts, and temporary directories are removed on session exit or Emacs shutdown.
+
+If you disabled it before, enable it again with:
+
+#+begin_src emacs-lisp
+(setq ai-code-mcp-agent-enabled-backends
+      '(claude-code codex github-copilot-cli open-interpreter antigravity pi))
+#+end_src
+
+** Make Sure It Works
+
+1. Start a supported session from the file or project you want to work on.
+2. In the agent buffer, run =M-x ai-code-mcp-agent-show-buffer-status=. Check for =:backend=, =:session-id=, and a local =:server-url=.
+3. Ask the agent to call =project_info=, =imenu_list_symbols=, or =get_diagnostics=. Confirm it returns the expected project, symbols, or diagnostics.
+
+The status command shows the Emacs side of the connection. A successful
+tool call tests the connection from the agent.
+
+** Editor and project tools
+
+AI Code includes an Emacs MCP server with these built-in tools:
+- =project_info=: summarize the current project, active buffer, and file count
+- =editor_state=: inspect the prompt source buffer, point, mode, region, flags, and snapshot freshness (capture time, modification ticks, stale flag)
+- =visible_buffers=: list the buffers visible in the selected frame windows
+- =buffer_query=: read live buffer contents, optionally by line range or exact start/end line-and-display-column coordinates; optional =max_chars= truncates with a marker (old line-range calls remain supported)
+- =get_key_binding_info=: resolve a key sequence against active Emacs keymaps in a live buffer; report the effective binding and its map source without executing it
+- =get_diagnostics=: return Flycheck or Flymake diagnostics for one file or open project buffers
+- =get_project_files=: list regular files in the current project
+- =get_project_buffers=: list open buffers that belong to the current project
+- =imenu_list_symbols=: list useful symbols from a file via imenu
+- =get_org_heading_context=: read the current Org heading, TODO/properties/parents, raw original text and URLs (including Radar/Slack/GitHub/Splunk links), defaulting to the captured prompt origin (with a =snapshot_stale= flag after later edits); optional child headings and bounded output, with references taken from the full section
+- =xref_find_references=: find references to an identifier in project context
+- =xref_find_definitions_at_point=: find definitions at a file location
+- =treesit_info=: inspect tree-sitter node information for a file location
+
+** Debugging tools
+
+The tools in =ai-code-mcp-debug-tools.el= let an agent inspect a running
+Emacs session. They are enabled by default, except for =eval_elisp=.
+
+#+begin_src emacs-lisp
+(setq ai-code-mcp-debug-tools-enabled t)  ;; default
+;; (setq ai-code-mcp-debug-tools-enabled nil) ;; disable them
+#+end_src
+
+These tools add:
+- =get_variable_value=: return the printed value of an Emacs variable by name
+- =get_variable_binding_info=: inspect current and default bindings for an Emacs variable
+- =get_function_info=: inspect function metadata such as kind, aliasing, and advice state
+- =get_feature_load_state=: inspect whether an Emacs feature is loaded and where it comes from
+- =get_recent_messages=: return the latest lines from =*Messages*=
+- =get_buffer_runtime_state=: inspect a live buffer's major mode, buffer-local and global minor modes, Flymake/Flycheck activity, Eglot/LSP and tree-sitter status, plus an optional named hook's function names including inherited global entries (no hook execution)
+- =get_last_error_backtrace=: return the most recently recorded Emacs command error snapshot
+- =eval_elisp=: evaluate arbitrary Emacs Lisp with possible side effects in a chosen buffer context when explicitly enabled (no restrictions once enabled)
+
+The old =ai-code-mcp-editor-tools.el= module has been removed. Its live-editor read tools are now built in, while =eval_elisp= remains an explicit opt-in.
+
+To register =eval_elisp=:
+
+#+begin_src emacs-lisp
+(setq ai-code-mcp-debug-tools-enable-eval-elisp t)
+#+end_src
+
+Once enabled, =eval_elisp= can evaluate any Emacs Lisp form without restrictions. It takes =code= (a single top-level form), optional =buffer_name= or =file_path= for evaluation context, optional =capture_messages= to collect new =*Messages*= output, optional =include_backtrace= to include a backtrace on failure, and optional =timeout_ms=. This is useful for letting the AI apply fixes by evaluating modified function definitions directly.
+
+In a Codex CLI session
+
+[[file:../emacs_mcp_tools.png]]
+
+See [[file:./emacs-mcp-use-cases.org][MCP use cases]] and [[file:./emacs-package-cleanup-with-ai-agent.org][cleaning up unused packages]].
+
+** Configure other MCP servers
+
+Use =C-c a g= to open the current CLI configuration. Examples include the following servers.
+
+- [[https://github.com/github/github-mcp-server][Github MCP]]
+- [[https://github.com/sooperset/mcp-atlassian][Atlassian MCP]]
+- [[https://github.com/crystaldba/postgres-mcp][Postgresql MCP]] / Sqlite MCP
+- [[https://github.com/docker/mcp-gateway][Docker]] / [[https://github.com/containers/kubernetes-mcp-server][Kubernetes]] MCP
+
+- Use =C-c a P= (=Migrate MCPs/plugins from agent=) to choose another AI coding agent as the source and ask the current project's agent to migrate MCP servers, plugins, and related skills. Review the editable prompt before sending; the agent checks both configurations and asks approval before making changes. Existing settings are preserved, and credentials are not copied automatically.
+
+** Add a New MCP Tool
+
+Register a function before starting the session. Evaluate the final form to check the tool list. Restart
+existing sessions and ask the agent to call =current_buffer_name=.
+
+#+begin_src emacs-lisp
+(require 'ai-code-mcp-server)
+
+(defun ai-code-mcp-current-buffer-name ()
+  "Return the buffer name for the active MCP session."
+  (buffer-name (current-buffer)))
+
+(ai-code-mcp-make-tool
+ :function #'ai-code-mcp-current-buffer-name
+ :name "current_buffer_name"
+ :description "Return the current Emacs buffer name."
+ :args nil)
+
+(ai-code-mcp-dispatch "tools/list")
+#+end_src
+
+** Use the MCP Core Directly from Elisp
+
+If you want to use the MCP core without an AI CLI, you can still call it directly:
+
+#+begin_src emacs-lisp
+(require 'ai-code-mcp-server)
+(ai-code-mcp-builtins-setup)
+(ai-code-mcp-dispatch "tools/list")
+#+end_src
+
+To expose your own Emacs function as a tool, use =ai-code-mcp-make-tool=.
+
+- Design background: Birgitta Böckeler, [[https://martinfowler.com/articles/exploring-gen-ai/context-engineering-coding-agents.html][Context Engineering for Coding Agents]] (2026-02-05), published on martinfowler.com; relevant to the context curation tools above.
