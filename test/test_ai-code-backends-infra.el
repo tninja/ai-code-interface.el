@@ -734,6 +734,41 @@ The prefix argument should also force instance-name prompting."
       (when (file-directory-p root)
         (delete-directory root t)))))
 
+(ert-deftest test-ai-code-backends-infra-dim-sgr-extended-colors ()
+  "Treat palette indices and RGB components as data, even across state changes."
+  (should (equal (ai-code-backends-infra--normalize-dim-sgr
+                  "\e[48;2;22;39;0;2mtext" nil)
+                 '("\e[48;2;22;39;0;2;90mtext" . injected)))
+  (should (equal (ai-code-backends-infra--normalize-dim-sgr
+                  "\e[38;5;2mtext\e[22m" 'injected)
+                 '("\e[38;5;2mtext\e[22m" . explicit)))
+  (should (equal (ai-code-backends-infra--normalize-dim-sgr
+                  "\e[39;2mtext\e[22m" 'explicit)
+                 '("\e[39;2;90mtext\e[22;39m"))))
+
+(ert-deftest test-ai-code-backends-infra-dim-sgr-keeps-backend-state-separate ()
+  "Keep injected gray and explicit foregrounds independent across backends."
+  (with-temp-buffer
+    (should (equal (ai-code-backends-infra-ghostel--normalize-dim-sgr "\e[2m")
+                   "\e[2;90m"))
+    (should (equal (ai-code-backends-infra--vterm-normalize-dim-sgr "\e[31m")
+                   "\e[31m"))
+    (should (equal (ai-code-backends-infra-ghostel--normalize-dim-sgr nil) ""))
+    (should (equal (ai-code-backends-infra-ghostel--normalize-dim-sgr "\e[22m")
+                   "\e[22;39m"))
+    (should (equal (ai-code-backends-infra--vterm-normalize-dim-sgr "\e[2m")
+                   "\e[2m"))))
+
+(ert-deftest test-ai-code-backends-infra-dim-sgr-keeps-buffer-state-separate ()
+  "A fresh terminal buffer should never inherit an injected foreground."
+  (dolist (normalize '(ai-code-backends-infra-ghostel--normalize-dim-sgr
+                       ai-code-backends-infra--vterm-normalize-dim-sgr))
+    (with-temp-buffer
+      (should (equal (funcall normalize "\e[2m") "\e[2;90m"))
+      (with-temp-buffer
+        (should (equal (funcall normalize "\e[22m") "\e[22m")))
+      (should (equal (funcall normalize "\e[22m") "\e[22;39m")))))
+
 (ert-deftest test-ai-code-backends-infra-vterm-normalize-dim-sgr-uses-ansi-gray ()
   "SGR dim text without a foreground should use standard ANSI gray."
   (with-temp-buffer

@@ -9,6 +9,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'ai-code-backends-infra-sgr)
 (require 'ai-code-session-link)
 
 (defcustom ai-code-backends-infra-vterm-anti-flicker t
@@ -165,97 +166,14 @@ If PASTE is non-nil, send it as a pasted string."
   "Return the vterm resize handler."
   #'vterm--window-adjust-process-window-size)
 
-(defun ai-code-backends-infra--vterm-skip-sgr-color-params (codes)
-  "Skip extended SGR color parameters from CODES."
-  (pcase (car codes)
-    ("5" (nthcdr 2 codes))
-    ("2" (nthcdr 4 codes))
-    (_ (cdr codes))))
-
-(defun ai-code-backends-infra--vterm-sgr-code-number (code)
-  "Return the SGR number for CODE, treating an empty parameter as reset."
-  (string-to-number (if (string= code "") "0" code)))
-
-(defun ai-code-backends-infra--vterm-sgr-effect (codes)
-  "Return the final foreground and intensity effect of SGR CODES."
-  (let ((dim nil)
-        (normal nil)
-        (explicit-foreground nil)
-        (foreground-reset nil)
-        (foreground-state ai-code-backends-infra--vterm-foreground-state)
-        (remaining codes))
-    (while remaining
-      (let* ((code (pop remaining))
-             (number (ai-code-backends-infra--vterm-sgr-code-number code)))
-        (cond
-         ((= number 0)
-          (setq dim nil
-                normal t
-                foreground-reset t
-                foreground-state nil))
-         ((= number 2)
-          (setq dim t
-                normal nil))
-         ((= number 22)
-          (setq dim nil
-                normal t))
-         ((= number 39)
-          (setq foreground-reset t
-                foreground-state nil))
-         ((or (<= 30 number 37)
-              (<= 90 number 97))
-          (setq explicit-foreground t
-                foreground-state 'explicit))
-         ((= number 38)
-          (setq explicit-foreground t
-                foreground-state 'explicit)
-          (setq remaining
-                (ai-code-backends-infra--vterm-skip-sgr-color-params
-                 remaining)))
-         ((= number 48)
-          (setq remaining
-                (ai-code-backends-infra--vterm-skip-sgr-color-params
-                 remaining))))))
-    (list dim normal explicit-foreground foreground-reset foreground-state)))
-
 (defun ai-code-backends-infra--vterm-normalize-dim-sgr (input)
   "Render SGR dim text with the standard ANSI gray foreground in INPUT."
-  (let ((start 0)
-        (parts nil))
-    (while (string-match "\e\\[\\([0-9;]*\\)m" input start)
-      (let* ((match-beginning (match-beginning 0))
-             (match-end (match-end 0))
-             (sequence (match-string 0 input))
-             (params (match-string 1 input))
-             (codes (if (string= params "") '("0") (split-string params ";")))
-             (was-injected
-              (eq ai-code-backends-infra--vterm-foreground-state 'injected)))
-        (cl-destructuring-bind
-            (dim normal explicit-foreground foreground-reset foreground-state)
-            (ai-code-backends-infra--vterm-sgr-effect codes)
-          (push (substring input start match-beginning) parts)
-          (push
-           (cond
-            ((and dim (null foreground-state))
-             (setq ai-code-backends-infra--vterm-foreground-state 'injected
-                   ai-code-backends-infra--vterm-dim-foreground-active t)
-             (format "\e[%sm" (mapconcat #'identity (append codes '("90")) ";")))
-            ((and normal
-                  was-injected
-                  (not foreground-reset)
-                  (not explicit-foreground))
-             (setq ai-code-backends-infra--vterm-foreground-state nil
-                   ai-code-backends-infra--vterm-dim-foreground-active nil)
-             (format "\e[%sm" (mapconcat #'identity (append codes '("39")) ";")))
-            (t
-             (setq ai-code-backends-infra--vterm-foreground-state foreground-state
-                   ai-code-backends-infra--vterm-dim-foreground-active
-                   (eq foreground-state 'injected))
-             sequence))
-           parts)
-          (setq start match-end))))
-    (push (substring input start) parts)
-    (apply #'concat (nreverse parts))))
+  (pcase-let ((`(,text . ,state)
+               (ai-code-backends-infra--normalize-dim-sgr
+                input ai-code-backends-infra--vterm-foreground-state)))
+    (setq ai-code-backends-infra--vterm-foreground-state state
+          ai-code-backends-infra--vterm-dim-foreground-active (eq state 'injected))
+    text))
 
 (defun ai-code-backends-infra--vterm-notification-tracker (orig-fun process input)
   "Track vterm activity for notification purposes, then call ORIG-FUN.
