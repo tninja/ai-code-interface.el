@@ -9,6 +9,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'ai-code-backends-infra-sgr)
 (require 'ai-code-editor-viewport)
 (require 'ai-code-ghostel-image-preview)
 (require 'ai-code-session-link)
@@ -967,100 +968,14 @@ plain-link detection asynchronous so restoration runs first."
   (and (ai-code-backends-infra-ghostel--redraw-output-p output)
        (ai-code-backends-infra-ghostel--animated-status-key output)))
 
-(defun ai-code-backends-infra-ghostel--skip-sgr-color-params (codes)
-  "Skip extended SGR color parameters from CODES."
-  (pcase (car codes)
-    ("5" (nthcdr 2 codes))
-    ("2" (nthcdr 4 codes))
-    (_ (cdr codes))))
-
-(defun ai-code-backends-infra-ghostel--sgr-code-number (code)
-  "Return the SGR number for CODE, treating an empty parameter as reset."
-  (string-to-number (if (string= code "") "0" code)))
-
-(defun ai-code-backends-infra-ghostel--sgr-effect (codes)
-  "Return the final foreground and intensity effect of SGR CODES."
-  (let ((dim nil)
-        (normal nil)
-        (explicit-foreground nil)
-        (foreground-reset nil)
-        (foreground-state ai-code-backends-infra-ghostel--foreground-state)
-        (remaining codes))
-    (while remaining
-      (let* ((code (pop remaining))
-             (number (ai-code-backends-infra-ghostel--sgr-code-number code)))
-        (cond
-         ((= number 0)
-          (setq dim nil
-                normal t
-                foreground-reset t
-                foreground-state nil))
-         ((= number 2)
-          (setq dim t
-                normal nil))
-         ((= number 22)
-          (setq dim nil
-                normal t))
-         ((= number 39)
-          (setq foreground-reset t
-                foreground-state nil))
-         ((or (<= 30 number 37)
-              (<= 90 number 97))
-          (setq explicit-foreground t
-                foreground-state 'explicit))
-         ((= number 38)
-          (setq explicit-foreground t
-                foreground-state 'explicit)
-          (setq remaining
-                (ai-code-backends-infra-ghostel--skip-sgr-color-params
-                 remaining)))
-         ((= number 48)
-          (setq remaining
-                (ai-code-backends-infra-ghostel--skip-sgr-color-params
-                 remaining))))))
-    (list dim normal explicit-foreground foreground-reset foreground-state)))
-
 (defun ai-code-backends-infra-ghostel--normalize-dim-sgr (output)
   "Render SGR dim text with the standard ANSI gray foreground in OUTPUT."
-  (let ((start 0)
-        (parts nil)
-        (output (or output "")))
-    (while (string-match "\e\\[\\([0-9;]*\\)m" output start)
-      (let* ((match-beginning (match-beginning 0))
-             (match-end (match-end 0))
-             (sequence (match-string 0 output))
-             (params (match-string 1 output))
-             (codes (if (string= params "") '("0") (split-string params ";")))
-             (was-injected
-              (eq ai-code-backends-infra-ghostel--foreground-state
-                  'injected)))
-        (cl-destructuring-bind
-            (dim normal explicit-foreground foreground-reset foreground-state)
-            (ai-code-backends-infra-ghostel--sgr-effect codes)
-          (push (substring output start match-beginning) parts)
-          (push
-           (cond
-            ((and dim (null foreground-state))
-             (setq ai-code-backends-infra-ghostel--foreground-state 'injected
-                   ai-code-backends-infra-ghostel--dim-foreground-active t)
-             (format "\e[%sm" (mapconcat #'identity (append codes '("90")) ";")))
-            ((and normal
-                  was-injected
-                  (not foreground-reset)
-                  (not explicit-foreground))
-             (setq ai-code-backends-infra-ghostel--foreground-state nil
-                   ai-code-backends-infra-ghostel--dim-foreground-active nil)
-             (format "\e[%sm" (mapconcat #'identity (append codes '("39")) ";")))
-            (t
-             (setq ai-code-backends-infra-ghostel--foreground-state
-                   foreground-state
-                   ai-code-backends-infra-ghostel--dim-foreground-active
-                   (eq foreground-state 'injected))
-             sequence))
-           parts)
-          (setq start match-end))))
-    (push (substring output start) parts)
-    (apply #'concat (nreverse parts))))
+  (pcase-let ((`(,text . ,state)
+               (ai-code-backends-infra--normalize-dim-sgr
+                (or output "") ai-code-backends-infra-ghostel--foreground-state)))
+    (setq ai-code-backends-infra-ghostel--foreground-state state
+          ai-code-backends-infra-ghostel--dim-foreground-active (eq state 'injected))
+    text))
 
 (defun ai-code-backends-infra-ghostel--render-output
     (buffer orig-filter process output)
