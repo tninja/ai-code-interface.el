@@ -97,7 +97,7 @@ Enable installation of packages from MELPA by adding an entry to package-archive
     ;; Optional: Use vterm or eat instead of the default Ghostel terminal.
     ;; (setq ai-code-backends-infra-terminal-backend 'vterm) ;; or 'eat
     ;; For external backends such as agent-shell, claude-code-ide.el and claude-code.el, check their own config.
-    ;; Optional: Badge tab-bar tabs that show AI sessions with their state (○ idle, ◐ working, ✓ done unseen, ? needs input)
+    ;; Optional: Show AI session status on window tabs and the tab bar (○ idle, ◐ working, ✓ done unseen, ? needs input)
     ;; (ai-code-session-attention-mode 1)
     ;; Optional: Disable @ file completion in comments and AI sessions
     ;; (ai-code-prompt-filepath-completion-mode -1)
@@ -592,7 +592,7 @@ When working with multiple AI sessions, it can be useful to receive desktop noti
 
 *** Sessions Needing Attention
 
-When several AI sessions run in parallel, `ai-code-session-attention-mode` badges every tab-bar tab that shows an AI session, for every AI coding CLI backend, so you can tell AI tabs apart and see their state at a glance:
+Enable =ai-code-session-attention-mode= to see each session's status on its window tab, even when the Emacs tab bar is hidden. For example, =◐ Codex= and =? Claude= mean Codex is working and Claude needs your input.
 
 #+begin_src emacs-lisp
 (ai-code-session-attention-mode 1)
@@ -605,9 +605,11 @@ When several AI sessions run in parallel, `ai-code-session-attention-mode` badge
 | =✓= | done unseen | The session finished while you were not looking at it |
 | =?= | needs input | The session waits for you, for example a permission prompt |
 
+[[file:./session_tab_line_badges.png]]
+
 [[file:./tab_bar_session_badges.png]]
 
-- Circles are ambient status; =✓= and =?= mean it is your turn. A tab with several sessions shows the most important badge: =?=, then =✓=, then =◐=, then =○=.
+- Circles are ambient status; =✓= and =?= mean it is your turn. A tab on the Emacs tab bar showing several sessions displays the most important badge: =?=, then =✓=, then =◐=, then =○=.
 - Showing a session in a window clears =✓= and =?=. Other tabs get no badge.
 - The session dashboard (`C-c a Z`) shows the same states in its Status column, plus =stopped= when the process has exited.
 - "Working" and "done" use the terminal output and idle check (`ai-code-backends-infra-idle-delay`), so typing in a session briefly shows =◐=. "Needs input" needs a terminal that reports program status, currently the Ghostel backend.

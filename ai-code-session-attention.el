@@ -4,7 +4,7 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 ;;; Commentary:
-;; Badge every tab-bar tab that shows an AI session with the session's
+;; Badge session window tabs and AI tabs in the tab bar with the session's
 ;; state: idle, working, finished while hidden, or waiting for input.
 ;; Signals come from the terminal layer, so this works for every AI coding
 ;; CLI backend.  The session dashboard shows the same state.
@@ -71,7 +71,7 @@ Symbols mark states that need the user; circles are ambient status.")
   (ai-code-session-attention--redraw))
 
 (defun ai-code-session-attention--redraw ()
-  "Redraw the tab bar badges when `ai-code-session-attention-mode' is on.
+  "Redraw tab badges when `ai-code-session-attention-mode' is on.
 Without the mode nothing shows the state, and a global mode-line redraw
 can change mode-line heights, resizing terminal windows and making AI
 CLIs repaint their whole screen."
@@ -157,6 +157,13 @@ working: the question was answered or dismissed."
   (pcase-let ((`(,_ ,text ,face) (assq state ai-code-session-attention--markers)))
     (propertize text 'face face)))
 
+(defun ai-code-session-attention--session-marker (session)
+  "Return the badge for SESSION on its window tab."
+  (let ((marker (ai-code-session-attention--marker
+                 (ai-code-session-attention--display-state session))))
+    ;; Native tab-line formatting replaces the name's face.
+    (propertize marker 'ai-code-badge-face (get-text-property 0 'face marker))))
+
 (defun ai-code-session-attention--tab-has-buffer-p (tab buffer)
   "Return non-nil when TAB shows BUFFER."
   (if (eq (car tab) 'current-tab)
@@ -190,7 +197,7 @@ working: the question was answered or dismissed."
 
 ;;;###autoload
 (define-minor-mode ai-code-session-attention-mode
-  "Badge tab-bar tabs that show AI sessions with the session state.
+  "Show session state on window tabs and in the tab bar.
 ○ idle, ◐ working, ✓ finished while hidden, ? waiting for input.
 Showing a session clears ✓ and ?."
   :global t
