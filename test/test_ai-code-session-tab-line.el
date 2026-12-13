@@ -23,6 +23,7 @@
          (ai-code-session--project-root-cache (make-hash-table :test 'equal))
          (ai-code-session--next-id 0)
          (ai-code-session-tab-line-enabled t)
+         (ai-code-session-attention-mode nil)
          (ai-code-backends-infra--last-accessed-buffer nil)
          (buffers nil))
      (save-window-excursion

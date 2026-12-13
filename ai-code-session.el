@@ -1268,7 +1268,8 @@ Do not query Git or refresh the dashboard during redisplay."
       (let ((backend (ai-code-session-dashboard--backend-label
                       (ai-code-session-backend session)))
             (label (ai-code-session-dashboard--instance-label session)))
-        (concat (when (bound-and-true-p ai-code-session-attention-mode)
+        (concat (when (and (bound-and-true-p ai-code-session-attention-mode)
+                           (fboundp 'ai-code-session-attention--session-marker))
                   (concat (ai-code-session-attention--session-marker session) " "))
                 backend
                 (unless (string-empty-p label) (concat ": " label))))

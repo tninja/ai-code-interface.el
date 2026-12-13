@@ -605,6 +605,8 @@ Enable =ai-code-session-attention-mode= to see each session's status on its wind
 | =✓= | done unseen | The session finished while you were not looking at it |
 | =?= | needs input | The session waits for you, for example a permission prompt |
 
+[[file:./session_tab_line_badges.png]]
+
 [[file:./tab_bar_session_badges.png]]
 
 - Circles are ambient status; =✓= and =?= mean it is your turn. A tab on the Emacs tab bar showing several sessions displays the most important badge: =?=, then =✓=, then =◐=, then =○=.
