@@ -47,7 +47,7 @@ adapts [[https://github.com/mattpocock/skills/tree/main/skills/engineering/grill
 
 Start with the current function or selection. Add context only where it helps the agent answer your question.
 
-- Automatic file and window context: prompts can include the current file and other visible files (=ai-code--get-context-files-string=), so the AI sees related code without manual copying.
+- Automatic file and window context: prompts can include the current file and other visible files (=ai-code--get-context-files-string=), so the AI sees related code without manual copying. Paths of other visible files that look sensitive (such as =.env*=, =.authinfo*=, =*.pem=, =*.key=, and credential/secret data files, excluding templates like =.env.example=) are omitted from that list via =ai-code-context-sensitive-file-regexps= (set to =nil= to disable). This only filters the visible-file path list: the current file, a selected region, and explicitly sent files are still included.
 - Function or region scoping: most actions capture the current function or active region, keeping requests focused (e.g., =ai-code-code-change=, =ai-code-implement-todo=, =ai-code-ask-question=).
 - Tree-sitter semantic scope: when the current buffer has an active Tree-sitter parser, prompts carry structural context derived from the real syntax tree instead of just a function name. A prompt for a method now includes its enclosing type, both declaration headers, and the function's line range:
 

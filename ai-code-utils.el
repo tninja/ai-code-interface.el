@@ -217,41 +217,39 @@ are exempt.  Set to nil to disable automatic filtering."
                     ai-code-context-sensitive-file-regexps)))))
 
 (defun ai-code--get-window-files ()
-  "Get a list of unique non-sensitive file paths from all visible windows."
-  (let ((files nil)
+  "Get a list of unique non-sensitive file paths from all visible windows.
+Report omitted sensitive files, except the current buffer's file, which
+callers already include explicitly."
+  (let ((current-file buffer-file-name)
+        (files nil)
         (skipped nil))
     (dolist (window (window-list))
       (let* ((buffer (window-buffer window))
              (file (and buffer (buffer-file-name buffer))))
         (when file
-          (if (ai-code--sensitive-context-file-p file)
-              (cl-pushnew (file-name-nondirectory
-                           (replace-regexp-in-string "\\\\" "/" file))
-                          skipped :test #'string=)
-            (cl-pushnew file files :test #'string=)))))
+          (cond
+           ((not (ai-code--sensitive-context-file-p file))
+            (cl-pushnew file files :test #'string=))
+           ((not (equal file current-file))
+            (cl-pushnew (file-name-nondirectory
+                         (replace-regexp-in-string "\\\\" "/" file))
+                        skipped :test #'string=))))))
     (when skipped
-      (message "AI Code: skipped %d sensitive file(s) from context: %s"
+      (message "AI Code: omitted %d sensitive file path(s) from the visible-file list: %s"
                (length skipped)
                (mapconcat #'identity (nreverse skipped) ", ")))
     files))
 
 (defun ai-code--get-context-files-string ()
-  "Get a string of non-sensitive files in visible windows for context.
-The current buffer's file is first unless it is excluded as sensitive."
+  "Get a string of the current file and non-sensitive visible files.
+The current buffer's file is always first; prompts already name it
+explicitly, so it is not filtered here."
   (if (not buffer-file-name)
       ""
     (let* ((current-buffer-file-name buffer-file-name)
-           (current-sensitive
-            (ai-code--sensitive-context-file-p current-buffer-file-name))
            (all-buffer-files (ai-code--get-window-files))
-           (other-buffer-files
-            (cl-remove-if (lambda (file)
-                            (or (string= file current-buffer-file-name)
-                                (ai-code--sensitive-context-file-p file)))
-                          all-buffer-files))
-           (sorted-files (if current-sensitive
-                             other-buffer-files
-                           (cons current-buffer-file-name other-buffer-files))))
+           (other-buffer-files (remove current-buffer-file-name all-buffer-files))
+           (sorted-files (cons current-buffer-file-name other-buffer-files)))
       (if sorted-files
           (concat "\nFiles:\n" (mapconcat #'identity sorted-files "\n"))
         ""))))
