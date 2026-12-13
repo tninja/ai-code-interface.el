@@ -98,7 +98,7 @@ The package uses a pluggable backend system:
 - Reference PR #2 for GitHub Copilot CLI integration as an example
 - Add backend definition to `ai-code-backends.el`
 - Create backend-specific file if needed (e.g., `ai-code-github-copilot-cli.el`)
-- Update README.org with new backend information
+- Update `README.org` (backend table) and `docs/backends.org` with new backend information
 
 ### Adding New Features
 - Place in appropriate module (`ai-code-change.el`, `ai-code-agile.el`, etc.)
@@ -133,8 +133,8 @@ emacs -batch -l ert -l test_ai-code-change.el -l test_ai-code-prompt-mode.el -f 
 
 ## Documentation
 
-- Main documentation: `README.org` (Org-mode format)
-- Update README.org when adding features, backends, or changing workflows
+- Main documentation: `README.org` (concise front page) and topic guides under `docs/*.org` (Org-mode format)
+- Update `README.org` and the matching guide under `docs/*.org` when adding features, backends, or changing workflows
 - Include code examples in Emacs Lisp format
 - Use Org-mode formatting for links, code blocks, and sections
 
