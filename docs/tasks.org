@@ -1,0 +1,150 @@
+* Org tasks and handoffs
+
+[[file:../README.org][AI Code Interface]]
+
+Use =C-c a k= to create or open a task file (=ai-code-create-or-open-task-file=).
+New files default to =.ai.code.files/= and include the date, branch, backend,
+and headings for Task Description, Investigation, and Code Change.
+Save the original request, links, and expected behavior here so another
+session can check its work against them.
+
+- *Grow Next Step*: In an Org task headline, use =C-c a K= and choose =Grow next step= to discuss one independently useful, verifiable increment before optionally writing a child TODO. Inspiration: Steve Freeman and Nat Pryce, [[https://growing-object-oriented-software.com/][Growing Object-Oriented Software, Guided by Tests]]. The one-step discussion and value-first task workflow are this project's adaptation, not a reproduction of the book's full process.
+
+From the task, use =C-c a K= for [[file:./verification.org][branch, PR or independent verification]].
+Use [[file:./sessions.org][the dashboard]] to see which sessions are associated with the task.
+
+** Portable Agent Handoff via Task Files
+
+Choose =Handoff / checkpoint= under =C-c a K= (=ai-code-agent-handoff-or-checkpoint=).
+The action depends on where you invoke it.
+
+- In an Org task, place point in the body outside any handoff section to ask the agent to append a dated =Agent Handoff= section.
+- On any Org heading or inside a handoff section, load that subtree as context for the active session.
+- To load the whole task file, use =C-u M-x ai-code-agent-handoff= in the file.
+- In an AI session, request a session checkpoint (=ai-code-session-checkpoint=).
+- In another buffer, choose between a task handoff and a session checkpoint.
+
+A new handoff records the observed Git state, a machine-readable HEAD
+baseline, source links and dates, validation commands, relevant uncommitted
+work, and one concrete first action for the next session.
+
+** Pick Up an Interrupted Task
+
+Use =C-c a K= and select =Resume task briefing= (=ai-code-task-resume=) in an Org task file, or select a task
+from another buffer. Review the prompt; the agent appends a =Task Resume=
+subtree with progress, relevant Git changes, open questions and a next action.
+The prompt references the whole saved task file with =@file= and asks the agent
+to read every section, regardless of the selected region or narrowed Org view.
+
+- Preserve original context sources (Radar, Slack threads, PRs, GitHub links,
+  meeting notes and Splunk logs) first, with raw excerpts/signals, brief descriptions
+  and next-use hints. Prior AI summaries/handoffs are pointers to originals, not
+  evidence; do not recursively summarize them. Keep Splunk queries and time ranges.
+- Resume works without a prior handoff. Missing information and unread sources
+  stay explicit; external discussions are not automatically refreshed.
+- The agent writes only the task briefing and waits before tests or code changes.
+  These are prompt instructions, not enforced backend permissions.
+
+Select the complete subtree as context for the [[https://github.com/tninja/ai-code-interface.el/pull/541][Verify workflow]], or load it
+with =Handoff / checkpoint= under =C-c a K=. Use its references to revisit the original evidence.
+
+** Automatic Source Evidence in Opt-in Org Summaries
+
+When working from an Org task, answer =y= to the existing =Append result
+summary to current section?= question. The agent is instructed to carry
+useful references discovered during the work into that result-summary
+subheading automatically, so task history accumulates without another
+menu, manual evidence registration, or a separate SPEC.md graph.
+
+A new result subheading uses a short, plain-language title that states
+the conclusion (the new behavior, the answer, or the verdict), rather
+than a generic =Result Summary= heading or an activity such as
+"Investigated ...". The literal =AI= Org TODO keyword identifies
+AI-authored content, and the actual writing agent is an Org headline tag
+(such as =:CODEX:= or =:CLAUDE_CODE:=). The inactive timestamp is on the
+first line *below* the headline, using local time when the result is
+actually written, not when the prompt was sent. For example:
+
+#+begin_example
+,** AI User config now overrides project defaults :CODEX:
+[2026-11-10 Tue 06:41]
+
+- Changed merge ordering and checked regression cases
+#+end_example
+
+Other suitable titles include =Cache misses caused by per-request key salt=
+or =PR #537 meets 3 of 4 acceptance criteria=, when those outcomes
+are supported by the work. An unidentified agent uses =:UNKNOWN:=.
+No property drawer or generic =:AI_GENERATED:= tag is added.
+
+Org recognizes =AI= as a TODO keyword only if it appears in the
+user's =org-todo-keywords= configuration; otherwise it remains
+ordinary headline text. AI Code does not change =#+TODO:=, existing
+TODO states, or human-authored notes. The format is prompt-directed,
+not guaranteed by Emacs. Original source references still use the
+existing evidence instruction described below.
+
+The detailed headline, evidence and artifact rules live in
+=prompt/org-result-summary.v1.md=. When the summary is accepted, the
+prompt references that bundled file via =@path= instead of expanding
+the full guidance inline. The AI CLI must be able to read the installed
+package's =prompt/= directory; if the file is missing or unreadable,
+AI Code reports an error rather than quietly dropping these rules.
+
+Evidence from original requirements (Slack threads, Radar tickets,
+GitHub discussions, meeting notes), operational observations (Splunk
+queries, time ranges, logs), code/file locations and verification
+results is recorded with a concise explanation and original URL/ID/path.
+Human-authored decisions, raw observations and AI-generated inferences
+are clearly distinguished. Missing, unreadable or uncertain sources
+remain marked as such; an AI-generated summary is a navigation aid,
+not a replacement for the original human-authored source.
+
+The writeback guidance asks to add new material rather than duplicate
+references already present, preserving all original notes and prior
+summaries. No separate evidence UI, ID database, or automatic browsing
+of restricted sources is introduced. The behavior is opt-in and
+prompt-directed: choosing =n= makes no writeback request, and an
+agent-generated note is not itself proof that a source was verified.
+
+This borrows ThinkRail's [[https://github.com/JetBrains/thinkrail/tree/main/packages/spec-graph][Spec Graph]] emphasis on traceable relationships,
+but keeps Org task files as the single source of historical context.
+
+** Automatic Artifacts in Opt-in Org Summaries
+
+When working from an Org task, answer =y= to the existing =Append result
+summary to current section?= question. No separate artifact menu or
+manual registration is needed. The prompt asks the coding agent to append
+a concise result summary after finishing the work, including relevant
+artifacts it can confirm from the current task and actual Git state:
+
+- Modified files and the reason for each change (with file references).
+- Observed branch and HEAD commit SHA; task-specific commit hashes or PR
+  links, if independently confirmed. Staged/unstaged edits are labeled
+  separately from committed code.
+- Actual verification/test commands, results, CI or deployment evidence,
+  environment and date when known; outstanding checks and uncertainty.
+
+The agent must not assume that all repository changes belong to this
+task, invent hashes or tests, or present a dirty working tree as a
+reproducible revision. It adds artifacts *inside the same result-summary subheading* instead of creating a parallel metadata catalog. For tasks
+with no relevant code artifacts, it omits them. The agent receives these instructions in a prompt. Check the resulting
+note for completeness. Emacs leaves Git state unchanged when gathering
+artifacts.
+
+Relevant screenshots, images, charts and diagrams are retained as Org file
+links (displayable inline with =M-x org-toggle-inline-images=); tables use
+native Org table syntax and text diagrams use Org blocks. The agent prefers
+existing durable files, with links relative to the task file, and reports
+unavailable artifacts rather than inventing paths. Saving or copying an
+artifact requires permission from the task itself.
+
+This also applies to Verify's opt-in notes, but never authorizes code
+changes, extra artifact files, or writing notes before the verification
+discussion is complete. Verify may link existing files or include tables
+and text blocks in the note itself. Choosing =n= leaves the existing
+behavior and task contents unchanged.
+
+Inspired by ThinkRail's [[https://github.com/JetBrains/thinkrail/blob/main/packages/pi-todos/SPEC.md][pi-todos artifact model]] and
+[[https://github.com/JetBrains/thinkrail/blob/main/packages/server/src/todos/artifacts.ts][artifact tracking]], adapted to the already available Org result-summary
+workflow rather than adding a separate task-artifact interface.
