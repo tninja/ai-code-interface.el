@@ -9,9 +9,9 @@ See [[file:./backends.org][backend configuration]] to change agents.
 
 ** Session dashboard
 
-Press =C-c a Z= repeatedly to cycle through the current branch or worktree,
-the project across worktrees, all projects, and hidden. Unavailable scopes
-are skipped. You can also press =Z= in a session in Evil normal state.
+Press =C-c a Z= repeatedly to cycle through the current project across
+worktrees, all projects, and hidden. Without a project, it opens directly
+to all projects. You can also press =Z= in a session in Evil normal state.
 In the dashboard itself, =Z= cycles the visible scopes and =q= closes it.
 =M-x ai-code-session-dashboard= toggles the full dashboard.
 
@@ -33,9 +33,9 @@ window and the task file opens in an available editor window.
 
 The dashboard spans the frame above the default bottom transient menu.
 Quitting the menu leaves the dashboard open and preserves unrelated side
-windows. Headers and rows scroll horizontally together. Narrower scopes
-omit redundant columns. The global view adds state age, change size and
-the last prompt. Hover to preview it.
+windows. Headers and rows scroll horizontally together. The project view
+keeps the Branch and Task file columns. The global view shows all columns,
+including Repo, change size and the last prompt. Hover to preview it.
 
 Starting a session, sending a prompt, changing attention or task associations,
 and exiting a session refresh the dashboard automatically.
@@ -49,11 +49,11 @@ written. Reusing a label across backends requires confirmation. Labels
 must be unique within a backend. Explicit programmatic instance names and
 switches to existing sessions skip the prompt.
 
-From an Org task, the dashboard starts with its associated branch or worktree
-when available, falling back to the project or global view. The Task file
-column shows each association. Sending a prompt from a task file updates
-the recipient's association on success. Simply visiting a session leaves it
-unchanged. See [[file:./tasks.org][task files and handoffs]].
+From an Org task, the dashboard starts with its associated project when
+available, or opens directly to all projects. The Task file column shows
+each association. Sending a prompt from a task file updates the recipient's
+association on success. Simply visiting a session leaves it unchanged.
+See [[file:./tasks.org][task files and handoffs]].
 
 A task associated with a worktree uses that checkout for backend selection, behavior settings, and project session lookup, even when the task file is shared from the main repository. Shared task storage stays in the main repository.
 

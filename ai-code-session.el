@@ -491,16 +491,15 @@ It uses the same states as the tab-bar badge."
    ("Since" 6 t)
    ("Changes" 18 t)
    ("Last prompt" 60 nil)]
-  "Full dashboard columns; compact scopes select from these columns.")
+  "Full dashboard columns; the project scope selects from these columns.")
 
 (defvar-local ai-code-session-dashboard--scope 'global)
 (defvar-local ai-code-session-dashboard--context-data nil
-  "Plist with `:project', `:workspace' and `:branch' for the dashboard.")
+  "Plist with `:project' for filtering and `:workspace' for window selection.")
 
 (defun ai-code-session-dashboard--column-indices (scope)
   "Return the ordered column indices for SCOPE."
   (pcase scope
-    ('branch '(0 3 4 2 6 7))
     ('project '(0 3 4 5 2 6 7))
     (_ (number-sequence 0 (1- (length ai-code-session-dashboard--columns))))))
 
@@ -543,9 +542,6 @@ Use only stored session data; this is also used during tab-line redisplay."
 (defun ai-code-session-dashboard--matches-p (session scope context)
   "Return whether SESSION belongs to SCOPE for CONTEXT."
   (pcase scope
-    ('branch
-     (ai-code-session--matches-workspace-p
-      session (plist-get context :workspace) (plist-get context :branch)))
     ('project
      (when-let* ((project (plist-get context :project)))
        (equal project
@@ -1029,26 +1025,16 @@ side window."
                   (and (fboundp 'ai-code--session-project-root)
                        (ai-code-session--normalize-directory
                         (ai-code--session-project-root t)))))
-             (project (and workspace (ai-code-session--project-root workspace)))
-             (branch
-              (or (and workspace (ai-code-session--branch workspace))
-                  (and session
-                       (plist-get (ai-code-session-metadata session) :branch)))))
-        (list :project project
-              :workspace workspace
-              :branch branch)))))
+             (project (and workspace (ai-code-session--project-root workspace))))
+        (list :project project :workspace workspace)))))
 
 (defun ai-code-session-dashboard--available-scopes (context)
   "Return available visible scopes for CONTEXT in cycle order."
-  (let ((project (plist-get context :project))
-        (workspace (plist-get context :workspace)))
-    (append (and workspace '(branch))
-            (and project '(project))
-            '(global))))
+  (if (plist-get context :project) '(project global) '(global)))
 
 (defun ai-code-session-dashboard--next-scope (scope context &optional visible-only)
   "Return the scope after SCOPE for CONTEXT.
-Cycle order: `branch', `project', `global', then `hidden'.
+Cycle order: `project', `global', then `hidden'.
 When VISIBLE-ONLY is non-nil, wrap `global' to the first available scope."
   (let* ((scopes (ai-code-session-dashboard--available-scopes context))
          (tail (cdr (memq scope scopes))))
@@ -1078,20 +1064,9 @@ When LIGHTWEIGHT is non-nil, skip Git queries and keep window height fixed."
 
 (defun ai-code-session-dashboard--scope-label (scope context)
   "Return the mode-line scope label for SCOPE and CONTEXT."
-  (let* ((project (plist-get context :project))
-         (workspace (plist-get context :workspace))
-         (branch (plist-get context :branch))
-         (ws-name (and workspace
-                       (file-name-nondirectory (directory-file-name workspace)))))
-    (pcase scope
-      ('branch
-       (if (and project workspace (not (equal workspace project)))
-           (if branch
-               (format "Branch: %s (%s)" branch ws-name)
-             (format "Worktree: %s" ws-name))
-         (format "Branch: %s" (or branch ws-name ""))))
-      ('project (concat "Project: " (abbreviate-file-name project)))
-      (_ "All projects"))))
+  (if (eq scope 'project)
+      (concat "Project: " (abbreviate-file-name (plist-get context :project)))
+    "All projects"))
 
 (defun ai-code-session-dashboard--set-scope (scope context)
   "Render the dashboard for SCOPE and CONTEXT."
@@ -1120,7 +1095,7 @@ When LIGHTWEIGHT is non-nil, skip Git queries and keep window height fixed."
 
 (defun ai-code-session-dashboard--session-window (source context)
   "Find a visible AI session window on this frame for SOURCE and CONTEXT.
-Prefer SOURCE itself, then the same branch/worktree, then the same repo."
+Prefer SOURCE itself, then the same worktree, then the same repo."
   (let ((workspace (plist-get context :workspace))
         (project (plist-get context :project))
         (windows (cl-remove-if-not
@@ -1156,15 +1131,6 @@ Prefer SOURCE itself, then the same branch/worktree, then the same repo."
       (delete-window window)
     (quit-window nil window)))
 
-(defun ai-code-session-dashboard--same-context-p (old-scope context saved)
-  "Return non-nil when CONTEXT continues OLD-SCOPE from SAVED context."
-  (and (equal (plist-get context :project) (plist-get saved :project))
-       (pcase old-scope
-         ('branch
-          (and (equal (plist-get context :workspace) (plist-get saved :workspace))
-               (equal (plist-get context :branch) (plist-get saved :branch))))
-         (_ t))))
-
 ;;;###autoload
 (defun ai-code-session-dashboard ()
   "Toggle the AI session dashboard at the bottom of the frame."
@@ -1185,7 +1151,7 @@ Prefer SOURCE itself, then the same branch/worktree, then the same repo."
 
 ;;;###autoload
 (defun ai-code-cycle-session-dashboard ()
-  "Cycle the bottom session dashboard: branch, project, all, hidden.
+  "Cycle the bottom session dashboard: project, all, hidden.
 Skip unavailable scopes.  Inside the dashboard, cycle only visible scopes;
 use q to close it.  Keep focus in the original window, including when
 invoked as a non-exiting Transient suffix."
@@ -1210,7 +1176,7 @@ invoked as a non-exiting Transient suffix."
                     (ai-code-session-dashboard--context source)))
          (same-context
           (or in-dashboard
-              (ai-code-session-dashboard--same-context-p old-scope context saved)))
+              (equal (plist-get context :project) (plist-get saved :project))))
          (next (ai-code-session-dashboard--next-scope
                 (if (and window same-context) old-scope 'hidden)
                 context in-dashboard)))
