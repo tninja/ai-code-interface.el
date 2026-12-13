@@ -87,7 +87,9 @@
       (ai-code-verify--confirm-and-send "Review PR")
       (dolist (text '("base/head" "merge-base" "re-fetch"
                       "optional Org result summary"
-                      "historical" "unverified"))
+                      "historical" "unverified"
+                      "prior verification evidence" "recorded source state"
+                      "applicability is unknown"))
         (should (string-match-p (regexp-quote text) sent)))
       (should-not (string-search "Verification Notes" sent)))))
 
