@@ -12,6 +12,24 @@ The decisions belong to the user. Provide recommendations, but do not silently a
 
 Follow the important branches of the design tree that could materially change the result. Avoid questions whose answers would not affect the implementation, scope, or acceptance criteria.
 
-Do not modify code, files, configuration, or external state until the user explicitly confirms that shared understanding has been reached.
+## Ground codebase design in project docs
+
+For a request that changes a codebase's design, use the repository of the current worktree. Read the relevant code and tests, the project's instructions for domain docs, and any relevant glossary or architecture decision records (ADRs). Follow the project's existing layout. Use `GLOSSARY-MAP.md` or an existing `CONTEXT-MAP.md` to find the glossary and ADRs for the area under discussion. Look for `GLOSSARY.md`, existing `CONTEXT.md` layouts, and `docs/adr/` where applicable. If there are no relevant docs, continue the interview with the code and the facts you can establish.
+
+Check proposed terminology against those sources. Use concrete examples to clarify overloaded or ambiguous terms. If a definition or proposal differs from what the code does today, point to the relevant file or symbol and ask which behavior the design should use.
+
+Keep ad hoc questions and read-only requests lightweight. Look up relevant facts, ask only questions that affect the answer, and skip proposals to write docs. Honor any read-only or no-write constraints throughout the session.
+
+## Record agreed terminology and decisions
+
+During a design interview, offer to record a settled term when its definition will help future work. Keep glossary entries short and focused on what the term means in the project. Offer an ADR only if the decision is hard to reverse, would be surprising without context, and involved a genuine trade-off. Include the decision, the alternatives considered, and the reason for the choice.
+
+Write entries as they are agreed, with the user's explicit permission for the entry or for that kind of documentation during this session. When asking for permission, name the proposed file and summarize the entry. Use the existing format and location. If the project has no convention, use `GLOSSARY.md` at the repository root and `docs/adr/` for ADRs. Create a file only when you have an approved entry to record.
+
+## Confirm before acting
+
+Do not modify code, configuration, or external state until the user explicitly confirms that shared understanding has been reached. Before that confirmation, the only allowed file edits are the approved glossary or ADR entries above. Permission to record documentation does not authorize implementation.
 
 When the frontier is empty, summarize the goal, agreed decisions, scope and non-goals, constraints, acceptance criteria, and remaining assumptions. Then ask the user whether to proceed.
+
+If optional follow-up suggestions also apply, give them after completing the confirmed request. Keep interview rounds focused on the decisions the user needs to answer.

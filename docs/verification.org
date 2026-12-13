@@ -119,10 +119,14 @@ test results before accepting the work.
 - =ai-code-tdd-cycle=: run a guided TDD flow from the menu, including separate Red, Green, Blue stages or the combined one-prompt flows. Source: Kent Beck's [[https://newsletter.kentbeck.com/p/canon-tdd][Canon TDD]] and the Red-Green-Refactor cycle; the staged agent commands and Blue label are this package's presentation.
 - =ai-code-build-or-test-project=: run build, test, lint, or scoped Flycheck fixes from =C-c a b= when you want a direct verification or diagnostics step in the middle of the loop.
 - =ai-code-prompt-suffix=: add persistent project rules when needed, so repeated instructions such as response language, coding constraints, or test expectations do not have to be retyped in every prompt.
-- =ai-code-grill-me-enabled=: when non-nil, offer a one-shot clarification step (/"Grill me before acting?"/) immediately before the completed prompt is sent for =ai-code-code-change=, =ai-code-ask-question=, =ai-code-implement-todo=, and =ai-code-send-command=.  When accepted, the AI reads the bundled =prompt/grilling.v1.md= harness and asks targeted clarifying questions before acting, reducing ambiguity in the request.  The harness is adapted from [[https://github.com/mattpocock/skills/blob/main/skills/productivity/grilling/SKILL.md][mattpocock/skills – grilling]].  Disabled by default; enable it with:
+- =ai-code-grill-me-enabled=: offers /"Grill me before acting?"/ at send time for eligible prompts such as code changes, questions, TODOs, and general commands. Answer in the current agent session as the AI asks rounds of questions and waits for your confirmation before acting. Disabled by default; enable it with:
   #+begin_src emacs-lisp
   (setq ai-code-grill-me-enabled t)
   #+end_src
+
+  For codebase design, the AI checks relevant code, the project's glossary, and its architecture decision records (ADRs). It follows the project's layout, including =GLOSSARY-MAP.md=, =GLOSSARY.md=, and existing =CONTEXT.md= layouts. With your permission, it can record agreed terminology or an architectural decision during the interview. It offers an ADR for decisions that are hard to reverse, surprising without context, and involved a real trade-off. For a read-only request, it uses the same interview without writing docs.
+
+  The bundled =prompt/grilling.v1.md= adapts [[https://github.com/mattpocock/skills/tree/main/skills/engineering/grill-with-docs][Matt Pocock's Grill With Docs]] and works through the existing send-time prompt across backends.
 - =ai-code-use-compose-buffer=: when non-nil, edit complete generated prompts longer than two lines, including their context, in =*AI Compose*= before sending. This also covers Code Change, Ask Question, Implement TODO, Checkpoint, and Apply Prompt on File; already-confirmed prompts open only once. Accept with =C-c C-c= or cancel with =C-c C-k= before history, suffixes, or sending. Verify always uses compose. Disabled by default; enable it with:
   #+begin_src emacs-lisp
   (setq ai-code-use-compose-buffer t)
