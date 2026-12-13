@@ -17,16 +17,26 @@ agent-shell/ACP, and more.
 
 ** Why AI Code Interface?
 
-You can ask Claude Code to fix a bug exposed by a failing test, review the patch in Magit, and ask Codex to
-check the change against the original bug report. You can also do all three steps with one agent.
+AI coding agents change quickly. AI Code Interface keeps your developer workflow stable while allowing
+the agent underneath to change. *The backend can change. Your Emacs workflow does not have to.*
+
+If you want the deepest possible integration with one specific agent runtime, a dedicated client may be
+a better fit. If you use or evaluate multiple coding agents and want one consistent Emacs workflow,
+AI Code Interface is built for that.
+
+*Workflow portability is the core idea.*
+
+- Keep the same context and prompt workflow.
+- Keep the same code-change, review, refactoring, and TDD workflow.
+- Keep the same task, Git, MCP, and session workflow.
+- Switch the AI backend without rebuilding your Emacs setup.
 
 ** Design Philosophy
 :PROPERTIES:
 :CUSTOM_ID: design-philosophy
 :END:
 
-*Workflow portability is the core idea.* Your Emacs commands and project
-notes stay useful when you change coding agents.
+AI Code Interface gives you a common set of Emacs commands while each agent controls its own runtime.
 
 | What you do | What stays in Emacs | What the agent controls |
 |-------------+---------------------+-------------------------|
@@ -34,15 +44,16 @@ notes stay useful when you change coding agents.
 | Make a change | Use the same change, refactoring, and TDD commands. Inspect the resulting diff in Magit. | Tool permissions, retries, and how it handles new input while busy. |
 | Resume or hand off | Keep the original request, decisions, and test results in an Org task. Choose a session from the dashboard. | Its conversation history and native resume support. |
 
-If you rely on one agent's native controls, a dedicated Emacs client can be a good fit. AI Code Interface
-is designed for people who want to keep their editing and review habits across agents. A native CLI retains
-its own terminal UI. An integration such as agent-shell can use the Agent Client Protocol (ACP) to expose
-session events and controls in Emacs.
+A native CLI retains its own terminal UI. An integration such as agent-shell can use the Agent Client
+Protocol (ACP) to expose session events and controls in Emacs.
 
 Switching backends selects an agent for new work. To carry context into a different agent, send a saved Org
 section or a handoff. Each agent keeps its own conversation history.
 
 *** Beyond switching agents
+
+You can ask Claude Code to fix a bug exposed by a failing test, review the patch in Magit, and ask Codex to
+check the change against the original bug report. You can also use one agent for both the fix and the review.
 
 [[file:./emacs-workflow.png]]
 
