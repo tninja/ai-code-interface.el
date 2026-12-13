@@ -168,15 +168,27 @@ in batch mode, so a case-insensitive search also matches lower-case
       (should-not (ai-code--grill-me-suffix-provider context)))))
 
 (ert-deftest ai-code-test-grill-accepted-returns-reference ()
-  "Accepting Grill should return its harness reference."
+  "Accepting Grill should reference the bundled interview and docs guidance."
   (let ((ai-code-grill-me-enabled t)
         (context (ai-code-harness-test--grill-context
-                  'ai-code-send-command)))
-    (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _args) t))
-              ((symbol-function 'ai-code--grill-me-reference-suffix)
-               (lambda () "Read @prompt/grilling.v1.md")))
-      (should (equal (ai-code--grill-me-suffix-provider context)
-                     "Read @prompt/grilling.v1.md")))))
+                  'ai-code-send-command))
+        (harness-file (ai-code--grill-me-harness-file))
+        questions)
+    (cl-letf (((symbol-function 'y-or-n-p)
+               (lambda (question) (push question questions) t))
+              ((symbol-function 'ai-code--git-root) (lambda (&rest _) nil)))
+      (should (string-search (concat "@" harness-file ".")
+                             (ai-code--grill-me-suffix-provider context)))
+      (should (equal questions '("Grill me before acting? "))))
+    (with-temp-buffer
+      (insert-file-contents harness-file)
+      (let ((prompt (buffer-string)))
+        (dolist (phrase '("current worktree" "GLOSSARY-MAP.md" "GLOSSARY.md"
+                          "CONTEXT.md" "docs/adr/" "continue the interview"
+                          "read-only requests" "explicit permission"
+                          "hard to reverse" "surprising without context"
+                          "genuine trade-off" "does not authorize implementation"))
+          (should (string-search phrase prompt)))))))
 
 (ert-deftest ai-code-test-grill-direct-command-bypasses-question ()
   "A direct slash command should bypass Grill unchanged."

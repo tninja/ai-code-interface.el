@@ -39,8 +39,9 @@ and [[file:./verification.org][testing and review]] to check a branch or PR.
 Set =ai-code-use-compose-buffer= to =t= to edit generated prompts longer
 than two lines, including their context. In =*AI Compose*=, press =C-c C-c=
 to accept or =C-c C-k= to cancel. With =ai-code-grill-me-enabled=, you can
-ask the agent to clarify assumptions before acting on a change, question,
-TODO, or command. This option draws on [[https://github.com/mattpocock/skills/blob/main/skills/productivity/grilling/SKILL.md][mattpocock/skills – grilling]].
+ask the agent to clarify assumptions—grounded in relevant code, glossaries,
+and ADRs—before acting on a change, question, TODO, or command. This option
+adapts [[https://github.com/mattpocock/skills/tree/main/skills/engineering/grill-with-docs][Matt Pocock's Grill With Docs]].
 
 ** Context Engineering
 
