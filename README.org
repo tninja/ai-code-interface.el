@@ -347,7 +347,7 @@ Start another session with =C-c a a= and give it a label such as =review=. Live 
 same branch and worktree share window tabs. Click a tab to switch in place. Use =C-c a w= to
 create or visit worktrees.
 
-Press =C-c a Z= to cycle through the branch or worktree, project, all projects, and hidden.
+Press =C-c a Z= to cycle through the current project, all projects, and hidden.
 In the dashboard, use =RET= or double-click to visit a session, =D= for Magit, and =q= to close.
 Enable =(ai-code-session-attention-mode 1)= for tab badges.
 
