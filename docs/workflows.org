@@ -7,21 +7,8 @@ Choose a command from the current buffer. Use =C-u= for variants such as
 adding clipboard context or copying a full path. On a narrow frame, set
 =ai-code-menu-layout= to =two-columns=.
 
-| What you want to do | Keys |
-|---------------------+------|
-| Start, resume, or switch to a session | =a=, =R=, =z= |
-| Cycle the session dashboard or manage worktrees | =Z=, =w= |
-| Choose an agent or terminal | =s=, =l= |
-| Ask a question, explain code, change code, or implement a TODO | =q=, =x=, =c=, =i= |
-| Send a command or quick prompt | =SPC=, =Q= |
-| Manage context or insert content without submitting | =@=, =I= |
-| Review annotations, refactor, or start TDD | =m=, =r=, =t= |
-| Build, test, diagnose, or investigate an exception | =b=, =e= |
-| Review a branch or PR, derive project docs, or debug Emacs | =v=, =d=, =j= |
-| Open an Org task, choose a task action, or open prompt history | =k=, =K=, =p= |
-| Take notes, search notes, or dictate a prompt | =n=, =/=, =:= |
-
-See [[file:./sessions.org][sessions]] to switch between agents, [[file:./tasks.org][Org tasks]] to save work for later,
+See Key Features in the [[file:../README.org][README]] for the shortcut summary table,
+[[file:./sessions.org][sessions]] to switch between agents, [[file:./tasks.org][Org tasks]] to save work for later,
 and [[file:./verification.org][testing and review]] to check a branch or PR.
 
 ** Work on a function or selection

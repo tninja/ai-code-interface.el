@@ -167,7 +167,7 @@ When adding a new backend:
 1. Create `ai-code-<backend-name>.el` following the pattern of existing backends
 2. Implement required functions: `ai-code-<backend>-start`, `ai-code-<backend>-switch-to-buffer`, `ai-code-<backend>-send-command`, `ai-code-<backend>-resume` (optional)
 3. Add backend definition to `ai-code-backends` in `ai-code-backends.el`
-4. Update README.org with backend setup instructions
+4. Update README.org (backend lookup table) and `docs/backends.org` (setup details) with backend instructions; keep `README.org` concise as the front page and update the matching guide under `docs/*.org` when changing workflows or features
 
 ### Testing Conventions
 - Test files: `test_ai-code-<module>.el`

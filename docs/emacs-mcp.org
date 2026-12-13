@@ -41,9 +41,11 @@ AI Code includes an Emacs MCP server with these built-in tools:
 - =visible_buffers=: list the buffers visible in the selected frame windows
 - =buffer_query=: read live buffer contents, optionally by line range or exact start/end line-and-display-column coordinates; optional =max_chars= truncates with a marker (old line-range calls remain supported)
 - =get_key_binding_info=: resolve a key sequence against active Emacs keymaps in a live buffer; report the effective binding and its map source without executing it
-- =get_diagnostics=: return Flycheck or Flymake diagnostics for one file or open project buffers
+- =diagnostics_baseline=: record current open-project diagnostics as a session baseline for later delta checks
+- =get_diagnostics=: return Flycheck or Flymake diagnostics for one file or open project buffers (pass =since="baseline"= to report only diagnostics new since =diagnostics_baseline=)
 - =get_project_files=: list regular files in the current project
 - =get_project_buffers=: list open buffers that belong to the current project
+- =notify_user=: show a notification message to the Emacs user
 - =imenu_list_symbols=: list useful symbols from a file via imenu
 - =get_org_heading_context=: read the current Org heading, TODO/properties/parents, raw original text and URLs (including Radar/Slack/GitHub/Splunk links), defaulting to the captured prompt origin (with a =snapshot_stale= flag after later edits); optional child headings and bounded output, with references taken from the full section
 - =xref_find_references=: find references to an identifier in project context
@@ -72,10 +74,12 @@ These tools add:
 
 The old =ai-code-mcp-editor-tools.el= module has been removed. Its live-editor read tools are now built in, while =eval_elisp= remains an explicit opt-in.
 
-To register =eval_elisp=:
+To expose =eval_elisp= to agent sessions, enable both the =eval= gate and the ='full= tool profile
+(the default ='debug= profile hides =eval=-category tools):
 
 #+begin_src emacs-lisp
-(setq ai-code-mcp-debug-tools-enable-eval-elisp t)
+(setq ai-code-mcp-default-tool-profile 'full
+      ai-code-mcp-debug-tools-enable-eval-elisp t)
 #+end_src
 
 Once enabled, =eval_elisp= can evaluate any Emacs Lisp form without restrictions. It takes =code= (a single top-level form), optional =buffer_name= or =file_path= for evaluation context, optional =capture_messages= to collect new =*Messages*= output, optional =include_backtrace= to include a backtrace on failure, and optional =timeout_ms=. This is useful for letting the AI apply fixes by evaluating modified function definitions directly.
