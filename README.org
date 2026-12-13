@@ -57,8 +57,7 @@ check the change against the original bug report. You can also use one agent for
 
 [[file:./emacs-workflow.png]]
 
-/A retry limit of zero should disable retries. The Org task and Magit diff sit beside a second agent's
-review. Session messages and statuses are illustrative./
+/The agent messages and session statuses in this screenshot are simulated./
 
 Use the tabs to switch sessions on one worktree, the dashboard to find sessions waiting for input, and the
 original task to check whether a passing test covers what the user asked for.
@@ -177,8 +176,8 @@ together and restart Emacs. You can leave out this block and keep using =C-c a= 
 :END:
 
 1. Open a source file in a Git project. Press =C-c a a= to start a session.
-2. Return to your source buffer. Select a region or place point in a function. Press =C-c a q= and ask /What happens if the retry limit is zero?/
-3. Press =C-c a c= to request a change. For example, /Treat zero as an explicit limit. Use the default only when the value is missing. Add a regression test./
+2. Return to your source buffer. Select a region or place point in a function. Press =C-c a q= and ask /What does this code do? Which edge cases should I test?/
+3. Press =C-c a c= to request a change. For the example in the screenshot above, try /If the retry limit is zero, skip retries. Use the default only when the limit is missing. Add a regression test./
 4. Use =C-c a z= to return to the session. Inspect the diff in Magit and run the test with =C-c a b=.
 
 The first menu invocation opens a short guide. Press =C-c a h= to reopen it. To try another agent, use
