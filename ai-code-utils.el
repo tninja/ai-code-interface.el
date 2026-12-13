@@ -177,18 +177,73 @@ Otherwise, return the current `default-directory'."
       (when (stringp text)
         (substring-no-properties text)))))
 
+(defcustom ai-code-context-sensitive-file-regexps
+  '("\\`\\.env\\(?:rc\\|\\..+\\)?\\'"
+    "\\`\\.\\(?:authinfo\\|netrc\\|npmrc\\|pypirc\\|pgpass\\|my\\.cnf\\)\\(?:\\.gpg\\)?\\'"
+    "\\`id_\\(?:rsa\\|dsa\\|ecdsa\\|ed25519\\)\\'"
+    "\\`\\(?:.*[-_.]\\)?\\(?:secrets?\\|credentials?\\)\\.\\(?:ya?ml\\|json\\|toml\\|ini\\|env\\|conf\\|cfg\\|txt\\|xml\\|enc\\|properties\\)\\'"
+    "\\`\\.secrets?\\'"
+    "\\.\\(?:pem\\|key\\|p12\\|pfx\\|jks\\|keystore\\|kdbx\\|secret\\|secrets\\)\\'"
+    "/\\.aws/credentials\\'"
+    "/\\.docker/config\\.json\\'"
+    "/\\.kube/config\\'")
+  "List of regexps for sensitive files omitted from automatic window context.
+Patterns without a slash match against the file's basename; patterns
+containing a slash match against the normalized file path.  Matching is
+case-insensitive.  Example or template filenames (such as \".env.example\")
+are exempt.  Set to nil to disable automatic filtering."
+  :type '(repeat regexp)
+  :group 'ai-code)
+
+(defconst ai-code--context-template-file-regexp
+  "\\.\\(?:example\\|sample\\|template\\|dist\\)\\'"
+  "Regexp matching template filenames allowed in automatic window context.")
+
+(defun ai-code--sensitive-context-file-p (file)
+  "Return non-nil when FILE should be omitted from automatic window context."
+  (when (and (stringp file)
+             ai-code-context-sensitive-file-regexps)
+    (let* ((normalized (replace-regexp-in-string "\\\\" "/" file))
+           (basename (file-name-nondirectory normalized))
+           (case-fold-search t))
+      (and (not (string-match-p ai-code--context-template-file-regexp basename))
+           (cl-some (lambda (regexp)
+                      (and (stringp regexp)
+                           (string-match-p
+                            regexp
+                            (if (string-match-p "/" regexp)
+                                normalized
+                              basename))))
+                    ai-code-context-sensitive-file-regexps)))))
+
 (defun ai-code--get-window-files ()
-  "Get a list of unique file paths from all visible windows."
-  (let ((files nil))
+  "Get a list of unique non-sensitive file paths from all visible windows.
+Report omitted sensitive files, except the current buffer's file, which
+callers already include explicitly."
+  (let ((current-file buffer-file-name)
+        (files nil)
+        (skipped nil))
     (dolist (window (window-list))
-      (let ((buffer (window-buffer window)))
-        (when (and buffer (buffer-file-name buffer))
-          (cl-pushnew (buffer-file-name buffer) files :test #'string=))))
+      (let* ((buffer (window-buffer window))
+             (file (and buffer (buffer-file-name buffer))))
+        (when file
+          (cond
+           ((not (ai-code--sensitive-context-file-p file))
+            (cl-pushnew file files :test #'string=))
+           ((not (equal file current-file))
+            (cl-pushnew (file-name-nondirectory
+                         (replace-regexp-in-string "\\\\" "/" file))
+                        skipped :test #'string=))))))
+    (when skipped
+      (message "AI Code: omitted %d sensitive file path(s) from the visible-file list: %s"
+               (length skipped)
+               (mapconcat #'identity (nreverse skipped) ", ")))
     files))
 
 (defun ai-code--get-context-files-string ()
-  "Get a string of files in the current window for context.
-The current buffer's file is always first."
+  "Get a string of the current file and non-sensitive visible files.
+The current buffer's file is always first; prompts already name it
+explicitly, so it is not filtered here."
   (if (not buffer-file-name)
       ""
     (let* ((current-buffer-file-name buffer-file-name)
