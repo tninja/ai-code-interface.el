@@ -10,6 +10,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'ai-code-session)
+(require 'ai-code-session-attention)
 (require 'ai-code-backends-infra)
 (require 'tab-line)
 
@@ -63,6 +64,32 @@
         (dolist (buffer (list other different unknown))
           (with-current-buffer buffer
             (should-not ai-code-session-tab-line--saved-state)))))))
+
+(ert-deftest ai-code-test-tab-line-session-badges ()
+  "Track each session independently and invalidate cached labels on changes."
+  (ai-code-test-tab-line--with-sessions
+    (let* ((a (session "codex" "/tmp/ai-tab-main/" "feature"))
+           (b (session "claude" "/tmp/ai-tab-main/" "feature"))
+           (ai-code-session-attention-mode t))
+      (with-current-buffer a
+        (let* ((tabs (funcall tab-line-tabs-function))
+               (idle-key (funcall tab-line-cache-key-function tabs)))
+          (should (equal (funcall tab-line-tab-name-function b) "○ Claude"))
+          (ai-code-session-attention-set-working b t)
+          (should-not (equal idle-key (funcall tab-line-cache-key-function tabs)))
+          (should (equal (funcall tab-line-tab-name-function b) "◐ Claude"))
+          (ai-code-session-attention-set-working b nil)
+          (ai-code-session-attention-mark b 'done)
+          (should (equal (funcall tab-line-tab-name-function b) "✓ Claude"))
+          (ai-code-session-attention-mark b 'waiting)
+          (should (equal (funcall tab-line-tab-name-function b) "? Claude"))
+          (let ((name (funcall tab-line-tab-name-format-function b tabs)))
+            (should (memq 'ai-code-session-attention-waiting
+                          (get-text-property 0 'face name)))
+            (should (eq (get-text-property 0 'tab name) b)))
+          (should (equal (funcall tab-line-tab-name-function a) "○ Codex"))
+          (let ((ai-code-session-attention-mode nil))
+            (should (equal (funcall tab-line-tab-name-function b) "Claude"))))))))
 
 (ert-deftest ai-code-test-tab-line-lifecycle-and-stable-order ()
   "Adding, updating, unregistering and killing sessions refresh the tabs."

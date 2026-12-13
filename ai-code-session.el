@@ -21,6 +21,8 @@
 (declare-function ai-code--worktree-main-repo-root "ai-code-utils" (&optional dir))
 (declare-function ai-code-backends-infra--source-task-file "ai-code-backends-infra" (source-buffer))
 (declare-function ai-code-backends-infra--session-instance-name "ai-code-backends-infra" (buffer-name prefix))
+(declare-function ai-code-session-attention--session-marker "ai-code-session-attention" (session))
+(defvar ai-code-session-attention-mode)
 (defvar transient--original-buffer)
 (defvar transient-current-prefix)
 (defvar transient--window)
@@ -1261,15 +1263,23 @@ Do not query Git or refresh the dashboard during redisplay."
               (time-less-p a b)))))))))
 
 (defun ai-code-session-tab-line--name (buffer &optional _buffers)
-  "Return a short backend and instance label for BUFFER."
+  "Return the optional state badge and short session label for BUFFER."
   (if-let* ((session (ai-code-session-get buffer)))
       (let ((backend (ai-code-session-dashboard--backend-label
                       (ai-code-session-backend session)))
             (label (ai-code-session-dashboard--instance-label session)))
-        (if (string-empty-p label)
-            backend
-          (format "%s: %s" backend label)))
+        (concat (when (bound-and-true-p ai-code-session-attention-mode)
+                  (concat (ai-code-session-attention--session-marker session) " "))
+                backend
+                (unless (string-empty-p label) (concat ": " label))))
     (buffer-name buffer)))
+
+(defun ai-code-session-tab-line--format (tab tabs)
+  "Format TAB among TABS and restore its badge face over the native face."
+  (let ((name (tab-line-tab-name-format-default tab tabs)))
+    (when-let* ((face (get-text-property 0 'ai-code-badge-face name)))
+      (add-face-text-property 0 1 face nil name))
+    name))
 
 (defun ai-code-session-tab-line--cache-key (tabs)
   "Return native cache key for TABS, including their current labels."
@@ -1300,7 +1310,7 @@ Do not query Git or refresh the dashboard during redisplay."
     (tab-line-mode 1)
     (setq-local tab-line-tabs-function #'ai-code-session-tab-line--buffers
                 tab-line-tab-name-function #'ai-code-session-tab-line--name
-                tab-line-tab-name-format-function #'tab-line-tab-name-format-default
+                tab-line-tab-name-format-function #'ai-code-session-tab-line--format
                 tab-line-cache-key-function #'ai-code-session-tab-line--cache-key
                 tab-line-new-button-show nil
                 tab-line-close-button-show nil
