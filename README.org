@@ -9,38 +9,92 @@
 
 *Switch agents. Keep your workflow.*
 
-AI Code Interface is a backend-agnostic Emacs package for AI-assisted
-development. Use the same commands for context, prompts, code changes, and
-review with Codex, Claude Code, Pi, Antigravity CLI, agent-shell/ACP, and more.
+AI Code Interface is a backend-agnostic Emacs package for AI-assisted development. Use the same commands
+for context, prompts, code changes, and review with Codex, Claude Code, Pi, Antigravity CLI,
+agent-shell/ACP, and more.
 
-[[file:./docs/setup.org][Installation]] · [[file:./docs/backends.org][Supported backends]] · [[file:./docs/workflows.org][Commands and examples]] · [[file:./docs/faq.org][FAQ]]
+[[#design-philosophy][Design]] · [[#installation][Installation]] · [[#new-user-quick-start][First session]] · [[#ai-coding-cli-backend][Backends]] · [[#terminal-selection][Terminals]] · [[#optional-dependencies][Extras]] · [[#key-features][Commands]] · [[#sessions][Sessions]] · [[#org-tasks][Org tasks]] · [[#testing-and-review][Testing and review]] · [[#built-in-emacs-mcp-tools][MCP]] · [[#faq][FAQ]]
 
 ** Why AI Code Interface?
 
-*Workflow portability* means you can ask Claude Code to fix a failing test,
-review the patch in Magit, and ask Codex to check it against the original
-bug report. The same steps work with a single agent.
+You can ask Claude Code to fix a bug exposed by a failing test, review the patch in Magit, and ask Codex to
+check the change against the original bug report. You can also do all three steps with one agent.
+
+** Design Philosophy
+:PROPERTIES:
+:CUSTOM_ID: design-philosophy
+:END:
+
+*Workflow portability is the core idea.* Your Emacs commands and project
+notes stay useful when you change coding agents.
+
+| What you do | What stays in Emacs | What the agent controls |
+|-------------+---------------------+-------------------------|
+| Ask about code | Select a region, function, Dired files, or a Magit hunk. Edit the assembled prompt. | How it explores the project and calls tools. |
+| Make a change | Use the same change, refactoring, and TDD commands. Inspect the resulting diff in Magit. | Tool permissions, retries, and how it handles new input while busy. |
+| Resume or hand off | Keep the original request, decisions, and test results in an Org task. Choose a session from the dashboard. | Its conversation history and native resume support. |
+
+If you rely on one agent's native controls, a dedicated Emacs client can be a good fit. AI Code Interface
+is designed for people who want to keep their editing and review habits across agents. A native CLI retains
+its own terminal UI. An integration such as agent-shell can use the Agent Client Protocol (ACP) to expose
+session events and controls in Emacs.
+
+Switching backends selects an agent for new work. To carry context into a different agent, send a saved Org
+section or a handoff. Each agent keeps its own conversation history.
 
 *** Beyond switching agents
 
-- *Manage sessions.* Switch between agents in the same worktree with tabs. See which sessions need input across projects in the [[file:./docs/sessions.org][dashboard]].
-- *Check the fix.* Use the TDD menu to start with a failing test, fix the code, and refactor.
-- *Review the evidence.* Compare the Magit diff and test results with the original requirement.
-- *Pick up where you left off.* Keep source links, decisions, and the next step in an [[file:./docs/tasks.org][Org task file]] you can share with another agent.
-
 [[file:./emacs-workflow.png]]
 
-/A retry limit of zero should disable retries. The Org task and Magit diff sit
-beside a second agent's review. Session messages and statuses are illustrative./
+/A retry limit of zero should disable retries. The Org task and Magit diff sit beside a second agent's
+review. Session messages and statuses are illustrative./
 
-** New User Quick Start
+Use the tabs to switch sessions on one worktree, the dashboard to find sessions waiting for input, and the
+original task to check whether a passing test covers what the user asked for.
 
-*** Installation
+*Looking ahead*, the priorities are to make it easier to see where your
+attention is needed, verify changes, and resume work across agents while
+keeping the single-session workflow simple.
 
-1. Use Emacs 29.1 or later. Install your preferred coding CLI and sign in. This example uses Codex.
-2. With [[file:./docs/setup.org][MELPA configured]], run =M-x package-refresh-contents= and install =ai-code= with =M-x package-install=.
-3. One of [[https://github.com/dakra/ghostel][ghostel]] (default), vterm, eat, or experimental MisTTY needs to be installed for native CLI sessions. To use Ghostel, install it from MELPA and run =M-x ghostel= once.
-4. Add this to your init file and evaluate it.
+** Installation
+:PROPERTIES:
+:CUSTOM_ID: installation
+:END:
+
+*** Required Dependencies
+
+Use Emacs 29.1 or later with Org, Magit 2.1.0 or later, and Transient 0.9.0 or later. The package manager
+resolves the declared dependencies.
+
+For a native CLI, install your agent and sign in. For example, with npm installed, run
+=npm install -g @openai/codex@latest=, then =codex= in a terminal and follow its sign-in prompts. In Emacs,
+type =M-: (executable-find "codex") RET= and check that it returns a path. For other agents, use the
+executable in the [[#ai-coding-cli-backend][backend table]].
+
+One of [[https://github.com/dakra/ghostel][ghostel]] (default), vterm, eat, or experimental MisTTY needs to be installed for native CLI sessions.
+External Emacs backends such as agent-shell use their own setup.
+
+*** Install from MELPA
+
+If MELPA is already in =package-archives=, skip this block. Otherwise add the following to =init.el= or
+=.emacs= and evaluate it before installing packages.
+
+#+begin_src emacs-lisp
+(require 'package)
+(add-to-list 'package-archives '("melpa" . "https://melpa.org/packages/") t)
+(package-initialize)
+#+end_src
+
+1. Run =M-x package-refresh-contents=.
+2. Run =M-x package-install RET ai-code RET=. The package name is =ai-code=.
+3. For the default terminal, run =M-x package-install RET ghostel RET=, then =M-x ghostel= once to initialize the native module. If you already use vterm or Eat, set =ai-code-backends-infra-terminal-backend= to ='vterm= or ='eat= in the configuration below.
+4. Choose one of the configurations below and evaluate it or restart Emacs.
+
+*Using straight.el?* If straight.el already manages =use-package=, skip the
+MELPA steps and uncomment the =:straight= recipe in the full example. Install
+your terminal package with the same package manager.
+
+*** Minimal configuration
 
 #+begin_src emacs-lisp
 (use-package ai-code
@@ -49,77 +103,779 @@ beside a second agent's review. Session messages and statuses are illustrative./
   (global-set-key (kbd "C-c a") #'ai-code-menu))
 #+end_src
 
-*** Try it in a project
+To use Claude Code or Pi, replace ='codex= with ='claude-code= or ='pi=. The examples use =C-c a=
+throughout. You can choose another binding or open the same menu with =M-x ai-code-menu=.
 
-Open a source file in a Git repository. Press =C-c a= to open the menu,
-then =a= to start a session. Return to your code, select a function, and
-press =C-c a q= to ask a question such as /What happens if the limit is zero?/
+*** Full configuration
 
-| After =C-c a= | Action                                        |
-|---------------+-----------------------------------------------|
-| =c=           | Request a change to the function or region    |
-| =t= / =b=     | Start a TDD cycle or run a build or test      |
-| =v=           | Review a diff or pull request                 |
-| =z= / =Z=     | Return to a session or cycle the dashboard    |
-| =s=           | Select a different backend                    |
-| =k= / =K=     | Open an Org task file or choose a task action |
-| =h=           | Reopen the first-run quick start              |
+This example asks how to test changes and reloads unmodified buffers when files change on disk. Global Auto
+Revert also affects buffers outside AI Code. Uncomment the other options as needed.
+
+#+begin_src emacs-lisp
+(use-package ai-code
+  ;; :straight (:host github :repo "tninja/ai-code-interface.el")
+  :config
+  (ai-code-set-backend 'codex)
+  (global-set-key (kbd "C-c a") #'ai-code-menu)
+
+  ;; On narrow frames, show the same commands in two columns.
+  ;; (setq ai-code-menu-layout 'two-columns)
+
+  ;; Use your installed terminal. Ghostel is the default.
+  ;; (setq ai-code-backends-infra-terminal-backend 'vterm)  ; or 'eat
+
+  ;; Show working, done, and needs-input badges on tabs.
+  ;; (ai-code-session-attention-mode 1)
+
+  ;; Review generated prompts in an editable buffer before sending.
+  ;; (setq ai-code-use-compose-buffer t)
+  ;; (setq ai-code-grill-me-enabled t)
+
+  ;; Ask how to test a code change. Use nil to turn off this prompt.
+  (setq ai-code-auto-test-type 'ask-me)
+
+  ;; Turn off numbered next steps for discussion prompts.
+  ;; (setq ai-code-discussion-auto-follow-up-enabled nil)
+
+  ;; Turn off @ file completion in comments and sessions.
+  ;; (ai-code-prompt-filepath-completion-mode -1)
+
+  ;; Show prompt completions as you type with company.
+  ;; (add-hook 'ai-code-prompt-mode-hook #'ai-code-prompt-completion-setup)
+
+  (setq auto-revert-interval 1)
+  (global-auto-revert-mode 1))
+#+end_src
+
+*** Optional Magit menu entries
+
+The main =C-c a= menu already works on Magit hunks. To also add AI actions to Magit's diff, blame, and log
+menus, evaluate this after the configuration above.
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'magit
+  (ai-code-magit-setup-transients))
+#+end_src
+
+If you see a transient group error such as =magit-diff-infix-arguments=, upgrade Magit and Transient
+together and restart Emacs. You can leave out this block and keep using =C-c a= in Magit buffers.
+
+** New User Quick Start
+:PROPERTIES:
+:CUSTOM_ID: new-user-quick-start
+:END:
+
+1. Open a source file in a Git project. Press =C-c a a= to start a session.
+2. Return to your source buffer. Select a region or place point in a function. Press =C-c a q= and ask /What happens if the retry limit is zero?/
+3. Press =C-c a c= to request a change. For example, /Treat zero as an explicit limit. Use the default only when the value is missing. Add a regression test./
+4. Use =C-c a z= to return to the session. Inspect the diff in Magit and run the test with =C-c a b=.
+
+The first menu invocation opens a short guide. Press =C-c a h= to reopen it. To try another agent, use
+=C-c a s= to select it and =C-c a a= to start it.
+
+** AI coding CLI backend
+:PROPERTIES:
+:CUSTOM_ID: ai-coding-cli-backend
+:END:
+
+*** Backend Configuration
+
+The agent and the terminal are separate choices. Use =C-c a s= to change the agent for a project and
+=C-c a l= to change the terminal. To set the default agent in your init file, use the symbol in the Backend
+symbol column, as in =(ai-code-set-backend 'github-copilot-cli)=.
+
+| Native agent | Backend symbol | Executable | Adapter |
+|--------------+----------------+------------+---------|
+| [[https://github.com/openai/codex][OpenAI Codex CLI]] | =codex= | =codex= | [[file:./ai-code-codex-cli.el][ai-code-codex-cli.el]] |
+| [[https://github.com/anthropics/claude-code][Claude Code]] | =claude-code= | =claude= | [[file:./ai-code-claude-code.el][ai-code-claude-code.el]] |
+| [[https://pi.dev/][Pi]] | =pi= | =pi= | [[file:./ai-code-pi.el][ai-code-pi.el]] |
+| [[https://antigravity.google/product/antigravity-cli][Antigravity CLI]] | =antigravity= | =agy= | [[file:./ai-code-antigravity-cli.el][ai-code-antigravity-cli.el]] |
+| [[https://github.com/google-gemini/gemini-cli][Gemini CLI]] | =gemini= | =gemini= | [[file:./ai-code-gemini-cli.el][ai-code-gemini-cli.el]] |
+| [[https://docs.github.com/en/copilot/how-tos/use-copilot-agents/use-copilot-cli][GitHub Copilot CLI]] | =github-copilot-cli= | =copilot= | [[file:./ai-code-github-copilot-cli.el][ai-code-github-copilot-cli.el]] |
+| [[https://opencode.ai/][OpenCode]] | =opencode= | =opencode= | [[file:./ai-code-opencode.el][ai-code-opencode.el]] |
+| [[https://aider.chat/][Aider CLI]] | =aider= | =aider= | [[file:./ai-code-aider-cli.el][ai-code-aider-cli.el]] |
+| [[https://docs.cursor.com/en/cli][Cursor CLI]] | =cursor= | =cursor-agent= | [[file:./ai-code-cursor-cli.el][ai-code-cursor-cli.el]] |
+| [[https://kilo.ai/][Kilo]] | =kilo= | =kilo= | [[file:./ai-code-kilo.el][ai-code-kilo.el]] |
+| [[https://kiro.dev/cli/][Kiro CLI]] | =kiro= | =kiro-cli= | [[file:./ai-code-kiro-cli.el][ai-code-kiro-cli.el]] |
+| [[https://grokcli.io/][Grok CLI]] | =grok= | =grok= | [[file:./ai-code-grok-cli.el][ai-code-grok-cli.el]] |
+| [[https://github.com/aaif-goose/goose][Goose CLI]] | =goose= | =goose= | [[file:./ai-code-goose-cli.el][ai-code-goose-cli.el]] |
+| [[https://cnb.cool/codebuddy/codebuddy-code][CodeBuddy Code CLI]] | =codebuddy= | =codebuddy= | [[file:./ai-code-codebuddy-cli.el][ai-code-codebuddy-cli.el]] |
+| [[https://developer.meta.com/ai/products/muse-code][Muse Code]] | =muse= | =muse= | [[file:./ai-code-muse-cli.el][ai-code-muse-cli.el]] |
+| [[https://github.com/openinterpreter/openinterpreter][Open Interpreter CLI]] | =open-interpreter= | =interpreter= | [[file:./ai-code-open-interpreter-cli.el][ai-code-open-interpreter-cli.el]] |
+
+When the backend supports resume, =C-c a R= reopens a previous conversation. Select a session UUID first to
+pass it along. With the menu open, use =C-u a= or =C-u R= to supply startup or resume arguments.
+
+| External backend | Backend symbol | Setup |
+|------------------+----------------+-------|
+| [[https://github.com/xenodium/agent-shell][agent-shell]] | =agent-shell= | Install [[https://github.com/xenodium/acp.el][acp.el]] and agent-shell, then configure an ACP provider. See the [[file:./ai-code-agent-shell.el][adapter]]. |
+| [[https://eca.dev/][ECA]] | =eca= | Install and configure the ECA Emacs package. See the [[file:./ai-code-eca.el][adapter]]. |
+| GPTel Agent | =gptel-agent= | Configure gptel and install gptel-agent. Start a project session before sending prompts. |
+| [[https://github.com/manzaltu/claude-code-ide.el][claude-code-ide.el]] | =claude-code-ide= | Configure the package and the Claude CLI. |
+| [[https://github.com/stevemolitor/claude-code.el][claude-code.el]] | =claude-code-el= | Configure the package and the Claude CLI. |
+
+External packages handle their own sessions. Commands that need a CLI pipe, such as
+=ai-code-apply-prompt-on-current-file=, require a compatible backend.
+
+*** Install, upgrade, and configure an agent
+
+- =C-c a u= installs or upgrades the selected CLI when a command is available. Check the proposed command before running it.
+- =C-c a g= opens the agent configuration. =C-c a G= opens the repository's agent instructions.
+- =C-c a S= manages skills. If a backend has no installer, AI Code can ask the agent to follow a skills repository's README. The default suggestion is [[https://github.com/obra/superpowers][obra/superpowers]].
+- =C-c a P= prepares an editable request to migrate MCP servers, plugins, and skills from another agent. Review the plan and configure credentials separately.
+
+Override individual install or upgrade commands in your init file. Unspecified entries keep the defaults
+from =ai-code-backends=.
+
+#+begin_src emacs-lisp
+(setq ai-code-backend-install-upgrade-commands
+      '((claude-code :install "brew install --cask claude-code"
+                     :upgrade "brew upgrade --cask claude-code")
+        (pi :upgrade "npm install -g --ignore-scripts @earendil-works/pi-coding-agent")))
+#+end_src
+
+*** Agent-specific settings
+
+- *Claude Code and Copilot CLI.* Use Shift+Enter or Ctrl+Enter for multiline input. Copilot sessions set ~TERM_PROGRAM=vscode~ by default.
+- *Grok CLI.* Install Grok CLI. Set =ai-code-grok-cli-program= for a nonstandard binary and =ai-code-grok-cli-program-switches= for startup flags.
+- *CodeBuddy Code.* Run =npm install -g @tencent-ai/codebuddy-code= or =brew install Tencent-CodeBuddy/tap/codebuddy-code=. Resume adds =-c=. Customize =ai-code-codebuddy-cli-program= and =ai-code-codebuddy-cli-program-switches=.
+- *Antigravity CLI.* On macOS or Linux review the [[https://antigravity.google/cli/install.sh][installer]] and run it with Bash. Check that =agy= is on your path. Resume adds =--continue=. Customize =ai-code-antigravity-cli-program= and =ai-code-antigravity-cli-program-switches=.
+- *Muse Code.* On macOS or Linux review the [[https://dev.meta.ai/install.sh][installer]] and run it with Bash. Resume runs =muse resume=. Customize =ai-code-muse-cli-program= and =ai-code-muse-cli-program-switches=.
+- *Open Interpreter.* Review the [[https://www.openinterpreter.com/install][installer]] and run it with =sh=. Use =C-c a g= for =~/.openinterpreter/config.toml=. Resume runs =interpreter resume --last=. Customize =ai-code-open-interpreter-cli-program= and =ai-code-open-interpreter-cli-program-switches=. See also [[https://www.openinterpreter.com/docs/terminal/kimi-k3?utm_source=github&utm_medium=referral&utm_campaign=readme&utm_content=kimi_k3_docs][Kimi K3 for Open Interpreter CLI]].
+
+*** Pi setup
+
+Install Pi with =npm install -g --ignore-scripts @earendil-works/pi-coding-agent=, run =pi=, and
+authenticate with =/login= or an API key. Set the backend to ='pi=. Use =ai-code-pi-program= and
+=ai-code-pi-program-switches= to change the executable or startup flags.
+
+| In a Pi session | Action |
+|-----------------+--------|
+| Shift+Enter or Ctrl+Enter | Insert a newline |
+| =M-<return>= | Submit when idle or queue a follow-up while busy |
+| Ctrl+Escape | Cancel the current operation |
+| =M-x ai-code-pi-compose= | Open the external editor in Emacs. Leave =externalEditor= unset in Pi settings. |
+| =M-x ai-code-pi-send-follow-up= | Queue a follow-up from Emacs |
+| =M-x ai-code-pi-slash-command= | Send =/model=, =/thinking=, =/tree=, or =/compact= |
+
+Pi uses =--tui-mode regular= for searchable terminal scrollback. Set =ai-code-pi-tui-mode= to =fullscreen=
+for the alternate screen or =nil= to keep Pi's own setting. Set =ai-code-pi-send-while-busy= to =followup=
+to queue instead of steering. By default Pi asks about project trust. The =approve= and =no-approve= values
+of =ai-code-pi-project-trust= pass the corresponding flags.
+
+For Gemini, set =GEMINI_API_KEY= or configure Vertex AI with =GOOGLE_CLOUD_PROJECT=,
+=GOOGLE_CLOUD_LOCATION=, and Application Default Credentials. AI Code leaves Pi's model and credentials
+alone. You can use =enabledModels= in =~/.pi/agent/settings.json= to cycle models with Ctrl+P. Adjust these
+example IDs to the models available to your account.
+
+#+begin_example
+{
+  "defaultProvider": "google",
+  "defaultModel": "gemini-3.1-pro-preview-customtools",
+  "defaultThinkingLevel": "high",
+  "enabledModels": [
+    "google/gemini-3.1-pro-preview-customtools:high",
+    "google/gemini-3-flash-preview:medium",
+    "google/gemini-2.5-pro:high"
+  ]
+}
+#+end_example
+
+*** Goose CLI setup
+
+Install [[https://goose-docs.ai/docs/getting-started/installation/][Goose]], run =goose configure= to choose a provider, and select ='goose=.
+=ai-code-goose-cli-program-switches= adds flags after =goose session=.
+Use =ai-code-goose-cli-program= for a custom executable. Resume defaults to
+=goose session --resume=. With a prefix, supply =--session-id= or =--name=
+and the value. See the [[https://goose-docs.ai/docs/guides/goose-cli-commands/][Goose CLI reference]].
+
+Shift+Enter and Ctrl+Enter insert newlines. Match =ai-code-goose-cli-multiline-input-sequence= to
+=GOOSE_CLI_NEWLINE_KEY= if you change the default Ctrl+J. If you customize
+=ai-code-backends-infra-use-paste-backends=, include ="goose"=.
+
+** Dependencies
+
+*** Terminal selection
+:PROPERTIES:
+:CUSTOM_ID: terminal-selection
+:END:
+
+Set =ai-code-backends-infra-terminal-backend= in your init file or choose a terminal with =C-c a l= before
+starting your next session.
+
+| Terminal | Value | Setup |
+|----------+-------+-------|
+| Ghostel | ='ghostel= | Default. Install from MELPA and run =M-x ghostel= once. Supports inline images. |
+| vterm | ='vterm= | Install vterm and initialize its native module. |
+| Eat | ='eat= | Install the =eat= package and select it explicitly. |
+| [[https://github.com/szermatt/mistty][MisTTY]] | ='mistty= | Experimental. Install current MisTTY, then run =M-x mistty-install-dwim= for its Alacritty module. |
+
+For example, existing vterm users can keep their terminal with this setting.
+
+#+begin_src emacs-lisp
+(setq ai-code-backends-infra-terminal-backend 'vterm)
+#+end_src
+
+MisTTY requires Alacritty. Input sent during pending edit replay is rejected. Compatibility with CLI
+full-screen interaction and Evil is still experimental. See
+[[https://github.com/tninja/ai-code-interface.el/discussions/624][discussion #624]].
+
+*** Windows
+
+On native Windows, use Ghostel 0.45 or newer. It uses ConPTY and can download a prebuilt module on first
+launch. If an explicitly selected vterm cannot start, AI Code tries Ghostel and keeps it selected after a
+successful retry. Set =ai-code-backends-infra-windows-vterm-fallback= to =nil= to disable this. WSL follows
+the Linux setup. For npm commands, check =executable-find= in Emacs, including possible =.cmd= shims. See
+[[file:./docs/windows.org][Windows troubleshooting]].
+
+*** Optional Dependencies
+:PROPERTIES:
+:CUSTOM_ID: optional-dependencies
+:END:
+
+| Package | When to use it |
+|---------+----------------|
+| =annotate= | Add source notes for review. Use AI Code's hunk mode in Magit. |
+| =flycheck= | Run =ai-code-flycheck-fix-errors-in-scope= from =C-c a b=. |
+| =whisper= | Dictate with =C-c a := (=ai-code-speech-to-text-input=). Press =RET= to stop, then insert, send, or copy the transcript. |
+| =company= / =cape= | Show prompt candidates while typing or include dictionary words. |
+| =yasnippet= | Expand bundled prompt snippets. Built-in Abbrev and Skeleton also work. See the [[file:./etc/prompt_expand_with_abbrev_skeleton.el][example]] and [[file:./examples/leetcode][practice problems]]. |
+| =gptel= | Generate task filenames and prompt headings, or classify prompts for test and discussion follow-ups. |
+| =helm= / =helm-gtags= | Complete input or navigate source symbols when xref cannot find them. |
+| =projectile= | Initialize project navigation with =C-c a .=. |
+| [[https://github.com/jdtsmith/ultra-scroll][ultra-scroll]] | Scroll tall Ghostel previews by pixels. Set =ai-code-ghostel-image-preview-prefer-ultra-scroll= to =nil= to opt out. |
+
+With gptel configured, enable the options you want individually.
+
+#+begin_src emacs-lisp
+(setq ai-code-task-use-gptel-filename t
+      ai-code-use-gptel-headline t
+      ai-code-use-gptel-classify-prompt t)
+#+end_src
+
+*** Optional Screenshot Capture
+
+Use =C-c a I s= to insert a screenshot. macOS uses =screencapture -i=. On Linux install =grim= for Wayland
+or ImageMagick's =import= for X11. On Windows or for a custom tool, set the program and arguments below. AI
+Code appends the destination PNG path.
+
+#+begin_src emacs-lisp
+(setopt ai-code-send-screenshot-command
+        '("my-screenshot-program" "--interactive"))
+#+end_src
 
 ** Key Features
+:PROPERTIES:
+:CUSTOM_ID: key-features
+:END:
 
-*** Check a fix against the original report
+Press =C-c a= to open the transient menu. The keys below follow that prefix.
 
-To check the fix shown above, save the expected behavior in an Org task
-with =C-c a k=. In the task, press =C-c a K= and choose
-=Verify branch / PR vs requirements=. Review the prompt before sending it.
-If several sessions are running in the project, choose a reviewer.
+[[file:./transient_menu.png]]
 
-To check an agent's written findings, save them in the task file. From that
-section, choose =Verify with a different agent= under =C-c a K= and select a
-second session.
+| What you want to do | Keys |
+|---------------------+------|
+| Start, resume, or switch to a session | =a=, =R=, =z= |
+| Cycle the session dashboard or manage worktrees | =Z=, =w= |
+| Choose an agent or terminal | =s=, =l= |
+| Ask a question, explain code, change code, or implement a TODO | =q=, =x=, =c=, =i= |
+| Send a command or quick prompt | =SPC=, =Q= |
+| Manage context or insert content without submitting | =@=, =I= |
+| Review annotations, refactor, or start TDD | =m=, =r=, =t= |
+| Build, test, diagnose, or investigate an exception | =b=, =e= |
+| Review a branch or PR, derive project docs, or debug Emacs | =v=, =d=, =j= |
+| Open an Org task, choose a task action, or open prompt history | =k=, =K=, =p= |
+| Take notes, search notes, or dictate a prompt | =n=, =/=, =:= |
+
+*** Fix and verify a bug
+
+Use one Org task to keep the bug report, test results, and review from the screenshot together.
+
+1. Press =C-c a k= and record the expected behavior. Zero disables retries, an omitted value uses the default, and a positive limit stays unchanged.
+2. In the implementation buffer, select the function and use =C-c a t= to request a failing regression test. Confirm that it fails for the right reason.
+3. Ask for the fix. Run the test again, inspect the diff, and check the other two cases.
+4. Return to the task, press =C-c a K=, and choose =Verify branch / PR vs requirements=. Choose a reviewer if prompted. Compare its findings with the actual test output.
+
+*** Context Engineering
+
+Use =C-c a @= to copy a reference or add the current function, region, or file to stored repository
+context. Open a related file in another window, then run =C-c a c= on the target function. The prompt can
+include visible files, stored references, and the enclosing class and function when Tree-sitter is active.
+Inspect or clear stored context from the same menu.
+
+- In Dired, actions use marked files in buffer order, falling back to the file at point. Insert also supports an active Dired region.
+- Use =C-u= before a change or question in the menu to include clipboard context. To implement a TODO, put point on the comment and press =C-c a i=. [[https://github.com/tarsius/hl-todo][hl-todo]] and [[https://github.com/alphapapa/magit-todos][magit-todos]] can help locate TODOs.
+- In a prompt, type =@= to choose a file, then =#= to complete a symbol using Imenu. Use =Copy current tab-bar link= under =C-c a @= to link a task to a tab.
+
+[[file:./symbol-completion-example-screenshot.png]]
+
+*** Compose and insert
+
+Set =ai-code-use-compose-buffer= to =t= to edit generated prompts longer
+than two lines, including their context. In =*AI Compose*=, press =C-c C-c=
+to accept or =C-c C-k= to cancel. With =ai-code-grill-me-enabled=, you can
+ask the agent to clarify assumptions before acting on a change, question,
+TODO, or command. This option draws on [[https://github.com/mattpocock/skills/blob/main/skills/productivity/grilling/SKILL.md][mattpocock/skills – grilling]].
+
+=C-c a I= inserts content in the session's editor viewport or terminal without submitting it. Choose =f=
+for a file, =c= for the current file, =r= for a region, =d= for context-sensitive insertion, =s= for a
+screenshot, or =i= for a clipboard image. Choose a =to...= entry to pick a destination. Terminal inserts
+have surrounding blank lines to separate existing input.
+
+*** Reusing Prompts You Already Wrote
+
+=C-c a p= opens =.ai.code.files/.ai.code.prompt.org= in the project. Edit a block and use
+=M-x ai-code-prompt-send-block= to send it. If the project history is unwritable, AI Code tries
+=~/.ai.code.files/.ai.code.prompt.org=. Customize =ai-code-prompt-fallback-directory= or set it to =nil= to
+skip the fallback. Sending can still proceed with a warning.
+
+In a prompt file, type at least three characters from a previous prompt's first line and use =M-TAB=
+(=completion-at-point=). Completion inserts the whole prompt and favors frequently used entries. It
+searches local project histories, skipping remote TRAMP roots. Add directories with
+=ai-code-prompt-completion-roots= or individual Org files with =ai-code-prompt-completion-files=. With
+another completion UI such as Corfu, set =ai-code-prompt-completion-enable-company= to =nil=.
+
+Use =M-x ai-code-prompt-completion-refresh= after changing sources. =ai-code-prompt-completion-max-lines=
+and =ai-code-prompt-completion-template-prefixes= filter long pastes and generated templates from history.
+Set =ai-code-prompt-completion-use-org-roam= to =t= to include Org-roam notes. To combine completion
+functions yourself, use =ai-code-prompt-completion-capf=.
+
+*** Agent actions on Magit hunks
+
+In Magit status, diff, or revision buffers, place point on a text hunk or select sibling hunks. A partial
+selection includes the entire hunk and marks the excerpt to focus on. Binary and combined merge diffs are
+excluded.
+
+| Command | Action on the selected patch |
+|---------+------------------------------|
+| =C-c a x= or =C-c a q= | Explain the change or ask about a risk without requesting edits. |
+| =C-c a c= | Apply feedback to the current working tree. |
+| =C-c a t= | Add missing regression tests for an existing change. Report production failures separately. |
+| =C-c a @= | Copy or store a patch snapshot. Refresh Magit and recapture it after edits. |
+
+*** Review code annotations
+
+Install [[https://github.com/bastibe/annotate.el][annotate.el]] 2.5.0 or later and use =annotate-mode= for source files. In Magit
+status or diff buffers, use =M-x ai-code-annotate-magit-mode=. Press
+=C-c # a= to annotate a hunk or selected lines, =C-c C-c= to save,
+=C-c C-k= to cancel, or =C-c # d= to delete. Use =C-c # s= to preview
+worktree notes and =C-c # w= to copy them.
+
+Choose =Browse worktree annotations= under =C-c a m=. In the list, =RET= visits an exact match or previews
+the saved snapshot. Use =m= to mark, =s= to ask about marked notes or the current row, =f= for the file,
+=w= for the worktree, and =g= to refresh. Hunk notes retain the original patch and reattach only to
+unambiguous matches. Review the assembled request, including replies, in Compose before sending.
+
+*** Project tools
+
+- =C-c a d= produces architecture guidance, a C4 overview, domain context, or a testing guide in =.ai.code.files/architecture/=. Org diagrams request rendered files, preferably SVG, with relative links and =:exports results=. See this project's [[file:./docs/architecture/c4-overview.org][C4 overview]].
+- Choose =Identify Repository Improvement Opportunities= under =C-c a d= to research and rank changes before deciding what to implement.
+- In Dired, shell, Eshell, or vterm, use =C-c a != and start a request with a colon, such as =:count lines of Python recursively=. Review the shell command before running it.
+- =C-c a += (=ai-code-create-file-or-dir=) creates a file or directory. Use the vertical bar key in the menu to apply a prompt to the current file through a compatible CLI.
+
+** Sessions
+:PROPERTIES:
+:CUSTOM_ID: sessions
+:END:
+
+Start another session with =C-c a a=. Give it a label such as =fix= or =review=. Reusing a label across
+backends requires confirmation. Within one backend, use distinct labels. Use =C-c a w= to create worktrees,
+open the main checkout or worktree directory, or visit and remove worktrees through Magit.
+
+*** Session dashboard
+
+=C-c a Z= cycles through the current branch or worktree, the current project across worktrees, all
+projects, and hidden. Unavailable scopes are skipped. Inside the dashboard, =Z= cycles visible scopes and
+=q= closes it. =M-x ai-code-session-dashboard= toggles the full view.
+
+[[file:./session_dashboard.png]]
+
+| Key | Action |
+|-----+--------|
+| =RET= or double-click | Visit the session in its window or tab |
+| =S-<up>= / =S-<down>= | Visit the previous or next session and keep dashboard focus |
+| =r= / =g= | Refresh Git status and the age of each state |
+| =D= | Open Magit status |
+| =k= | Kill the session |
+| =q= | Close the dashboard |
+
+These shortcuts also work in Evil normal state. Visiting a session reuses its window or Emacs tab where
+possible. A hidden session reopens in its side window. The dashboard updates on session activity. Hover
+over the last prompt in the global view for a preview.
+
+*** Session tabs
+
+Two or more live sessions on one branch and worktree get window tabs, even with different task files. Click
+a tab or use =M-x tab-line-switch-to-next-tab= and =M-x tab-line-switch-to-prev-tab=. Set
+=ai-code-session-tab-line-enabled= to =nil= to disable them.
+
+[[file:./session_tabs.svg]]
+
+*** Sessions Needing Attention
+
+Enable =(ai-code-session-attention-mode 1)= for badges on session windows and the Emacs tab bar. The
+dashboard also shows stopped processes.
+
+| Badge | Meaning |
+|-------+---------|
+| =○= | Idle |
+| =◐= | Producing output |
+| =✓= | Finished while out of view |
+| =?= | Waiting for input, such as permission to run a tool |
+
+Visiting a session clears the last two badges. Working and done are inferred
+from terminal activity. Input requests need terminal status support, currently
+provided by Ghostel. See the [[file:./session_tab_line_badges.png][window badges]] and [[file:./tab_bar_session_badges.png][tab bar badges]].
+
+For experimental desktop notifications, run =M-x ai-code-notifications-toggle= or set
+=ai-code-notifications-enabled= to =t=. After an idle interval (=ai-code-backends-infra-idle-delay=,
+normally 15 seconds), inactive sessions can notify you through D-Bus on Linux or the minibuffer elsewhere.
+
+*** Which session gets the prompt?
+
+Regular prompts and slash commands prefer a live terminal session visible in the frame. If the source
+buffer is associated with a different live session, choose =Visible= or =Associated=. A successful send can
+update the file's association. Simply visiting another session leaves the task binding unchanged. With no
+visible session, AI Code dispatches to the selected backend. Task resume and migration stay with the
+current project.
+
+*** Session windows and links
+
+Use =C-.= and =C-,= to grow or shrink the side window. Follow file references such as =src/foo.el:42:7= or
+=src/foo.el#L42-L60=, nearby symbols, and URLs directly from the session. Symbol lookup tries xref,
+helm-gtags, then text search. Disable this with =(setq ai-code-session-link-enabled nil)=.
+
+[[file:./clickable_link_ai_session.png]]
+
+Managed CLI sessions can open =EDITOR= and =VISUAL= requests in an Emacs viewport. Set
+=ai-code-editor-viewport-auto-submit= to =nil= to save without submitting. Git editor requests always use
+save-only behavior.
+
+** Org tasks
+:PROPERTIES:
+:CUSTOM_ID: org-tasks
+:END:
+
+Use =C-c a k= (=ai-code-create-or-open-task-file=) to create or open a task file under =.ai.code.files/=.
+Record the original request, links, and acceptance criteria. A task associated with a worktree uses that
+checkout even if the file lives in the main repo. Use =C-c a n= to capture session notes and =C-c a /= to
+search them.
+
+| Choose under =C-c a K= | When to use it |
+|------------------------+----------------|
+| Resume task briefing | Return after a break and identify the next action. |
+| Verify branch / PR vs requirements | Check implementation against original sources. |
+| Grow next step | Discuss a small, testable increment before optionally writing a child TODO. |
+| Handoff / checkpoint | Save context or load it in another session. |
+| Generate deployment verification document | Prepare checks and source references for a deployment. |
+| Verify with a different agent | Independently check the claims in a saved Org section. |
+
+*** Portable Agent Handoff via Task Files
+
+Choose =Handoff / checkpoint= under =C-c a K=. The action depends on point.
+
+- In the body of an Org task outside a handoff section, ask the current agent to append a dated handoff with the goal, Git state, validation commands, blockers, and next action.
+- On any Org heading or inside a handoff section, load that subtree into the receiving session. To send the whole file, use =C-u M-x ai-code-agent-handoff=.
+- In a session buffer, request a checkpoint of the current conversation. Elsewhere, choose which action you want.
+
+*** Pick Up an Interrupted Task
+
+Select =Resume task briefing= under =C-c a K= and review the prompt. The agent reads the whole saved task,
+even if the buffer is narrowed, and appends a =Task Resume= subtree with progress, Git changes, unknowns,
+and a next action. It can do this without a prior handoff. The prompt asks the agent to wait before editing
+code or running tests.
+
+Revisit the original issue, PR, Slack thread, Radar, or log query. Preserve raw excerpts and time ranges. A
+previous summary helps locate these sources. Resume does not automatically refresh external discussions.
+
+*** Automatic Source Evidence in Opt-in Org Summaries
+
+When offered =Append result summary to current section?=, choose =y= to request one new subheading with a
+concrete conclusion, agent tag, local timestamp, and source links. Choose =n= to skip it. The resulting
+entry might look like this.
+
+#+begin_example
+,** AI Zero now disables retries :CODEX:
+[2026-12-13 Sun 09:00]
+
+- The zero-limit test failed before the fix. All three cases now pass.
+- Checked with python3 -m unittest. Deployment remains unverified.
+#+end_example
+
+=AI= is a TODO keyword only if you configure it in =org-todo-keywords=. The prompt asks the agent to
+preserve existing notes and TODO states.
+
+*** Automatic Artifacts in Opt-in Org Summaries
+
+The same note can include changed files, branch and HEAD, confirmed PRs, test commands, CI results, and
+remaining uncertainty. Separate local edits from committed work. Link existing images relative to the task
+and view them with =M-x org-toggle-inline-images=. Check the resulting note yourself. These are
+instructions to the agent, so a note alone cannot establish that a source was read or a command ran.
+
+** Testing and review
+:PROPERTIES:
+:CUSTOM_ID: testing-and-review
+:END:
 
 *** Harness Engineering Practice
 
-With [[file:./docs/emacs-mcp.org][Emacs MCP]] enabled, ask the agent to use =get_diagnostics= to record a
-baseline before editing. Check for /no new diagnostics/ in the touched files,
-then rerun the failing test and the wider suite.
-See [[file:./docs/verification.org][testing and review]] for the available checks.
+When the Emacs MCP tools are available, ask the agent to use =get_diagnostics= to record a baseline before
+editing. After each change, check for /no new diagnostics/ in the touched files. Run the focused regression
+test, then the relevant suite. Inspect the actual output and diff before accepting the fix.
 
-** AI coding CLI backend
+[[file:./emacs_mcp_tool_diagnosis.png]]
 
-Native backends include Claude Code, OpenAI Codex, Antigravity CLI, Pi,
-GitHub Copilot CLI, Cursor CLI, OpenCode, Aider, Grok CLI, Goose CLI,
-Kiro CLI, Kilo, Muse Code, CodeBuddy Code, Gemini CLI, and Open Interpreter.
-External backends include agent-shell (ACP), ECA, claude-code-ide.el,
-and claude-code.el. See [[file:./docs/backends.org][backend setup and configuration]].
+Use =C-c a b= to build, test, lint, or fix scoped Flycheck errors. For a test-driven change, press
+=C-c a t= in a source buffer.
 
-** Design Philosophy
+| TDD menu | Use it to |
+|----------+-----------|
+| 0 | Run the unit tests. |
+| 1 / 2 / 3 | Work through Red (failing test), Green (make it pass), and Blue (refactor) separately. |
+| 4 / 5 | Request Red and Green in one prompt, optionally including Blue. |
+| 6 | Generate learning tests that illustrate a topic. |
+| 7 | Derive acceptance tests from an original requirement, issue URL, or linked task context. |
+| 8 | Simplify redundant tests introduced by the branch against a selected base. |
 
-Emacs manages context, tasks, and review. Each agent controls its own tools,
-permissions, retries, and conversation. Backends such as agent-shell can
-also expose session events and controls directly in Emacs.
+With =(setq ai-code-auto-test-type 'ask-me)=, choose how to follow a code change, including the
+evidence-first option when you want the agent to demonstrate the outcome without prescribing every
+implementation step.
 
-*Looking ahead*, the priorities are to make it easier to spot sessions that
-need attention, verify changes, and carry decisions across agents while
-keeping a single-session setup simple.
+| Toggle after =C-c a= | Effect |
+|----------------------+--------|
+| =T= | Change the test follow-up setting. |
+| =F= | Offer numbered next steps in discussions. Customize =ai-code-next-step-suggestion-suffix= for the wording. |
+| =^= | Toggle prompt suffixes. Put recurring project instructions in =ai-code-prompt-suffix=. |
+| =C= | Toggle =ai-code-auto-commit-enabled= to ask for a commit after checks pass. Off by default. Requires prompt suffixes. |
 
-** Guides
+These settings add instructions to prompts. Emacs leaves execution to the agent. Verification, task resume,
+and handoff use their own instructions.
 
-| Guide | What's inside |
-|-------+---------------|
-| [[file:./docs/setup.org][Installation and dependencies]] · [[file:./docs/windows.org][Windows]] | Terminal selection, optional packages, screenshot capture |
-| [[file:./docs/backends.org][Backend configuration]] | Install or upgrade a CLI, switch agents, manage skills |
-| [[file:./docs/workflows.org][Commands and examples]] | Menu screenshot, context, prompt history, annotations, Magit hunks |
-| [[file:./docs/sessions.org][Sessions and worktrees]] | Dashboard, tabs, status badges, prompt routing, notifications |
-| [[file:./docs/tasks.org][Org task files]] | Source evidence, artifacts, handoffs, resuming interrupted work |
-| [[file:./docs/verification.org][Testing and review]] | TDD, refactoring, independent verification, pull requests |
-| [[file:./docs/emacs-mcp.org][Emacs MCP tools]] | Diagnostics, editor state, debugging, optional =eval_elisp= with =capture_messages= and =include_backtrace= |
-| [[file:./docs/faq.org][FAQ]] | CLI startup, terminal behavior, approvals and troubleshooting |
-| [[file:./docs/resources.org][Further reading]] | AI-assisted programming books and related Emacs packages |
+*** Refactoring
+
+Use =C-c a r= on a function to select a technique from the refactoring catalog. Choose
+=Suggest Refactoring Strategy= and then =Improve architectural coherence= to investigate competing models,
+duplicated state, and incomplete migrations. For a branch or repository topic, try
+=Value-driven Simplification= to discuss what can be removed and how to verify the result before making
+changes.
+
+*** Verify a branch or PR against requirements
+
+Select the original request or put point in its Org section, including a completed task. Press =C-c a K=
+and choose =Verify branch / PR vs requirements=. A selection takes precedence. Without either source you
+can enter the problem or let the reviewer trace it from a PR.
+
+- *Current branch* needs a requirement. Check the comparison base, committed changes, and staged and unstaged work separately.
+- *GitHub PR* takes a URL. The reviewer can use GitHub MCP or =gh= to inspect its actual base, head, diff, linked issues, discussions, and CI without checking it out locally.
+
+Verify always opens Compose. Edit the scope and criteria, then press =C-c C-c= to proceed or =C-c C-k= to
+cancel. If multiple sessions are live in the project, choose a reviewer. Discuss missing behavior,
+regressions, and uncertainty against the original sources. Ask for a concrete example or another check
+before accepting a conclusion.
+
+Verify instructs the agent to leave code, tests, configuration, Git state, and PR metadata unchanged.
+Backend permissions still apply. If you opted into Org notes, the prompt permits one new result section
+after you explicitly finish the discussion.
+
+Run =M-x ai-code-verify-check-code-state= in the original buffer to detect changes since the local
+observation. It checks HEAD, Git status and tracked patch fingerprints. It cannot establish the contents of
+untracked files, ignored files, unsaved edits, or submodules. Recheck remote PR revisions before relying on
+a review.
+
+*** Verify with a different agent
+
+To review another agent's findings, save the Org file and start an independent session. Return to the
+section and choose =Verify with a different agent= under =C-c a K=. Edit the prompt and explicitly select
+the reviewer. The reviewer checks the subtree and writes a sibling section listing confirmed, contradicted,
+and unverified claims with source links.
+
+*** Pull requests and deployment
+
+Press =C-c a v= and choose an action. To skip the source prompt, set =ai-code-default-review-source= to
+='github-mcp= or ='gh-cli=. The default =nil= lets you choose each time.
+
+| Action | What to supply and inspect |
+|--------+----------------------------|
+| Review the PR | A PR or diff, optionally with your Org task and stored context. Check findings against affected lines and reproducible failures. |
+| Review current branch with difftastic | Install [[https://github.com/pkryger/difftastic.el][pkryger/difftastic.el]] for a structural diff. |
+| Verify context | Select claims or use the current Org section. Ask for current sources and unresolved gaps. |
+| Verify deployment | Provide a change URL and environment. Check merge state, deployed revision, and runtime behavior separately. |
+| Derive PR learning document | Supply the PR and output directory. The default is =.ai.code.files/architecture/=. See [[https://github.com/tninja/ai-code-interface.el/pull/633][repository learning document workflow]]. |
+| Value-driven Simplification for PR | Give a PR URL and discuss which changes could be removed safely. |
+| Send out PR for current branch | Check the committed diff, original requirements, actual test results, and outstanding checks before publishing. |
+
+** Built-in Emacs MCP Tools
+:PROPERTIES:
+:CUSTOM_ID: built-in-emacs-mcp-tools
+:END:
+
+AI Code can run a local Model Context Protocol (MCP) server and pass a session-specific configuration to
+supported agents. The default list is shown below. Set it explicitly if you previously disabled an
+integration.
+
+#+begin_src emacs-lisp
+(setq ai-code-mcp-agent-enabled-backends
+      '(codex open-interpreter github-copilot-cli claude-code antigravity pi))
+#+end_src
+
+1. From the project, start a supported agent with =C-c a a=.
+2. In the session buffer run =M-x ai-code-mcp-agent-show-buffer-status=. Look for =:backend=, =:session-id=, and a local =:server-url=.
+3. Ask the agent to call =project_info= and =imenu_list_symbols=. Check the returned project path and symbols against the open file.
+
+[[file:./emacs_mcp_tools.png]]
+
+| What the agent needs | Tools |
+|----------------------+-------|
+| Project and open buffers | =project_info=, =get_project_files=, =get_project_buffers=, =visible_buffers= |
+| Point, selection, and live buffer text | =editor_state=, =buffer_query= |
+| Raw task context and source links | =get_org_heading_context=, including the =snapshot_stale= flag |
+| Symbols and references | =imenu_list_symbols=, =xref_find_definitions_at_point=, =xref_find_references=, =treesit_info= |
+| Diagnostics and key bindings | =get_diagnostics=, =get_key_binding_info= |
+| Emacs runtime | =get_buffer_runtime_state=, =get_variable_value=, =get_variable_binding_info=, =get_function_info=, =get_feature_load_state= |
+| Messages and errors | =get_recent_messages=, =get_last_error_backtrace= |
+
+Pi requires built-in MCP support. AI Code loads a per-session extension. =ai-code-mcp-agent-pi-exposure=
+defaults to ="codemode"=, with selected tools exposed directly via =ai-code-mcp-agent-pi-tool-exposure=.
+Antigravity uses a private temporary directory passed with =--add-dir=. It is removed when the session
+exits or Emacs shuts down.
+
+Use =C-c a g= for other MCP servers such as [[https://github.com/github/github-mcp-server][Github MCP]], [[https://github.com/sooperset/mcp-atlassian][Atlassian MCP]], [[https://github.com/crystaldba/postgres-mcp][Postgresql MCP]], [[https://github.com/docker/mcp-gateway][Docker]], [[https://github.com/containers/kubernetes-mcp-server][Kubernetes]].
+Examples include [[file:./docs/emacs-package-cleanup-with-ai-agent.org][finding unused packages]] and [[file:./docs/emacs-mcp-use-cases.org][working with live buffers]].
+
+*** Debug Emacs
+
+Press =C-c a j= to investigate a runtime issue. Debugging tools are enabled by default. Set
+=ai-code-mcp-debug-tools-enabled= to =nil= to disable them.
+
+*Arbitrary Lisp evaluation is off by default.* Only enable it for a trusted
+session. It can run arbitrary code with the permissions of your Emacs process.
+
+#+begin_src emacs-lisp
+(setq ai-code-mcp-debug-tools-enable-eval-elisp t)
+#+end_src
+
+=eval_elisp= accepts one form in =code=. Optional arguments include =buffer_name= or =file_path= for
+context, =capture_messages= for new messages, =include_backtrace= for failures, and =timeout_ms=.
+
+*** Add a New MCP Tool
+
+Register a function before starting the session. Evaluate the final form to check the tool list. Restart
+existing sessions and ask the agent to call =current_buffer_name=.
+
+#+begin_src emacs-lisp
+(require 'ai-code-mcp-server)
+
+(defun ai-code-mcp-current-buffer-name ()
+  "Return the buffer name for the active MCP session."
+  (buffer-name (current-buffer)))
+
+(ai-code-mcp-make-tool
+ :function #'ai-code-mcp-current-buffer-name
+ :name "current_buffer_name"
+ :description "Return the current Emacs buffer name."
+ :args nil)
+
+(ai-code-mcp-dispatch "tools/list")
+#+end_src
+
+** FAQ
+:PROPERTIES:
+:CUSTOM_ID: faq
+:END:
+
+*** The CLI exits immediately or Emacs cannot find it
+
+Look in the preserved terminal buffer and =*Messages*= for the executable, working directory, and exit
+status if available. Use =M-: (executable-find "codex") RET= with the executable from the backend table. If
+it returns =nil=, check both =exec-path= and the =PATH= inherited by GUI Emacs. Start the terminal on its
+own to check its native module before retrying the session.
+
+*** The CLI keeps asking for tool approval during TDD
+
+Approvals belong to the CLI. Configure permissions for the specific test commands you trust. Broad approval
+flags affect the entire session, including commands unrelated to tests.
+
+*** How do I use my ChatGPT account with Codex?
+
+Run =codex login=, select your ChatGPT account, and check the active authentication method before resuming
+work.
+
+*** How do I exit the Claude Code slash menu?
+
+Try Ctrl+Escape if Escape alone does not work. See [[https://github.com/tninja/ai-code-interface.el/issues/398][issue #398]].
+
+*** OpenCode flickers in Doom Emacs with Eat
+
+Try vterm or set the OpenCode theme to =system=. See [[https://github.com/tninja/ai-code-interface.el/issues/9#issuecomment-3543277108][the report]] and [[https://github.com/tninja/ai-code-interface.el/issues/9#issuecomment-3543335121][the suggested workaround]].
+
+*** How can I keep longer Ghostel sessions and adjust image previews?
+
+Increase scrollback before starting the terminal. Ghostel supports Kitty graphics. AI Code also previews
+local image paths while keeping them clickable. Toggle previews with =M-x ai-code-toggle-image-preview=.
+
+#+begin_src emacs-lisp
+(setq ghostel-max-scrollback (* 20 1024 1024)
+      ai-code-session-link-ghostel-image-preview-enabled t
+      ai-code-session-link-ghostel-image-preview-max-bytes (* 10 1024 1024)
+      ai-code-session-link-ghostel-image-preview-max-width nil
+      ai-code-session-link-ghostel-image-preview-max-height nil)
+#+end_src
+
+Use logical pixels for a fixed width or height cap. The default =nil= fits the session window. For trusted
+local sessions, customize =ai-code-backends-infra-ghostel-kitty-graphics-mediums= to select supported
+file-loading methods.
+
+*** Can I switch Gemini CLI to a faster model?
+
+Choose a Flash model supported by your CLI and account. Replace the example ID as needed.
+
+#+begin_src emacs-lisp
+(setq ai-code-gemini-cli-program-switches '("--model" "gemini-3-flash-preview"))
+#+end_src
+
+** Further reading
+
+- *Testing and refactoring* · [[https://martinfowler.com/books/refactoring.html][Refactoring]] · [[https://refactoring.com/catalog/][refactoring catalog]] · [[https://growing-object-oriented-software.com/][Growing Object-Oriented Software, Guided by Tests]] · [[https://newsletter.kentbeck.com/p/canon-tdd][Canon TDD]]
+- *Design and simplification* · [[https://martinfowler.com/fragments/2026-12-05.html][Fragments: December 5 (2026)]] · [[https://maevyn.codes/decoherence][The Decoherence Trap]] · [[https://github.com/tninja/ai-code-interface.el/pull/497][PR #497]] · [[https://martinfowler.com/articles/exploring-gen-ai/tdd-in-the-agent-loop.html][TDD inside the agent loop - theater or actual value?]] · [[https://martinfowler.com/articles/exploring-gen-ai/refactoring-economic-benefit.html][The Economic Benefit of Refactoring]] · [[https://martinfowler.com/articles/orchestrator-tax.html][The Orchestrator's Tax]] · [[https://martinfowler.com/articles/llm-and-dsls.html][DSLs Enable Reliable Use of LLMs]]
+- *Harnesses and context* · [[https://martinfowler.com/articles/exploring-gen-ai/context-engineering-coding-agents.html][Context Engineering for Coding Agents]] · [[https://github.com/AmazingAng/old-coder][AmazingAng/old-coder]] · [[https://github.com/tninja/ai-code-interface.el/pull/469][PR #469]] · [[https://martinfowler.com/articles/harness-engineering.html][Harness engineering for coding agent users]]
+- *Independent review* · [[https://martinfowler.com/rachels-ramblings/good-devs-wary.html][Why are good developers so wary of agentic development?]] · [[https://annievella.com/posts/supervisory-engineering-work/][Supervisory Engineering Work]] · [[https://martinfowler.com/fragments/2026-10-28.html][October 28 Fragment]] · [[https://copyconstruct.medium.com/how-to-effectively-debug-when-you-no-longer-understand-the-code-bd3dcb2c5f7b][How to effectively debug when you no longer understand the code]] · [[https://martinfowler.com/fragments/2026-10-21.html][October 21, 2026 Fragment]]
+- *Pull requests* · [[https://claude.dev/blog/solving-code-review-at-anthropic/][How the Claude Code team does code review]] · [[https://github.blog/ai-and-ml/github-copilot/beyond-code-generation-a-developers-guide-to-agentic-engineering/][Beyond code generation: A developer's guide to agentic engineering]]
+- *Org tasks and traceability* · [[https://github.com/JetBrains/thinkrail/tree/main/packages/spec-graph][Spec Graph]] · [[https://github.com/JetBrains/thinkrail/blob/main/packages/pi-todos/SPEC.md][pi-todos artifact model]] · [[https://github.com/JetBrains/thinkrail/blob/main/packages/server/src/todos/artifacts.ts][artifact tracking]] · [[https://github.com/tninja/ai-code-interface.el/pull/541][Verify workflow]]
+
+[[https://github.com/tninja/aider.el/blob/main/appendix.org#be-careful-about-ai-generated-code][Why Agile development with AI?]]
+
+** AI Assisted Programming related books
+
+- [[https://www.oreilly.com/library/view/building-the-agentic/9781807782771/][Building the Agentic Software Factory]], by Alex Merced and Benedikt Stemmildt, Oct 2026
+- [[https://pragprog.com/titles/ubaidev/process-over-magic-beyond-vibe-coding/][Process Over Magic: Beyond Vibe Coding]], by Uberto Barbini, June 2026
+- [[https://www.oreilly.com/library/view/vibe-coding-architecture/9781808654916/][Vibe Coding Architecture at Scale]], by Peter Isberg, Sept 2026
+- [[https://www.manning.com/books/spec-driven-ai-development][Spec-Driven AI Development: From Intent to Trusted Code]], by Hari Krishnan, Leigh Griffin, Tomasz Lelek, and Artur Skowroński, Oct 2026 (free eBook)
+- [[https://link.springer.com/book/10.1007/979-8-8688-2851-5][Spec-Driven Development: From Specs to Code with AI Agents]], by Simon Martinelli, Aug 2026
+- [[https://www.oreilly.com/library/view/enterprise-vibe-coding/9781808087394/][Enterprise Vibe Coding for Agentic Engineering]], by Valentina Alto, Aug 2026
+- [[https://www.oreilly.com/library/view/agentic-coding-with/9781806022595/][Agentic Coding with Claude Code]], by Eden Marco, Mar 2026
+- [[https://www-aux.manning.com/books/claude-for-software-engineers][Claude for Software Engineers: Build, Test, Automate]], by Elton Stoneman, Mark Winteringham, Tomasz Lelek, and Artur Skowroński, Oct 2026 (free eBook)
+- [[https://link.springer.com/book/10.1007/979-8-8688-2670-2][Practical Agentic Coding]], by Abhijeet Patil and Manisha Patil, Nov 2026
+- [[https://learning.oreilly.com/library/view/beyond-vibe-coding/9798341634749/][Beyond Vibe Coding]], by Addy Osmani, August, 2025
+- [[https://learning.oreilly.com/library/view/critical-thinking-habits/0642572243326/][Critical Thinking Habits for Coding with AI]], by Andrew Stellman, Oct 2025
+- [[https://www.amazon.com/Software-Testing-Generative-Mark-Winteringham/dp/1633437361/ref=sr_1_34?crid=2MDJBJSIIFHHB&dib=eyJ2IjoiMSJ9.r49jgbX_SxOsAZOy3KnPP9rvtd9VmO1Jjn2Gcon-UgRSwLnzEtcArbaYhW-0h3PyxiJt_4RpfEqhGuiHyh8H-r11rZXxGPxnlIZh0eEaxrvpfKmKJO-mVPk2NRiNp_HRvy8BQqRSeqxMAmuCtGEfu-XofuacCNaxrTDIgNNL23MCTymRqIYQKCJlgW6MUvE00RLnIUYy3j-MSUILOhRpj3HLIJnN0jTyWI8MXfJ3oZGvw4orwskyYZR7kb1_fDX7LLF622PXZmiWn-wFEergew7_6G5D31icv4uNlcIC1Ts.Vf51k-Ag1zVOkmkjkDiVWjpoky698yTcppUBllLxjs4&dib_tag=se&keywords=AI+programming&qid=1748737750&sprefix=ai+programming%2Caps%2C352&sr=8-34][Software Testing with Generative AI]], by Mark Winteringham, Dec 2024
+
+- [[https://github.com/tninja/aider.el?tab=readme-ov-file#ai-assisted-programming-related-books][More AI Assisted Programming related books]]
+
+** Related Emacs packages
+- Claude Code ([[https://github.com/stevemolitor/claude-code.el][claude-code.el]])
+- Claude Code IDE ([[https://github.com/manzaltu/claude-code-ide.el][claude-code-ide.el]])
+- Gemini CLI ([[https://github.com/linchen2chris/gemini-cli.el][gemini-cli.el]])
+- [[https://github.com/xenodium/agent-shell][agent-shell]] ([[https://github.com/xenodium/acp.el][acp.el]])
+- [[https://eca.dev/][ECA (Editor Code Assistant)]]
+- [[https://github.com/dnouri/pilish][pilish (PI coding agent)]]
+- [[https://github.com/acmorrow/claude-code-ide-extras][claude-code-ide-extras.el]]
 
 ** Contributing
 
-[[https://github.com/tninja/ai-code-interface.el/issues][Issue reports]], suggestions, and pull requests are welcome. See the [[file:./docs/architecture/repo-map.org][repository map]] to find the relevant module.
+To add a backend, customize =ai-code-backends= or follow the [[https://github.com/tninja/ai-code-interface.el/pull/2][Copilot example]].
+For a request, include the executable, install and resume commands, and
+configuration path. [[https://github.com/tninja/ai-code-interface.el/issues][Issue reports]], suggestions, and pull requests are welcome.
+The [[file:./docs/architecture/repo-map.org][repository map]] describes the modules.
 
 ** License
 
