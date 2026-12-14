@@ -699,26 +699,13 @@ Do not split windows or create a missing task file."
     (preserve-size . (nil . t)))
   "Show the dashboard in a full-width non-side bottom window.")
 
-(defun ai-code-session-dashboard-visit (&optional keep-panel)
-  "Visit the selected session and its associated task, preserving layout.
-Prefer a visible session in the current tab, then an existing session tab,
-then the current AI session window, and finally open a session side window
-without creating a full-screen tab.  When KEEP-PANEL is non-nil, keep
-focus in the session dashboard window."
-  (interactive)
-  (let* ((session (or (ai-code-session-dashboard--session-at-point)
-                      (user-error "No live AI session on this line")))
-         (session-id (ai-code-session-id session))
-         (buffer (ai-code-session-buffer session))
-         (dashboard-buffer (current-buffer))
-         (dashboard-pt (point))
-         (dashboard (get-buffer-window dashboard-buffer))
-         (dashboard-hscroll (and dashboard (window-hscroll dashboard)))
-         window)
+(defun ai-code-session-visit (session &optional dashboard)
+  "Visit SESSION and its task, reusing the layout anchored by DASHBOARD.
+Return the selected session window."
+  (let ((buffer (ai-code-session-buffer session))
+        window)
     (unless (buffer-live-p buffer)
       (user-error "No live AI session on this line"))
-    (when hl-line-mode
-      (hl-line-highlight))
     (setq window
           (or (get-buffer-window buffer)
               (ai-code-session-dashboard--visit-existing-tab buffer)
@@ -733,6 +720,26 @@ focus in the session dashboard window."
       (setq ai-code-backends-infra--last-accessed-buffer buffer))
     (select-window window)
     (ai-code-session-dashboard--show-task (ai-code-session-task-file session))
+    window))
+
+(defun ai-code-session-dashboard-visit (&optional keep-panel)
+  "Visit the selected session and its associated task, preserving layout.
+Prefer a visible session in the current tab, then an existing session tab,
+then the current AI session window, and finally open a session side window
+without creating a full-screen tab.  When KEEP-PANEL is non-nil, keep
+focus in the session dashboard window."
+  (interactive)
+  (let* ((session (or (ai-code-session-dashboard--session-at-point)
+                      (user-error "No live AI session on this line")))
+         (session-id (ai-code-session-id session))
+         (dashboard-buffer (current-buffer))
+         (dashboard-pt (point))
+         (dashboard (get-buffer-window dashboard-buffer))
+         (dashboard-hscroll (and dashboard (window-hscroll dashboard)))
+         window)
+    (when hl-line-mode
+      (hl-line-highlight))
+    (setq window (ai-code-session-visit session dashboard))
     (let ((panel (or (get-buffer-window dashboard-buffer)
                      (get-buffer-window ai-code-session-dashboard-buffer-name)
                      (and keep-panel

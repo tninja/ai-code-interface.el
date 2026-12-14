@@ -700,6 +700,7 @@ directly modify agent configurations."
   ("a" "Start AI CLI (C-u: args)" ai-code-cli-start)
   ("R" "Resume AI CLI (C-u: args)" ai-code-cli-resume-with-session-checkpoint)
   ("z" "Switch to AI CLI (C-u: hide)" ai-code-cli-switch-to-buffer-or-hide)
+  ("N" "Next session needing attention" ai-code-session-jump-to-attention)
   ("Z" ai-code-cycle-session-dashboard
    :description ai-code-session-dashboard-description
    :transient t)
@@ -777,7 +778,6 @@ directly modify agent configurations."
   ("." "Init projectile and gtags" ai-code-init-project)
   ("P" "Migrate MCPs/plugins from agent" ai-code-migrate-agent-integrations)
   ;; ("m" "Debug python MCP server" ai-code-debug-mcp)
-  ;; ("N" "Toggle notifications" ai-code-notifications-toggle)
   ;; DONE: Add a menu item here: Given a new customized variable, which suppose to be a list of strings, by default it is nil. User can choose one from it, probably with complet-reading, and it will be sent to AI session with ai-code--insert-prompt. This is useful for user to quickly send some pre-defined prompt templates or instructions to AI, like a shortcut.
   ;; ("o" "Open recent file (C-u: insert)" ai-code-git-repo-recent-modified-files)
   ("|" "Apply prompt on file" ai-code-apply-prompt-on-current-file)

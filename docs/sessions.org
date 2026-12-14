@@ -69,6 +69,33 @@ When two or more live AI sessions belong to the same branch/worktree, native Ema
 
 ** Sessions Needing Attention
 
+*** Mode line and quick navigation
+
+While editing code, =AI: ?2 ✓1= means two sessions need input and one finished out of view.
+The summary is on by default across projects. Zero counts disappear. If nothing needs attention,
+the entire summary disappears and you can still browse sessions with =C-c a Z=.
+
+[[file:../session_mode_line.png]]
+
+/Emacs with five example sessions and simulated states./
+
+- Click the counts to list live sessions in priority order. Requests for input come first,
+  followed by unseen results, working sessions, and idle sessions. The oldest alerts in
+  each group come first. Use the branch, agent, label, and session ID to tell similar entries apart.
+- Choose a session to visit it and its associated task using the same window rules as the
+  dashboard. Dismiss the menu to stay in your editor.
+- Press =C-c a N= (=M-x ai-code-session-jump-to-attention=) to visit the first pending
+  session directly. This skips working and idle sessions and works with the summary hidden.
+
+Custom mode lines need to include =global-mode-string= to display the counts.
+To hide the summary, add the following after loading =ai-code=.
+
+#+begin_src emacs-lisp
+(ai-code-session-mode-line-mode -1)
+#+end_src
+
+*** Optional tab badges
+
 Enable =ai-code-session-attention-mode= to see each session's status on its window tab, even when the Emacs tab bar is hidden. For example, =◐ Codex= and =? Claude= mean Codex is working and Claude needs your input.
 
 #+begin_src emacs-lisp
