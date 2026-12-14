@@ -132,6 +132,7 @@ A global redraw on every working/idle flip can change mode-line heights,
 which resizes terminal windows and makes AI CLIs repaint their screen."
   (ai-code-test-attention--with-sessions (a)
     (let ((ai-code-session-attention-mode nil)
+          (ai-code-session-mode-line-mode nil)
           (redraws 0))
       (cl-letf (((symbol-function 'force-mode-line-update)
                  (lambda (&rest _) (setq redraws (1+ redraws)))))
@@ -224,6 +225,7 @@ which resizes terminal windows and makes AI CLIs repaint their screen."
 (ert-deftest ai-code-test-attention-mode-installs-and-removes-display ()
   "The global mode adds and removes its tab-bar and window hooks."
   (let ((window-buffer-change-functions nil)
+        (ai-code-session-mode-line-mode nil)
         (tab-bar-tab-name-format-functions (list #'tab-bar-tab-name-format-face)))
     (ai-code-session-attention-mode 1)
     (unwind-protect
@@ -238,6 +240,119 @@ which resizes terminal windows and makes AI CLIs repaint their screen."
     (should-not window-buffer-change-functions)
     (should (equal tab-bar-tab-name-format-functions
                    (list #'tab-bar-tab-name-format-face)))))
+
+(ert-deftest ai-code-test-attention-mode-line-counts-live-sessions ()
+  "Show only pending live sessions, and drop zero counts."
+  (ai-code-test-attention--with-sessions (a b c d)
+    (dolist (buffer (list a b c))
+      (set-process-query-on-exit-flag
+       (make-pipe-process :name "attention" :buffer buffer) nil))
+    (ai-code-session-attention-set-working a t)
+    (ai-code-session-attention-mark d 'waiting)
+    (should-not (ai-code-session-attention--summary))
+    (ai-code-session-attention-mark a 'done)
+    (should (equal (ai-code-session-attention--summary) " AI: ✓1"))
+    (ai-code-session-attention-mark b 'waiting)
+    (ai-code-session-attention-mark c 'waiting)
+    (should (equal (ai-code-session-attention--summary) " AI: ?2 ✓1"))
+    (set-window-buffer (selected-window) a)
+    (ai-code-session-attention--clear-visible)
+    (should (equal (ai-code-session-attention--summary) " AI: ?2"))
+    (ai-code-session-unregister b)
+    (delete-process (get-buffer-process c))
+    (should-not (ai-code-session-attention--summary))))
+
+(ert-deftest ai-code-test-attention-mode-line-default ()
+  "Display counts by default without forcing redraw on every working flip."
+  (should ai-code-session-mode-line-mode)
+  (should (member '(:eval (ai-code-session-attention--summary)) global-mode-string))
+  (ai-code-test-attention--with-sessions (a)
+    (let ((ai-code-session-attention-mode nil)
+          (redraws 0))
+      (cl-letf (((symbol-function 'force-mode-line-update)
+                 (lambda (&rest _) (cl-incf redraws))))
+        (ai-code-session-attention-set-working a t)
+        (ai-code-session-attention-set-working a nil)
+        (should (zerop redraws))
+        (ai-code-session-attention-mark a 'done)
+        (should (= redraws 1))))))
+
+(ert-deftest ai-code-test-attention-mode-line-independent ()
+  "Either display can keep the visibility hook active on its own."
+  (let ((window-buffer-change-functions nil)
+        (tab-bar-tab-name-format-functions nil)
+        (global-mode-string (list "clock"))
+        (ai-code-session-attention-mode nil)
+        (ai-code-session-mode-line-mode nil))
+    (unwind-protect
+        (progn
+          (ai-code-session-mode-line-mode 1)
+          (ai-code-session-mode-line-mode 1)
+          (should (= (length global-mode-string) 2))
+          (should-not tab-bar-tab-name-format-functions)
+          (ai-code-session-attention-mode 1)
+          (ai-code-session-attention-mode -1)
+          (should (memq #'ai-code-session-attention--clear-visible
+                        window-buffer-change-functions))
+          (ai-code-session-attention-mode 1)
+          (ai-code-session-mode-line-mode -1)
+          (should (equal global-mode-string '("clock")))
+          (should (memq #'ai-code-session-attention--clear-visible
+                        window-buffer-change-functions)))
+      (ai-code-session-mode-line-mode -1)
+      (ai-code-session-attention-mode -1))
+    (should-not window-buffer-change-functions)))
+
+(ert-deftest ai-code-test-attention-jump-by-priority-and-age ()
+  "Prefer older waits, then unseen results, ignoring stopped sessions."
+  (ai-code-test-attention--with-sessions (a b c d)
+    (dolist (buffer (list a b c))
+      (set-process-query-on-exit-flag
+       (make-pipe-process :name "attention" :buffer buffer) nil))
+    (cl-loop for buffer in (list d a b c)
+             for state in '(waiting done waiting waiting)
+             for since from 1 do
+             (ai-code-session-update-metadata
+              buffer (list :attention state :attention-since since)))
+    (let (visited)
+      (cl-letf (((symbol-function 'ai-code-session-visit)
+                 (lambda (session &optional _dashboard)
+                   (let ((buffer (ai-code-session-buffer session)))
+                     (push buffer visited)
+                     (ai-code-session-attention-clear buffer)))))
+        (dotimes (_ 4) (ai-code-session-jump-to-attention))
+        (should (equal (reverse visited) (list b c a)))))))
+
+(ert-deftest ai-code-test-attention-popup ()
+  "Order live sessions and only visit an explicit, still live selection."
+  (ai-code-test-attention--with-sessions (a b c d)
+    (dolist (buffer (list a b c d))
+      (set-process-query-on-exit-flag
+       (make-pipe-process :name "attention" :buffer buffer) nil))
+    (ai-code-session-attention-set-working a t)
+    (ai-code-session-attention-mark b 'done)
+    (ai-code-session-attention-mark c 'waiting)
+    (let* ((summary (ai-code-session-attention--summary))
+           (map (get-text-property 1 'keymap summary))
+           (command (lookup-key map [mode-line down-mouse-1]))
+           selection visited ids)
+      (cl-letf (((symbol-function 'x-popup-menu)
+                 (lambda (_event menu)
+                   (setq ids (mapcar #'cdr (cdadr menu)))
+                   selection))
+                ((symbol-function 'ai-code-session-visit)
+                 (lambda (s &optional _dashboard)
+                   (push (ai-code-session-buffer s) visited))))
+        (funcall command 'click)
+        (should (equal ids '("S3" "S2" "S1" "S4")))
+        (should-not visited)
+        (setq selection "S2")
+        (funcall command 'click)
+        (should (equal visited (list b)))
+        (ai-code-session-unregister b)
+        (funcall command 'click)
+        (should (equal visited (list b)))))))
+
 (provide 'test_ai-code-session-attention)
 
 ;;; test_ai-code-session-attention.el ends here
