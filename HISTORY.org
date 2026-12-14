@@ -2,6 +2,12 @@
 * Release history
 
 ** Main branch change
+- Feat: Show pending AI sessions in the mode line with a priority menu and quick jump (=C-c a N=) (#692)
+- Refactor: Remove the branch/worktree scope from the session dashboard, cycling between project and all projects (#684, #687)
+- Feat: Ground Grill Me in project docs and record agreed design decisions and glossary terms (#689, #690)
+- Refactor: Share ANSI dim text SGR handling between Ghostel and vterm (#688)
+- Doc: Streamline README with core setup and workflow overview and organize advanced topic guides under =docs/= (#691)
+- Feat: Show per-session status badges on AI window tabs when =ai-code-session-attention-mode= is enabled (#685, #686)
 
 ** 2.03
 - Feat: Add branch/worktree session tabs to AI session windows using native =tab-line-mode= (#680, #683)
