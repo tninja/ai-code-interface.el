@@ -13,8 +13,11 @@
 (require 'ai-code-backends-infra)
 
 (declare-function ghostel-exec "ghostel" (buffer program &optional args))
+(declare-function vterm "vterm" (&optional buffer-name))
 
 (defvar ai-code-backends-infra--launch-program)
+(defvar vterm-shell)
+(defvar vterm-tramp-shells)
 
 (ert-deftest test-ai-code-backends-infra-ghostel--resolve-program-finds-bare-executable ()
   "Bare executable names should be resolved before Ghostel starts them."
@@ -142,6 +145,60 @@
           (should (equal program-seen "/usr/local/bin/agy"))
           (should (equal args-seen '("--continue"))))
       (when (get-buffer buffer-name)
+        (kill-buffer buffer-name)))))
+
+(ert-deftest test-ai-code-backends-infra-ghostel--resolve-program-skips-local-lookup-when-remote ()
+  "Remote Ghostel buffers must not resolve bare CLI names on the local host."
+  (let ((default-directory "/ssh:devbox:/home/dev/repo/")
+        (ai-code-backends-infra--launch-program "claude")
+        searched)
+    (cl-letf (((symbol-function 'file-remote-p)
+               (lambda (path &rest _args)
+                 (and (stringp path) (string-prefix-p "/ssh:" path) "/ssh:devbox:")))
+              ((symbol-function 'executable-find)
+               (lambda (_program &optional _remote)
+                 (setq searched t)
+                 "/opt/homebrew/bin/claude")))
+      (should
+       (equal (ai-code-backends-infra-ghostel--resolve-program "claude")
+              "claude"))
+      (should-not searched))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-create-session-binds-tramp-shells-when-remote ()
+  "Remote vterm sessions should bind `vterm-tramp-shells' to run the AI CLI."
+  (let* ((buffer-name " *test-ai-code-vterm-tramp*")
+         (vterm-tramp-shells '(("mockssh" login-shell)))
+         seen-shell
+         seen-tramp-shells)
+    (unwind-protect
+        (cl-letf (((symbol-function 'file-remote-p)
+                   (lambda (path &optional identification _connected)
+                     (when (and (stringp path)
+                                (string-prefix-p "/mockssh:devbox:" path))
+                       (if (eq identification 'method)
+                           "mockssh"
+                         "/mockssh:devbox:"))))
+                  ((symbol-function 'ai-code-backends-infra--set-session-directory)
+                   #'ignore)
+                  ((symbol-function 'ai-code-backends-infra--configure-vterm-buffer)
+                   #'ignore)
+                  ((symbol-function 'vterm)
+                   (lambda (name)
+                     (setq seen-shell vterm-shell
+                           seen-tramp-shells vterm-tramp-shells)
+                     (get-buffer-create name))))
+          (ai-code-backends-infra-vterm-create-session
+           buffer-name "/mockssh:devbox:/repo/"
+           '("claude" "--mcp-config" "/tmp/mcp.json")
+           '("AI_CODE_MCP_BEARER_TOKEN=tok"))
+          (should (stringp seen-shell))
+          (should (equal (list seen-shell)
+                         (cdr (assoc "mockssh" seen-tramp-shells))))
+          (should (equal (list seen-shell)
+                         (cdr (assoc t seen-tramp-shells)))))
+      (when (get-buffer buffer-name)
+        (with-current-buffer buffer-name
+          (setq-local default-directory temporary-file-directory))
         (kill-buffer buffer-name)))))
 
 (provide 'test_ai-code-backends-infra-ghostel-executable)

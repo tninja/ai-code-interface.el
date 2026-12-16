@@ -596,22 +596,301 @@
       (delete-directory working-dir t))))
 
 (ert-deftest ai-code-test-mcp-agent-skips-remote-working-directory ()
-  "Preparing MCP launch in a remote TRAMP directory should skip injection."
-  (let ((ai-code-mcp-agent-enabled-backends '(antigravity))
+  "Unconfigured or explicitly disabled remote TRAMP launches should skip MCP."
+  (defvar ai-code-mcp-agent-remote-port)
+  (let ((ai-code-mcp-agent-enabled-backends '(codex))
         (ai-code-mcp--sessions (make-hash-table :test 'equal))
+        (ai-code-mcp-http-server-port nil)
+        (ai-code-mcp-agent-remote-port 'auto)
         (ensure-called nil))
     (cl-letf (((symbol-function 'file-remote-p)
                (lambda (path &rest _args)
-                 (string-prefix-p "/ssh:" path)))
+                 (and (string-prefix-p "/ssh:" path) "/ssh:example:")))
               ((symbol-function 'ai-code-mcp-http-server-ensure)
                (lambda ()
                  (setq ensure-called t)
                  8765)))
       (should-not
        (ai-code-mcp-agent-prepare-launch
-        'antigravity "/ssh:example:/repo/" '("agy")))
+        'codex "/ssh:example:/repo/" '("codex")))
+      (let ((ai-code-mcp-http-server-port 8765)
+            (ai-code-mcp-agent-remote-port nil))
+        (should-not
+         (ai-code-mcp-agent-prepare-launch
+          'codex "/ssh:example:/repo/" '("codex"))))
       (should-not ensure-called)
       (should (zerop (ai-code-mcp-session-count))))))
+
+(ert-deftest ai-code-test-mcp-agent-starts-for-remote-when-port-configured ()
+  "Remote TRAMP launch should start MCP and advertise symmetric or tunnel port."
+  (defvar ai-code-mcp-agent-remote-port)
+  (let ((ai-code-mcp-agent-enabled-backends '(codex github-copilot-cli))
+        (ai-code-mcp-agent--active-cleanups (make-hash-table :test 'equal))
+        (ai-code-mcp--sessions (make-hash-table :test 'equal))
+        (ai-code-mcp-http-server--server nil)
+        (ai-code-mcp-http-server--port nil)
+        (source-buffer (generate-new-buffer " *ai-code-mcp-tramp-source*"))
+        launch-sym
+        launch-asym
+        single-var-launch)
+    (unwind-protect
+        (cl-letf (((symbol-function 'file-remote-p)
+                   (lambda (path &optional identification _connected)
+                     (when (and (stringp path) (string-prefix-p "/ssh:example:" path))
+                       (if (eq identification 'localname)
+                           (substring path (length "/ssh:example:"))
+                         "/ssh:example:"))))
+                  ((symbol-function 'ai-code-mcp-builtins-setup) #'ignore))
+          ;; 1. Symmetric: fixed `ai-code-mcp-http-server-port' + `'auto' remote port.
+          (let ((ai-code-mcp-http-server-port 0)
+                (chosen-port nil))
+            ;; Grab a free loopback port first so the test binds deterministically.
+            (setq chosen-port (ai-code-mcp-http-server-ensure))
+            (ai-code-mcp-http-server-stop)
+            (let ((ai-code-mcp-http-server-port chosen-port)
+                  (ai-code-mcp-agent-remote-port 'auto))
+              (with-current-buffer source-buffer
+                (setq launch-sym
+                      (ai-code-mcp-agent-prepare-launch
+                       'codex "/ssh:example:/home/dev/repo/" '("codex"))))
+              (should launch-sym)
+              (should (= chosen-port ai-code-mcp-http-server--port))
+              (should (equal (format "http://127.0.0.1:%d/mcp" chosen-port)
+                             (plist-get launch-sym :mcp-server-url)))
+              (let ((ctx (ai-code-mcp-get-session-context
+                          (plist-get launch-sym :mcp-session-id))))
+                (should (equal "/ssh:example:/home/dev/repo/"
+                               (plist-get ctx :project-dir))))
+              ;; 2. Asymmetric: local server on `chosen-port', remote tunnel on 18765.
+              (let ((ai-code-mcp-agent-remote-port 18765))
+                (with-current-buffer source-buffer
+                  (setq launch-asym
+                        (ai-code-mcp-agent-prepare-launch
+                         'github-copilot-cli
+                         "/ssh:example:/home/dev/repo/"
+                         '("copilot"))))
+                (should launch-asym)
+                (should (= chosen-port ai-code-mcp-http-server--port))
+                (should (equal "http://127.0.0.1:18765/mcp"
+                               (plist-get launch-asym :mcp-server-url)))
+                (should (string-match-p
+                         "127\\.0\\.0\\.1:18765/mcp"
+                         (car (last (plist-get launch-asym :argv))))))
+              (funcall (plist-get launch-sym :cleanup-fn))
+              (setq launch-sym nil)
+              (funcall (plist-get launch-asym :cleanup-fn))
+              (setq launch-asym nil))
+            ;; 3. Single-variable `ai-code-mcp-agent-remote-port' when server is stopped.
+            (let ((ai-code-mcp-http-server-port nil)
+                  (ai-code-mcp-agent-remote-port chosen-port))
+              (with-current-buffer source-buffer
+                (setq single-var-launch
+                      (ai-code-mcp-agent-prepare-launch
+                       'codex "/ssh:example:/home/dev/repo/" '("codex"))))
+              (should single-var-launch)
+              (should (= chosen-port ai-code-mcp-http-server--port))
+              (should (equal (format "http://127.0.0.1:%d/mcp" chosen-port)
+                             (plist-get single-var-launch :mcp-server-url))))))
+      (dolist (launch (list launch-sym launch-asym single-var-launch))
+        (when-let* ((cleanup (plist-get launch :cleanup-fn)))
+          (funcall cleanup)))
+      (ai-code-mcp-http-server-stop)
+      (when (buffer-live-p source-buffer)
+        (kill-buffer source-buffer)))))
+
+(ert-deftest ai-code-test-mcp-agent-remote-port-rejects-ephemeral-mismatch-and-invalid-values ()
+  "Invalid remote ports or live ephemeral server ports should fail closed."
+  (defvar ai-code-mcp-agent-remote-port)
+  (let ((ai-code-mcp-agent-enabled-backends '(codex))
+        (ai-code-mcp-agent--active-cleanups (make-hash-table :test 'equal))
+        (ai-code-mcp--sessions (make-hash-table :test 'equal))
+        (ai-code-mcp-http-server--server nil)
+        (ai-code-mcp-http-server--port nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'file-remote-p)
+                   (lambda (path &rest _args)
+                     (and (stringp path) (string-prefix-p "/ssh:" path) "/ssh:example:")))
+                  ((symbol-function 'ai-code-mcp-builtins-setup) #'ignore))
+          ;; Invalid remote-port values signal user-error.
+          (dolist (bad '(0 -1 70000 "8765" t))
+            (let ((ai-code-mcp-http-server-port 8765)
+                  (ai-code-mcp-agent-remote-port bad))
+              (should-error
+               (ai-code-mcp-agent-prepare-launch
+                'codex "/ssh:example:/repo/" '("codex"))
+               :type 'user-error)))
+          ;; Live ephemeral server with nil `ai-code-mcp-http-server-port' fails closed.
+          (let* ((ai-code-mcp-http-server-port nil)
+                 (ephemeral-port (ai-code-mcp-http-server-ensure))
+                 (other-port (if (= ephemeral-port 18765) 18766 18765)))
+            (let ((ai-code-mcp-agent-remote-port other-port))
+              (should-error
+               (ai-code-mcp-agent-prepare-launch
+                'codex "/ssh:example:/repo/" '("codex"))
+               :type 'user-error))
+            ;; Idle server with newly configured `ai-code-mcp-http-server-port' restarts cleanly,
+            ;; whereas an active session blocks rebinding to a different port.
+            (ai-code-mcp-http-server-stop)
+            (let ((fixed-port ephemeral-port))
+              (let ((ai-code-mcp-http-server-port nil))
+                (ai-code-mcp-http-server-ensure))
+              ;; Force a port mismatch when 0 sessions are active -> restarts on fixed-port.
+              (when (= ai-code-mcp-http-server--port fixed-port)
+                (setq fixed-port (if (= fixed-port 18767) 18768 18767)))
+              (let ((ai-code-mcp-http-server-port fixed-port))
+                (should (= fixed-port (ai-code-mcp-http-server-ensure))))
+              ;; With an active session, changing `ai-code-mcp-http-server-port' signals user-error.
+              (ai-code-mcp-register-session "active-1" default-directory (current-buffer))
+              (let ((ai-code-mcp-http-server-port (if (= fixed-port 18769) 18770 18769)))
+                (should-error (ai-code-mcp-http-server-ensure) :type 'user-error)))))
+      (ai-code-mcp-http-server-stop))))
+
+(defun ai-code-test-mcp-agent--with-mock-remote-fs (fn)
+  "Call FN with `(PREFIX ROOT SET-CONNECTED-FN)' backed by a local temp dir."
+  (let* ((root (directory-file-name (make-temp-file "ai-code-mockssh-" t)))
+         (prefix "/mockssh:example:")
+         (connected t)
+         (pure-ops '(file-remote-p expand-file-name file-name-directory
+                     file-name-nondirectory file-name-as-directory
+                     directory-file-name file-local-name unhandled-file-name-directory))
+         (translate
+          (lambda (arg)
+            (if (and (stringp arg) (string-prefix-p prefix arg))
+                (concat root (substring arg (length prefix)))
+              arg)))
+         (untranslate
+          (lambda (res)
+            (if (and (stringp res) (string-prefix-p root res))
+                (concat prefix (let ((rest (substring res (length root))))
+                                 (if (string-empty-p rest) "/" rest)))
+              res)))
+         handler)
+    (make-directory (concat root "/tmp") t)
+    (make-directory (concat root "/repo") t)
+    (setq handler
+          (lambda (op &rest args)
+            (when (and (not connected) (not (memq op pure-ops)))
+              (error "Attempted remote I/O (%S) while disconnected" op))
+            (pcase op
+              ('file-remote-p
+               (let ((file (nth 0 args))
+                     (id (nth 1 args))
+                     (conn (nth 2 args)))
+                 (when (and (stringp file)
+                            (string-prefix-p prefix file)
+                            (or (not conn) (eq conn 'never) connected))
+                   (pcase id
+                     ('method "mockssh")
+                     ('host "example")
+                     ('user nil)
+                     ('localname (substring file (length prefix)))
+                     (_ prefix)))))
+              ('make-nearby-temp-file
+               (let* ((p (nth 0 args))
+                      (dir-flag (nth 1 args))
+                      (suffix (nth 2 args))
+                      (local-tmp (make-temp-file
+                                  (expand-file-name p (concat root "/tmp"))
+                                  dir-flag suffix)))
+                 (funcall untranslate local-tmp)))
+              ('temporary-file-directory
+               (concat prefix "/tmp/"))
+              ('expand-file-name
+               (let* ((name (nth 0 args))
+                      (dir (or (nth 1 args) default-directory)))
+                 (cond
+                  ((string-prefix-p prefix name)
+                   (funcall untranslate (expand-file-name (funcall translate name))))
+                  ((file-name-absolute-p name)
+                   (expand-file-name name "/"))
+                  ((and (stringp dir) (string-prefix-p prefix dir))
+                   (funcall untranslate
+                            (expand-file-name name (funcall translate dir))))
+                  (t (let ((inhibit-file-name-handlers
+                            (cons handler inhibit-file-name-handlers))
+                           (inhibit-file-name-operation op))
+                       (apply op args))))))
+              (_
+               (let ((inhibit-file-name-handlers
+                      (cons handler inhibit-file-name-handlers))
+                     (inhibit-file-name-operation op)
+                     (mapped (mapcar translate args)))
+                 (funcall untranslate (apply op mapped)))))))
+    (unwind-protect
+        (let ((file-name-handler-alist
+               (cons (cons "\\`/mockssh:example:" handler)
+                     file-name-handler-alist)))
+          (funcall fn prefix root (lambda (state) (setq connected state))))
+      (delete-directory root t))))
+
+(ert-deftest ai-code-test-mcp-agent-remote-file-backends-pass-localname-and-clean-up ()
+  "Remote file-based backends should stage on remote host, pass localname, and clean safely."
+  (ai-code-test-mcp-agent--with-mock-remote-fs
+   (lambda (prefix root set-connected)
+     (let ((ai-code-mcp-agent-enabled-backends '(claude-code pi antigravity))
+           (ai-code-mcp-agent--active-cleanups (make-hash-table :test 'equal))
+           (ai-code-mcp--sessions (make-hash-table :test 'equal))
+           (ai-code-mcp-http-server-port 8765)
+           (ai-code-mcp-agent-remote-port 'auto)
+           (working-dir (concat prefix "/repo/")))
+       (cl-letf (((symbol-function 'ai-code-mcp-builtins-setup) #'ignore)
+                 ((symbol-function 'ai-code-mcp-http-server-ensure) (lambda () 8765))
+                 ((symbol-function 'ai-code-mcp-http-server-stop) #'ignore))
+         ;; 1. Verify claude-code, pi, and antigravity stage under remote /tmp
+         ;;    and pass remote-local paths (no /mockssh:example:) in :argv.
+         (dolist (spec '((claude-code "claude" "--mcp-config" nil)
+                         (pi "pi" "--extension" nil)
+                         (antigravity "agy" "--add-dir" t)))
+           (pcase-let ((`(,backend ,prog ,flag ,is-dir) spec))
+             (let* ((launch (ai-code-mcp-agent-prepare-launch
+                             backend working-dir (list prog)))
+                    (arg-path (cadr (member flag (plist-get launch :argv))))
+                    (backing-path (and arg-path (concat root arg-path))))
+               (should (stringp arg-path))
+               (should-not (string-prefix-p prefix arg-path))
+               (should (string-prefix-p "/tmp/" arg-path))
+               (if is-dir
+                   (progn
+                     (should (file-directory-p backing-path))
+                     (should (zerop (logand (file-modes backing-path) #o077)))
+                     (should (file-regular-p
+                              (expand-file-name ".agents/mcp_config.json"
+                                                backing-path))))
+                 (should (file-regular-p backing-path))
+                 (should (zerop (logand (file-modes backing-path) #o077))))
+               (funcall (plist-get launch :cleanup-fn))
+               (should-not (file-exists-p backing-path)))))
+         ;; 2. Disconnected cleanup must not attempt remote I/O; reconnect retries;
+         ;;    `kill-emacs-hook' drops disconnected remote cleanups without hanging.
+         (let* ((launch-1 (ai-code-mcp-agent-prepare-launch
+                           'pi working-dir '("pi")))
+                (path-1 (concat root (cadr (member "--extension"
+                                                   (plist-get launch-1 :argv)))))
+                (cleanup-1 (plist-get launch-1 :cleanup-fn))
+                (launch-2 (ai-code-mcp-agent-prepare-launch
+                           'claude-code working-dir '("claude")))
+                (path-2 (concat root (cadr (member "--mcp-config"
+                                                   (plist-get launch-2 :argv))))))
+           (should (file-exists-p path-1))
+           (should (file-exists-p path-2))
+           (funcall set-connected nil)
+           ;; Ordinary cleanup unregisters session without remote I/O, keeping retry.
+           (funcall cleanup-1)
+           (should-not (ai-code-mcp-get-session-context
+                        (plist-get launch-1 :mcp-session-id)))
+           (should (= 2 (hash-table-count ai-code-mcp-agent--active-cleanups)))
+           ;; Reconnect -> retry deletes launch-1's remote file.
+           (funcall set-connected t)
+           (funcall cleanup-1)
+           (should-not (file-exists-p path-1))
+           (should (= 1 (hash-table-count ai-code-mcp-agent--active-cleanups)))
+           ;; Disconnect again -> `kill-emacs-hook' cleanup never opens remote I/O
+           ;; and clears active-cleanups cleanly.
+           (funcall set-connected nil)
+           (ai-code-mcp-agent--cleanup-all-sessions)
+           (should (zerop (ai-code-mcp-session-count)))
+           (should (zerop (hash-table-count ai-code-mcp-agent--active-cleanups)))
+           (funcall set-connected t)))))))
 
 (ert-deftest ai-code-test-mcp-agent-show-buffer-status-displays-help-buffer ()
   "The interactive MCP status command should display current buffer status."

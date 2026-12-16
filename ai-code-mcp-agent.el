@@ -36,6 +36,25 @@ agent launch renews access."
   :type 'positive-integer
   :group 'ai-code-mcp-agent)
 
+(defun ai-code-mcp-agent--safe-remote-port-p (value)
+  "Return non-nil when VALUE is a safe `ai-code-mcp-agent-remote-port'."
+  (or (null value)
+      (eq value 'auto)
+      (ai-code-mcp-http-server--valid-port-p value)))
+
+(defcustom ai-code-mcp-agent-remote-port 'auto
+  "Forwarded localhost TCP port advertised to remote TRAMP agents.
+When `auto', enable automatic MCP injection for remote TRAMP working
+directories only when `ai-code-mcp-http-server-port' is a fixed TCP port
+\(1..65535), advertising `http://127.0.0.1:PORT/mcp'.
+When nil, disable automatic MCP injection for remote TRAMP directories.
+When an integer in 1..65535, advertise that forwarded remote TCP port."
+  :type '(choice (const :tag "Auto (use fixed ai-code-mcp-http-server-port)" auto)
+                 (const :tag "Disabled" nil)
+                 (integer :tag "Forwarded remote TCP port"))
+  :safe #'ai-code-mcp-agent--safe-remote-port-p
+  :group 'ai-code-mcp-agent)
+
 (defconst ai-code-mcp-agent--pi-valid-exposures
   '("codemode" "deferred" "direct" "hidden")
   "Exposure strings accepted by Pi's `registerMcpServer'.")
@@ -83,6 +102,12 @@ Each entry is `(TOOL-OR-PATTERN . EXPOSURE)', where EXPOSURE is one of
   (make-hash-table :test 'equal)
   "Hash table mapping active MCP session ids to their cleanup functions.")
 
+(defvar ai-code-mcp-agent--exiting-emacs nil
+  "Non-nil while `ai-code-mcp-agent--cleanup-all-sessions' is running.")
+
+(defvar ai-code-mcp-agent--launch-working-dir nil
+  "Working directory currently being prepared for an MCP launch.")
+
 (defvar-local ai-code-mcp-agent--backend nil
   "Backend symbol attached to the current agent buffer.")
 
@@ -119,64 +144,105 @@ Each entry is `(TOOL-OR-PATTERN . EXPOSURE)', where EXPOSURE is one of
    (format "Session ID: %s\n" (plist-get status :session-id))
    (format "Server URL: %s\n" (plist-get status :server-url))))
 
+(defun ai-code-mcp-agent--remote-target-port ()
+  "Return the remote TCP port to advertise for a TRAMP launch, or nil."
+  (pcase ai-code-mcp-agent-remote-port
+    ('nil nil)
+    ('auto
+     (and (ai-code-mcp-http-server--valid-port-p ai-code-mcp-http-server-port)
+          ai-code-mcp-http-server-port))
+    ((pred ai-code-mcp-http-server--valid-port-p)
+     (when (and (not (ai-code-mcp-http-server--valid-port-p
+                      ai-code-mcp-http-server-port))
+                (ai-code-mcp-http-server-live-p)
+                (/= ai-code-mcp-http-server--port
+                    ai-code-mcp-agent-remote-port))
+       (user-error
+        "MCP HTTP server is running on ephemeral port %d; set `ai-code-mcp-http-server-port' for SSH port forwarding"
+        ai-code-mcp-http-server--port))
+     ai-code-mcp-agent-remote-port)
+    (_
+     (user-error
+      "Unsupported `ai-code-mcp-agent-remote-port': %S"
+      ai-code-mcp-agent-remote-port))))
+
+(defun ai-code-mcp-agent--ensure-server-for-launch (remote-p remote-port)
+  "Ensure the local HTTP server is running and return advertised port.
+When REMOTE-P is non-nil, advertise REMOTE-PORT."
+  (if (not remote-p)
+      (ai-code-mcp-http-server-ensure)
+    (if (ai-code-mcp-http-server--valid-port-p ai-code-mcp-http-server-port)
+        (ai-code-mcp-http-server-ensure)
+      (let ((ai-code-mcp-http-server-port remote-port))
+        (ai-code-mcp-http-server-ensure)))
+    remote-port))
+
 (defun ai-code-mcp-agent-prepare-launch (backend working-dir argv)
   "Return MCP launch metadata for BACKEND, WORKING-DIR, and ARGV.
-Skip local MCP injection when BACKEND is disabled or WORKING-DIR is remote."
-  (when (and (memq backend ai-code-mcp-agent-enabled-backends)
-             (not (and (stringp working-dir) (file-remote-p working-dir))))
-    (let* ((server-was-live (ai-code-mcp-http-server-live-p))
-           (session-id (ai-code-mcp-agent--make-session-id backend))
-           (token (ai-code-mcp--random-secret))
-           launch-metadata)
-      (condition-case err
-          (progn
-            (ai-code-mcp-builtins-setup)
-            (let* ((port (ai-code-mcp-http-server-ensure))
-                   (url (ai-code-mcp-agent--make-server-url port)))
-              (setq launch-metadata
-                    (ai-code-mcp-agent--inject-argv
-                     backend argv url
-                     ai-code-mcp-agent--token-environment-variable
-                     token))
-              (ai-code-mcp-register-session
-               session-id working-dir (current-buffer)
-               (list :backend backend
-                     :state 'pending
-                     :tool-profile ai-code-mcp-default-tool-profile
-                     :token token
-                     :token-lifetime-seconds
-                     ai-code-mcp-agent-token-lifetime-seconds
-                     :expires-at
-                     (time-add (current-time)
-                               (seconds-to-time
-                                ai-code-mcp-agent-token-lifetime-seconds))))
-              (let ((cleanup-fn
-                     (ai-code-mcp-agent--make-cleanup-function
-                      session-id
-                      (plist-get launch-metadata :runtime-paths))))
-                (puthash session-id cleanup-fn ai-code-mcp-agent--active-cleanups)
-                (list :argv (plist-get launch-metadata :argv)
-                      :env-vars
-                      (list (format "%s=%s"
-                                    ai-code-mcp-agent--token-environment-variable
-                                    token))
-                      :mcp-session-id session-id
-                      :mcp-server-url url
-                      :cleanup-fn cleanup-fn
-                      :post-start-fn
-                      (lambda (buffer _process _instance-name)
-                        (ai-code-mcp-agent--record-buffer-session
-                         buffer backend session-id url))))))
-        (error
-         (ai-code-mcp-agent--discard-failed-launch
-          session-id launch-metadata server-was-live)
-         (signal (car err) (cdr err)))))))
+For remote WORKING-DIR, honor `ai-code-mcp-agent-remote-port'."
+  (when (memq backend ai-code-mcp-agent-enabled-backends)
+    (let* ((remote-p (and (stringp working-dir) (file-remote-p working-dir)))
+           (remote-port (and remote-p (ai-code-mcp-agent--remote-target-port))))
+      (when (or (not remote-p) remote-port)
+        (let* ((server-was-live (ai-code-mcp-http-server-live-p))
+               (session-id (ai-code-mcp-agent--make-session-id backend))
+               (token (ai-code-mcp--random-secret))
+               launch-metadata)
+          (condition-case err
+              (progn
+                (ai-code-mcp-builtins-setup)
+                (let* ((port (ai-code-mcp-agent--ensure-server-for-launch
+                              remote-p remote-port))
+                       (url (ai-code-mcp-agent--make-server-url port)))
+                  (setq launch-metadata
+                        (ai-code-mcp-agent--inject-argv
+                         backend argv url
+                         ai-code-mcp-agent--token-environment-variable
+                         token working-dir))
+                  (ai-code-mcp-register-session
+                   session-id working-dir (current-buffer)
+                   (list :backend backend
+                         :state 'pending
+                         :tool-profile ai-code-mcp-default-tool-profile
+                         :token token
+                         :token-lifetime-seconds
+                         ai-code-mcp-agent-token-lifetime-seconds
+                         :expires-at
+                         (time-add (current-time)
+                                   (seconds-to-time
+                                    ai-code-mcp-agent-token-lifetime-seconds))))
+                  (let ((cleanup-fn
+                         (ai-code-mcp-agent--make-cleanup-function
+                          session-id
+                          (plist-get launch-metadata :runtime-paths))))
+                    (puthash session-id cleanup-fn ai-code-mcp-agent--active-cleanups)
+                    (list :argv (plist-get launch-metadata :argv)
+                          :env-vars
+                          (list (format "%s=%s"
+                                        ai-code-mcp-agent--token-environment-variable
+                                        token))
+                          :mcp-session-id session-id
+                          :mcp-server-url url
+                          :cleanup-fn cleanup-fn
+                          :post-start-fn
+                          (lambda (buffer _process _instance-name)
+                            (ai-code-mcp-agent--record-buffer-session
+                             buffer backend session-id url))))))
+            (error
+             (ai-code-mcp-agent--discard-failed-launch
+              session-id launch-metadata server-was-live)
+             (signal (car err) (cdr err)))))))))
 
 (defun ai-code-mcp-agent--delete-runtime-path (path)
   "Delete temporary MCP runtime PATH, whether file or directory.
-Return non-nil when PATH is removed or already absent, or nil on error."
-  (if (not (stringp path))
-      t
+Return non-nil when PATH is removed, already absent, or dropped during Emacs
+exit while disconnected; return nil when deletion should be retried later."
+  (cond
+   ((not (stringp path)) t)
+   ((and (file-remote-p path)
+         (not (file-remote-p path nil t)))
+    ai-code-mcp-agent--exiting-emacs)
+   (t
     (condition-case err
         (progn
           (cond
@@ -192,7 +258,7 @@ Return non-nil when PATH is removed or already absent, or nil on error."
         'ai-code-mcp-agent
         (format "Failed to delete MCP runtime path %s: %s"
                 path (error-message-string err)))
-       nil))))
+       nil)))))
 
 (defun ai-code-mcp-agent--delete-runtime-paths (paths)
   "Delete temporary MCP runtime PATHS and return any that failed."
@@ -222,7 +288,8 @@ most once."
 
 (defun ai-code-mcp-agent--cleanup-all-sessions ()
   "Clean up all active MCP sessions and their temporary runtime resources."
-  (let (cleanups)
+  (let ((ai-code-mcp-agent--exiting-emacs t)
+        cleanups)
     (maphash (lambda (_session-id cleanup-fn)
                (push cleanup-fn cleanups))
              ai-code-mcp-agent--active-cleanups)
@@ -287,38 +354,54 @@ The bearer token selects the registered agent session."
       (when session-id
         (ai-code-mcp-update-source-context session-id source-buffer)))))
 
+(defun ai-code-mcp-agent--make-runtime-temp-file
+    (prefix &optional dir-flag suffix)
+  "Create a temporary runtime file or directory for the active launch.
+PREFIX, DIR-FLAG, and SUFFIX match `make-temp-file'."
+  (let ((working-dir ai-code-mcp-agent--launch-working-dir))
+    (if (and (stringp working-dir) (file-remote-p working-dir))
+        (let ((default-directory (file-name-as-directory working-dir)))
+          (make-nearby-temp-file prefix dir-flag suffix))
+      (make-temp-file prefix dir-flag suffix))))
+
 (defun ai-code-mcp-agent--inject-argv
-    (backend argv url token-env-var &optional token)
+    (backend argv url token-env-var &optional token working-dir)
   "Return MCP launch metadata for BACKEND and ARGV.
 URL identifies the server and TOKEN-ENV-VAR names its secret environment
 variable.  TOKEN supports backends that cannot expand environment variables in
-MCP headers and instead receive a private per-session config directory."
-  (pcase backend
-    ((or 'codex 'open-interpreter)
-     (let ((config-override
-            (format "mcp_servers.%s={ url = %s, bearer_token_env_var = %s }"
-                    ai-code-mcp-agent--server-name
-                    (json-encode url)
-                    (json-encode token-env-var))))
-       (list :argv (append argv (list "-c" config-override)))))
-    ('github-copilot-cli
-     (let ((config-json (ai-code-mcp-agent--copilot-config-json url token-env-var)))
-       (list :argv
-             (append argv (list "--additional-mcp-config" config-json)))))
-    ('claude-code
-     (let ((config-file (ai-code-mcp-agent--claude-code-config-file url token-env-var)))
-       (list :argv (append argv (list "--mcp-config" config-file))
-             :runtime-paths (list config-file))))
-    ('pi
-     (let ((extension-file
-            (ai-code-mcp-agent--pi-extension-file url token-env-var)))
-       (list :argv (append argv (list "--extension" extension-file))
-             :runtime-paths (list extension-file))))
-    ('antigravity
-     (let ((config-dir (ai-code-mcp-agent--antigravity-config-dir url token)))
-       (list :argv (append argv (list "--add-dir" config-dir))
-             :runtime-paths (list config-dir))))
-    (_ (list :argv argv))))
+MCP headers and instead receive a private per-session config directory.
+WORKING-DIR selects the host where runtime config files are staged."
+  (let ((ai-code-mcp-agent--launch-working-dir working-dir))
+    (pcase backend
+      ((or 'codex 'open-interpreter)
+       (let ((config-override
+              (format "mcp_servers.%s={ url = %s, bearer_token_env_var = %s }"
+                      ai-code-mcp-agent--server-name
+                      (json-encode url)
+                      (json-encode token-env-var))))
+         (list :argv (append argv (list "-c" config-override)))))
+      ('github-copilot-cli
+       (let ((config-json (ai-code-mcp-agent--copilot-config-json url token-env-var)))
+         (list :argv
+               (append argv (list "--additional-mcp-config" config-json)))))
+      ('claude-code
+       (let ((config-file
+              (ai-code-mcp-agent--claude-code-config-file url token-env-var)))
+         (list :argv (append argv (list "--mcp-config"
+                                        (file-local-name config-file)))
+               :runtime-paths (list config-file))))
+      ('pi
+       (let ((extension-file
+              (ai-code-mcp-agent--pi-extension-file url token-env-var)))
+         (list :argv (append argv (list "--extension"
+                                        (file-local-name extension-file)))
+               :runtime-paths (list extension-file))))
+      ('antigravity
+       (let ((config-dir (ai-code-mcp-agent--antigravity-config-dir url token)))
+         (list :argv (append argv (list "--add-dir"
+                                        (file-local-name config-dir)))
+               :runtime-paths (list config-dir))))
+      (_ (list :argv argv)))))
 
 (defun ai-code-mcp-agent--antigravity-config-json (url token)
   "Return an Antigravity MCP config JSON string for URL and TOKEN."
@@ -356,7 +439,9 @@ MCP headers and instead receive a private per-session config directory."
 Return the directory path to pass via `--add-dir'.  Each launch gets its own
 directory so concurrent Antigravity instances stay isolated and never touch the
 workspace's `.agents/mcp_config.json'."
-  (let* ((config-dir (make-temp-file "ai-code-mcp-antigravity-" t))
+  (let* ((config-dir
+          (ai-code-mcp-agent--make-runtime-temp-file
+           "ai-code-mcp-antigravity-" t))
          (config-path (expand-file-name
                        ai-code-mcp-agent--antigravity-config-relative-path
                        config-dir))
@@ -370,7 +455,9 @@ workspace's `.agents/mcp_config.json'."
           (ai-code-mcp-agent--write-private-file config-path content #o600)
           config-dir)
       (error
-       (when (file-directory-p config-dir)
+       (when (and (or (not (file-remote-p config-dir))
+                      (file-remote-p config-dir nil t))
+                  (file-directory-p config-dir))
          (ignore-errors (delete-directory config-dir t)))
        (signal (car err) (cdr err))))))
 
@@ -405,7 +492,9 @@ SERVER-WAS-LIVE records whether this launch started the shared HTTP server."
 
 (defun ai-code-mcp-agent--claude-code-config-file (url token-env-var)
   "Write a Claude MCP config for URL using TOKEN-ENV-VAR and return its path."
-  (let ((config-file (make-temp-file "ai-code-mcp-claude-code-" nil ".json")))
+  (let ((config-file
+         (ai-code-mcp-agent--make-runtime-temp-file
+          "ai-code-mcp-claude-code-" nil ".json")))
     (with-temp-file config-file
       (insert (json-encode
                `((mcpServers
@@ -416,6 +505,8 @@ SERVER-WAS-LIVE records whether this launch started the shared HTTP server."
                           . ((Authorization
                               . ,(ai-code-mcp-agent--authorization-template
                                   token-env-var))))))))))))
+    (when (file-exists-p config-file)
+      (set-file-modes config-file #o600))
     config-file))
 
 (defun ai-code-mcp-agent--validate-pi-exposure (exposure)
@@ -483,9 +574,13 @@ token environment, which keeps concurrent Pi sessions independent."
 
 (defun ai-code-mcp-agent--pi-extension-file (url token-env-var)
   "Write a Pi MCP extension for URL using TOKEN-ENV-VAR and return its path."
-  (let ((extension-file (make-temp-file "ai-code-mcp-pi-" nil ".js")))
+  (let ((extension-file
+         (ai-code-mcp-agent--make-runtime-temp-file
+          "ai-code-mcp-pi-" nil ".js")))
     (with-temp-file extension-file
       (insert (ai-code-mcp-agent--pi-extension-source url token-env-var)))
+    (when (file-exists-p extension-file)
+      (set-file-modes extension-file #o600))
     extension-file))
 
 (provide 'ai-code-mcp-agent)

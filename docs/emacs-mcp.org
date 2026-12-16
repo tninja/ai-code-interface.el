@@ -24,6 +24,37 @@ If you disabled it before, enable it again with:
       '(claude-code codex github-copilot-cli open-interpreter antigravity pi))
 #+end_src
 
+*** Remote Projects via TRAMP and SSH Port Forwarding
+
+By default, =ai-code-mcp-http-server-port= is =nil= (ephemeral local port) and
+remote TRAMP sessions skip MCP injection unless a forwarded port is configured.
+
+To expose your local Emacs MCP server to an AI CLI started in a remote TRAMP
+directory:
+
+1. Pin a fixed local port in your Emacs init file:
+
+#+begin_src emacs-lisp
+(setq ai-code-mcp-http-server-port 8765)
+;; Optional when the remote tunnel binds a different port than local Emacs:
+;; (setq ai-code-mcp-agent-remote-port 18765)
+;; Set `ai-code-mcp-agent-remote-port' to nil to disable TRAMP MCP injection.
+#+end_src
+
+2. Forward that port in =~/.ssh/config= for the remote host so TRAMP's SSH
+   connection opens the reverse tunnel automatically:
+
+#+begin_src ssh-config
+Host my-remote-devbox
+  RemoteForward 8765 127.0.0.1:8765
+  # Or asymmetric: RemoteForward 18765 127.0.0.1:8765
+#+end_src
+
+When =C-c a a= launches a supported CLI in =/ssh:my-remote-devbox:/path/to/repo/=,
+Emacs starts the local MCP HTTP server, stages any temporary MCP config or
+extension file on the remote host, and translates remote file paths and
+=file://= URIs bidirectionally.
+
 ** Make Sure It Works
 
 1. Start a supported session from the file or project you want to work on.
