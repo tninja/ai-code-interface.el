@@ -10,6 +10,147 @@
 (require 'ert)
 (require 'ai-code)
 
+(ert-deftest ai-code-flow-test-resend-last-prompt-in-current-session ()
+  "Replay the reviewed draft, including edits, through the current terminal."
+  (let ((ai-code--last-sent-prompt nil)
+        (ai-code-use-compose-buffer nil)
+        (ai-code-prompt-preprocess-filepaths nil)
+        (ai-code-prompt-suffix-functions (list (lambda (_) "Automatic suffix")))
+        original
+        replayed)
+    (cl-letf (((symbol-function 'ai-code--get-ai-code-prompt-file-path)
+               (lambda () nil)))
+      (with-temp-buffer
+        (setq buffer-file-name "/tmp/ai-code-resend-test.org")
+        (org-mode)
+        (insert "* Inspect retry behavior\n")
+        (goto-char (point-min))
+        (cl-letf (((symbol-function 'ai-code-compose-read)
+                   (lambda (&rest _) "Inspect the retry behavior"))
+                  ((symbol-function 'y-or-n-p) (lambda (_) t))
+                  ((symbol-function 'read-string)
+                   (lambda (_prompt _initial _history default) default))
+                  ((symbol-function 'ai-code--send-prompt)
+                   (lambda (text) (setq original text))))
+          (should (ai-code--confirm-and-send
+                   "Review: " "Draft" :force-compose t
+                   :after-edit (lambda (text)
+                                 (concat "Added prefix\n" text "\nAdded suffix"))))))
+      (dolist (addition '("Added prefix" "Added suffix" "Automatic suffix"
+                          "append a concise result summary"
+                          "Write the summary prose and heading titles in English."))
+        (should (string-search addition original)))
+      (should (equal ai-code--last-sent-prompt "Inspect the retry behavior"))
+      (with-temp-buffer
+        (let* ((target (current-buffer))
+               (process (make-pipe-process :name "ai-code-replay-test"
+                                           :buffer target :noquery t)))
+          (unwind-protect
+              (progn
+                (setq-local ai-code-backends-infra--session-terminal-backend 'eat)
+                (cl-letf (((symbol-function 'ai-code-compose-read)
+                           (lambda (label draft)
+                             (should (string-search (buffer-name target) label))
+                             (should (equal draft "Inspect the retry behavior"))
+                             "Check the retry behavior independently"))
+                          ((symbol-function 'ai-code-backends-infra--submit-prompt)
+                           (lambda (buffer text _source)
+                             (should (eq buffer target))
+                             (setq replayed text)))
+                          ((symbol-function 'ai-code-backends-infra--display-buffer-in-side-window)
+                           #'ignore)
+                          ((symbol-function 'ai-code--send-prompt)
+                           (lambda (_) (ert-fail "Replay must use the selected session"))))
+                  (call-interactively #'ai-code-send-last-prompt)))
+            (delete-process process))))
+      (should (equal replayed "Check the retry behavior independently\n"))
+      (should (equal ai-code--last-sent-prompt "Check the retry behavior independently")))))
+
+(ert-deftest ai-code-flow-test-resend-last-prompt-cancel-and-dead-target ()
+  "Skip sending and history if Compose is cancelled or the target goes away."
+  (let ((ai-code--last-sent-prompt "Previous prompt")
+        (ai-code-prompt-suffix-functions nil))
+    (with-temp-buffer
+      (let ((target (current-buffer)))
+        (cl-letf (((symbol-function 'ai-code-backends-infra-current-buffer-session)
+                   (lambda () target))
+                  ((symbol-function 'ai-code--live-session-buffer-p) #'ignore)
+                  ((symbol-function 'ai-code--get-ai-code-prompt-file-path)
+                   (lambda () (ert-fail "Aborted replay wrote history"))))
+          (cl-letf (((symbol-function 'ai-code-compose-read) #'ignore))
+            (should-not (ai-code-send-last-prompt)))
+          (cl-letf (((symbol-function 'ai-code-compose-read)
+                     (lambda (&rest _) "Edited prompt")))
+            (should-error (ai-code-send-last-prompt) :type 'user-error)))))
+    (should (equal ai-code--last-sent-prompt "Previous prompt"))))
+
+(ert-deftest ai-code-flow-test-unsent-prompt-does-not-replace-last-prompt ()
+  "Keep the last draft when the transport reports cancellation or errors."
+  (let ((ai-code--last-sent-prompt "Previous prompt")
+        (ai-code-prompt-suffix-functions nil))
+    (cl-letf (((symbol-function 'ai-code--get-ai-code-prompt-file-path) #'ignore))
+      (should-not (ai-code--write-prompt-to-file-and-send "Cancelled" #'ignore))
+      (should-error
+       (ai-code--write-prompt-to-file-and-send
+        "Failed" (lambda (_) (error "Transport failed"))))
+      (should (equal ai-code--last-sent-prompt "Previous prompt")))))
+
+(ert-deftest ai-code-flow-test-resend-last-prompt-rejects-dead-current-session ()
+  "Refuse to redirect away from a dead current terminal session buffer."
+  (let* ((ai-code--last-sent-prompt "Previous prompt")
+         (dir (expand-file-name default-directory))
+         (live-buf (generate-new-buffer "*claude[dead-session-test]*"))
+         (dead-buf (generate-new-buffer "*codex[dead-session-test]*"))
+         (live-proc (make-pipe-process :name "ai-code-dead-current-test"
+                                       :buffer live-buf :noquery t)))
+    (unwind-protect
+        (progn
+          (with-current-buffer live-buf
+            (setq default-directory dir)
+            (setq-local ai-code-backends-infra--session-terminal-backend 'eat))
+          (with-current-buffer dead-buf
+            (setq default-directory dir)
+            (setq-local ai-code-backends-infra--session-terminal-backend 'eat)
+            (cl-letf (((symbol-function 'ai-code-compose-read)
+                       (lambda (&rest _)
+                         (ert-fail "Dead current session must fail before Compose"))))
+              (should-error (ai-code-send-last-prompt) :type 'user-error))))
+      (when (process-live-p live-proc)
+        (delete-process live-proc))
+      (when (buffer-live-p live-buf)
+        (kill-buffer live-buf))
+      (when (buffer-live-p dead-buf)
+        (kill-buffer dead-buf)))))
+
+(ert-deftest ai-code-flow-test-resend-last-prompt-preserves-git-analysis-context ()
+  "Keep blame and log prompt context while stripping automatic send suffixes."
+  (dolist (spec '((ai-code-flow-test--git-blame-analyze . "Commit history information:")
+                  (ai-code-flow-test--git-log-analyze . "The detailed Git log content")))
+    (let ((flow (car spec))
+          (expected-wrapper (cdr spec))
+          (ai-code--last-sent-prompt nil)
+          (ai-code-use-compose-buffer nil)
+          (ai-code-prompt-preprocess-filepaths nil)
+          (ai-code-prompt-suffix-functions (list (lambda (_) "Automatic suffix")))
+          (ai-code--suppress-org-summary-prompt t)
+          sent)
+      (cl-letf (((symbol-function 'ai-code-read-string)
+                 (lambda (label &optional initial _candidates)
+                   (if (string-prefix-p "Optional:" label)
+                       ""
+                     (or initial "Focus on design"))))
+                ((symbol-function 'read-string)
+                 (lambda (_prompt _initial &rest _) "Focus on design"))
+                ((symbol-function 'ai-code--get-ai-code-prompt-file-path) #'ignore)
+                ((symbol-function 'ai-code--send-prompt)
+                 (lambda (text) (setq sent text) t)))
+        (with-temp-buffer (funcall flow)))
+      (should (string-search expected-wrapper sent))
+      (should (string-search "Automatic suffix" sent))
+      (should (string-search expected-wrapper ai-code--last-sent-prompt))
+      (should (string-search "Focus on design" ai-code--last-sent-prompt))
+      (should-not (string-search "Automatic suffix" ai-code--last-sent-prompt)))))
+
 (defun ai-code-flow-test--context-action (action accept)
   "Run ACTION with ACCEPT controlling complete-prompt editing.
 Return the editor preview, final prompt, edit count and suffix count."

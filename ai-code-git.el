@@ -601,7 +601,8 @@ code evolution and the reasoning behind changes."
         (ai-code--confirm-and-send "Edit analysis prompt: "
                                    (funcall build-prompt default-analysis))
       (ai-code--confirm-and-send "Analysis instructions: " default-analysis
-                                 :after-edit build-prompt)))))
+                                 :after-edit build-prompt
+                                 :remember-after-edit t)))))
 
 (defun ai-code--ensure-git-log (git-root repo-name keyword)
   "Fetch commits from the last X months under GIT-ROOT for REPO-NAME.
@@ -671,7 +672,8 @@ optionally a keyword, generate the log, save it to
      default-analysis
      :after-edit
      (lambda (analysis-instructions)
-       (ai-code--build-log-prompt repo-name analysis-instructions)))))
+       (ai-code--build-log-prompt repo-name analysis-instructions))
+     :remember-after-edit t)))
 
 ;;;###autoload
 (defun ai-code-magit-blame-or-log-analyze (&optional arg)

@@ -781,6 +781,11 @@
     (should (equal (plist-get (cdr suffix) :description)
                    "Send quick prompt"))))
 
+(ert-deftest ai-code-test-menu-actions-with-context-includes-send-last-prompt ()
+  "Expose the last prompt in the Actions With Context menu."
+  (let ((suffix (transient-get-suffix 'ai-code--menu-actions-with-context "y")))
+    (should (eq (plist-get (cdr suffix) :command) 'ai-code-send-last-prompt))))
+
 (ert-deftest ai-code-test-auto-commit-toggle ()
   "The menu toggle must show nil/t and switch agent commits on and off."
   (let* ((suffix (transient-get-suffix 'ai-code--menu-actions-with-context "C"))

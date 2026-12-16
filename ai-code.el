@@ -259,6 +259,32 @@ ARG is the prefix argument."
   (let ((selected (completing-read "Quick prompt: " ai-code-quick-prompts nil t)))
     (ai-code--confirm-and-send "Edit quick prompt: " selected)))
 
+;;;###autoload
+(defun ai-code-send-last-prompt ()
+  "Review the last AI Code prompt in Compose and send it to the current session.
+Use the saved draft before send-time additions.  Require a live terminal
+session in the current buffer or one associated with it."
+  (interactive)
+  (unless ai-code--last-sent-prompt
+    (user-error "No AI Code prompt has been sent in this Emacs session"))
+  (when (and (bound-and-true-p ai-code-backends-infra--session-terminal-backend)
+             (not (ai-code--live-session-buffer-p (current-buffer))))
+    (user-error "The current AI session is no longer running"))
+  (let ((target (or (ai-code-backends-infra-current-buffer-session)
+                    (user-error "Switch to the AI session that should receive this prompt"))))
+    (when-let* ((edited (ai-code--read-prompt
+                         (format "Send last prompt to %s" (buffer-name target))
+                         ai-code--last-sent-prompt t))
+                 ((not (string-blank-p edited))))
+      (unless (ai-code--live-session-buffer-p target)
+        (user-error "The destination AI session is no longer running"))
+      (ai-code-with-prompt-policy ()
+        (let ((ai-code--prompt-before-send-additions edited))
+          (ai-code--write-prompt-to-file-and-send
+           edited
+           (lambda (text)
+             (ai-code--send-prompt-to-session-buffer text target))))))))
+
 (defconst ai-code-session-checkpoint-prompt
   (concat
    "Please stop and output a CHECKPOINT:\n"
@@ -724,6 +750,7 @@ directly modify agent configurations."
   ("I" "Insert to session..." ai-code-insert-menu)
   ("@" "Context (copy/add/show/clear)" ai-code-context-action)
   ("Q" "Send quick prompt" ai-code-send-quick-prompt)
+  ("y" "Send last prompt" ai-code-send-last-prompt)
   (":" "Speech to text input" ai-code-speech-to-text-input)
   )
 
