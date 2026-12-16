@@ -194,6 +194,12 @@ through `ai-code-backends-infra-note-busy-state'.")
 (defvar-local ai-code-backends-infra--session-prefix nil
   "Backend prefix associated with the current session buffer.")
 
+(defvar-local ai-code-backends-infra--session-process-table nil
+  "Process hash table associated with the current session buffer.")
+
+(defvar-local ai-code-backends-infra--session-process nil
+  "Process object associated with the current session buffer.")
+
 (defvar-local ai-code-backends-infra--session-task-file nil
   "Task file associated with the current session buffer, when available.")
 
@@ -1523,6 +1529,56 @@ Return a cons of (base-name . instance-name) or nil."
   (when-let* ((parsed (ai-code-backends-infra--parse-session-buffer-name buffer-name prefix)))
     (ai-code-backends-infra--normalize-instance-name (cdr parsed))))
 
+(defun ai-code-backends-infra-rename-session-buffer (buffer prefix working-dir label)
+  "Rename managed session BUFFER for PREFIX and WORKING-DIR to LABEL.
+Update the session's `process-table' key when tracked.  Return the new
+buffer name, or nil when BUFFER does not use managed session naming."
+  (when-let* (((buffer-live-p buffer))
+              ((stringp prefix))
+              (parsed (ai-code-backends-infra--parse-session-buffer-name
+                       (buffer-name buffer) prefix)))
+    (let* ((base (car parsed))
+           (old-instance (ai-code-backends-infra--normalize-instance-name
+                          (cdr parsed)))
+           (new-instance (ai-code-backends-infra--normalize-instance-name label))
+           (dir (or (ai-code-backends-infra-session-directory buffer)
+                    working-dir))
+           (candidate (ai-code-backends-infra--format-session-buffer-name
+                       prefix base new-instance))
+           (target-name
+            (if (and dir
+                     (get-buffer candidate)
+                     (not (eq (get-buffer candidate) buffer))
+                     (ai-code-backends-infra--session-buffer-foreign-p
+                      (get-buffer candidate) dir))
+                (ai-code-backends-infra--unique-session-buffer-name
+                 prefix dir new-instance)
+              candidate)))
+      (when-let* ((existing (get-buffer target-name))
+                  ((not (eq existing buffer))))
+        (if-let* ((proc (get-buffer-process existing))
+                  ((process-live-p proc)))
+            (user-error "Session buffer '%s' is already running" target-name)
+          (with-current-buffer existing
+            (rename-buffer (generate-new-buffer-name (buffer-name existing))))))
+      (with-current-buffer buffer
+        (rename-buffer target-name))
+      (when-let* ((dir dir)
+                  (table (buffer-local-value
+                          'ai-code-backends-infra--session-process-table
+                          buffer)))
+        (let ((old-key (ai-code-backends-infra--session-key dir old-instance))
+              (new-key (ai-code-backends-infra--session-key dir new-instance))
+              (proc (or (get-buffer-process buffer)
+                        (buffer-local-value
+                         'ai-code-backends-infra--session-process buffer))))
+          (unless (equal old-key new-key)
+            (when (and proc (eq (gethash old-key table) proc))
+              (remhash old-key table))
+            (when proc
+              (puthash new-key proc table)))))
+      target-name)))
+
 (defun ai-code-backends-infra--find-session-buffers (prefix directory)
   "Return session buffers for PREFIX in DIRECTORY."
   (let ((base (file-name-nondirectory (directory-file-name directory)))
@@ -1619,9 +1675,7 @@ collision handling.  Match canonical workspace paths, not repo basenames."
              when (and backend (not (equal backend prefix))
                        (equal root (ai-code-session-repo-root session))
                        proc (process-live-p proc))
-             collect (cons (or (ai-code-backends-infra--session-instance-name
-                                (buffer-name buffer) backend)
-                               "default")
+             collect (cons (or (ai-code-session-label session) "default")
                            backend))))
 
 (defun ai-code-backends-infra--prompt-for-instance-name (existing-instance-names
@@ -1875,10 +1929,11 @@ Otherwise refresh session-local state and display it."
 
 (defun ai-code-backends-infra--install-session-sentinel (process working-dir buffer-name
                                                                  process-table resolved-instance
-                                                                 prefix cleanup-fn)
+                                                                 prefix cleanup-fn &optional buffer)
   "Install exit cleanup sentinel on PROCESS, preserving backend sentinels.
-WORKING-DIR, BUFFER-NAME, PROCESS-TABLE, RESOLVED-INSTANCE, PREFIX, and
-CLEANUP-FN identify the session resources to clean up when PROCESS exits."
+WORKING-DIR, BUFFER-NAME, PROCESS-TABLE, RESOLVED-INSTANCE, PREFIX,
+CLEANUP-FN, and optional BUFFER identify the session resources to clean
+up when PROCESS exits."
   (let ((previous-sentinel
          (ignore-errors
            (or (process-get process 'ai-code-backends-infra--ghostel-sentinel)
@@ -1893,13 +1948,25 @@ CLEANUP-FN identify the session resources to clean up when PROCESS exits."
          (when previous-sentinel
            (ignore-errors
              (funcall previous-sentinel proc event)))
-         (ai-code-backends-infra--cleanup-session
-          working-dir
-          buffer-name
-          process-table
-          resolved-instance
-          prefix
-          (ai-code-backends-infra-ghostel-child-exit-event proc event))
+         (let* ((target-buffer
+                 (or (and (buffer-live-p buffer) buffer)
+                     (let ((proc-buf (and (processp proc) (process-buffer proc))))
+                       (and (buffer-live-p proc-buf) proc-buf))))
+                (current-name (if target-buffer
+                                  (buffer-name target-buffer)
+                                buffer-name))
+                (current-instance
+                 (or (and target-buffer prefix
+                          (ai-code-backends-infra--session-instance-name
+                           current-name prefix))
+                     resolved-instance)))
+           (ai-code-backends-infra--cleanup-session
+            working-dir
+            current-name
+            process-table
+            current-instance
+            prefix
+            (ai-code-backends-infra-ghostel-child-exit-event proc event)))
          (when cleanup-fn
            (funcall cleanup-fn)))))))
 
@@ -1915,7 +1982,11 @@ WORKING-DIR, BUFFER-NAME, PROCESS-TABLE, RESOLVED-INSTANCE, and PREFIX."
                 (when process-table
                   (let ((key (ai-code-backends-infra--session-key
                               working-dir
-                              (or resolved-instance
+                              (or (and prefix
+                                       (ai-code-backends-infra--session-instance-name
+                                        (buffer-name (current-buffer))
+                                        prefix))
+                                  resolved-instance
                                   (and prefix
                                        (ai-code-backends-infra--session-instance-name
                                         buffer-name
@@ -1943,8 +2014,12 @@ WORKING-DIR, BUFFER-NAME, PROCESS-TABLE, RESOLVED-INSTANCE, and PREFIX
 identify the session for cleanup and reuse.  ESCAPE-FN, CLEANUP-FN,
 MULTILINE-INPUT-SEQUENCE, POST-START-FN, and TASK-FILE install session
 behavior."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq-local ai-code-backends-infra--session-process-table process-table
+                  ai-code-backends-infra--session-process process)))
   (ai-code-backends-infra--install-session-sentinel
-   process working-dir buffer-name process-table resolved-instance prefix cleanup-fn)
+   process working-dir buffer-name process-table resolved-instance prefix cleanup-fn buffer)
   (ai-code-backends-infra--configure-session-buffer
    buffer escape-fn multiline-input-sequence)
   (when post-start-fn

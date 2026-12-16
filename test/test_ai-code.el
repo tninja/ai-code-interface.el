@@ -335,6 +335,28 @@
     (funcall function transient--suffixes
              (transient--make-transient-map))))
 
+(ert-deftest test-ai-code--rename-label-menu-entry-requires-current-session ()
+  "Enable the label rename key only in a registered session buffer."
+  (let ((ai-code-session--sessions (make-hash-table :test 'equal)))
+    (cl-flet ((rename-active-p
+                (prefix)
+                (ai-code-test--call-with-menu-state
+                 prefix
+                 (lambda (suffixes map)
+                   (and (eq (lookup-key map (kbd "L")) 'ai-code-session-rename-label)
+                        (seq-some
+                         (lambda (item)
+                           (and (eq (oref item command) 'ai-code-session-rename-label)
+                                (not (and (slot-exists-p item 'inactive)
+                                          (oref item inactive)))))
+                         suffixes))))))
+      (with-temp-buffer
+        (dolist (prefix '(ai-code-menu-default ai-code-menu-2-columns))
+          (should-not (rename-active-p prefix)))
+        (ai-code-session-register :buffer (current-buffer) :backend "codex")
+        (dolist (prefix '(ai-code-menu-default ai-code-menu-2-columns))
+          (should (rename-active-p prefix)))))))
+
 (ert-deftest test-ai-code--insert-menu-entry-remains-active-without-destination ()
   "The top-level Insert entry should remain visible and active."
   (dolist (prefix '(ai-code-menu-default ai-code-menu-2-columns))

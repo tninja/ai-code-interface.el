@@ -21,6 +21,8 @@
 (declare-function ai-code--worktree-main-repo-root "ai-code-utils" (&optional dir))
 (declare-function ai-code-backends-infra--source-task-file "ai-code-backends-infra" (source-buffer))
 (declare-function ai-code-backends-infra--session-instance-name "ai-code-backends-infra" (buffer-name prefix))
+(declare-function ai-code-backends-infra-rename-session-buffer
+                  "ai-code-backends-infra" (buffer prefix working-dir label))
 (declare-function ai-code-session-attention--session-marker "ai-code-session-attention" (session))
 (defvar ai-code-session-attention-mode)
 (defvar transient--original-buffer)
@@ -49,6 +51,9 @@
 
 (defvar ai-code-session--sessions (make-hash-table :test 'equal)
   "Hash table mapping AI session ids to `ai-code-session' objects.")
+
+(defvar ai-code-session-rename-label-history nil
+  "Minibuffer history for renaming AI session labels.")
 
 (defcustom ai-code-session-tab-line-enabled t
   "Whether to show AI session tabs for the current branch/worktree.
@@ -240,10 +245,57 @@ describe the session.  ID is optional and mainly useful when restoring state."
     (when (and (plist-member metadata :branch)
                (not ai-code-session--in-refresh))
       (ai-code-session-tab-line--sync))
+    (when (plist-member metadata :label)
+      (force-mode-line-update t))
     (when (cl-some (lambda (key) (plist-member metadata key))
-                   '(:last-prompt :attention :working :status))
+                   '(:label :last-prompt :attention :working :status))
       (ai-code-session-dashboard--refresh-visible t))
     session))
+
+(defun ai-code-session-label (session)
+  "Return the display label for SESSION, falling back to its CLI instance name."
+  (let ((buffer (ai-code-session-buffer session))
+        (backend (ai-code-session-backend session)))
+    (or (plist-get (ai-code-session-metadata session) :label)
+        (and (buffer-live-p buffer)
+             backend
+             (fboundp 'ai-code-backends-infra--session-instance-name)
+             (ai-code-backends-infra--session-instance-name
+              (buffer-name buffer) backend)))))
+
+;;;###autoload
+(defun ai-code-session-rename-label ()
+  "Rename the current AI session's display label.
+The new label must be unique among existing AI sessions."
+  (interactive)
+  (let* ((buffer (current-buffer))
+         (session (or (ai-code-session-get buffer)
+                      (user-error "Current buffer is not an AI coding session")))
+         (label (let ((history-add-new-input nil))
+                  (string-trim
+                   (read-string "Rename session label: "
+                                (ai-code-session-label session)
+                                'ai-code-session-rename-label-history)))))
+    (unless (eq (ai-code-session-get buffer) session)
+      (user-error "AI session is no longer available"))
+    (when (or (string-empty-p label) (string-match-p "[][:cntrl:]]" label))
+      (user-error "Enter a non-empty session label without ']' on one line"))
+    (unless (equal label (ai-code-session-label session))
+      (when (cl-some (lambda (other)
+                       (and (not (eq session other))
+                            (buffer-live-p (ai-code-session-buffer other))
+                            (equal label (ai-code-session-label other))))
+                     (hash-table-values ai-code-session--sessions))
+        (user-error "Session label '%s' is already in use" label))
+      (let ((renamed (and (fboundp 'ai-code-backends-infra-rename-session-buffer)
+                          (ai-code-backends-infra-rename-session-buffer
+                           buffer
+                           (ai-code-session-backend session)
+                           (ai-code-session-repo-root session)
+                           label))))
+        (ai-code-session-update-metadata buffer (list :label (unless renamed label))))
+      (add-to-history 'ai-code-session-rename-label-history label)
+      (message "Session label renamed to '%s'" label))))
 
 (defun ai-code-session--status (session)
   "Return a simple status string for SESSION."
@@ -469,17 +521,6 @@ It uses the same states as the tab-bar badge."
                  ai-code-session-dashboard--prompt-width nil nil "…")
                 'help-echo (ai-code-session-dashboard--prompt-preview prompt))))
 
-(defun ai-code-session-dashboard--instance-label (session)
-  "Return the existing CLI instance name for SESSION, if available."
-  (let ((buffer (ai-code-session-buffer session))
-        (backend (ai-code-session-backend session)))
-    (or (and (buffer-live-p buffer)
-             backend
-             (fboundp 'ai-code-backends-infra--session-instance-name)
-             (ai-code-backends-infra--session-instance-name
-              (buffer-name buffer) backend))
-        "")))
-
 (defconst ai-code-session-dashboard--columns
   [("Session" 10 t)
    ("Repo" 18 t)
@@ -520,7 +561,7 @@ It uses the same states as the tab-bar badge."
            (or (ai-code-session-dashboard--task-name session) "")
            (ai-code-session-dashboard--backend-label
             (ai-code-session-backend session))
-           (ai-code-session-dashboard--instance-label session)
+           (or (ai-code-session-label session) "")
            branch
            status
            (ai-code-session-dashboard--since metadata)
@@ -1240,12 +1281,12 @@ Do not query Git or refresh the dashboard during redisplay."
   (if-let* ((session (ai-code-session-get buffer)))
       (let ((backend (ai-code-session-dashboard--backend-label
                       (ai-code-session-backend session)))
-            (label (ai-code-session-dashboard--instance-label session)))
+            (label (ai-code-session-label session)))
         (concat (when (and (bound-and-true-p ai-code-session-attention-mode)
                            (fboundp 'ai-code-session-attention--session-marker))
                   (concat (ai-code-session-attention--session-marker session) " "))
                 backend
-                (unless (string-empty-p label) (concat ": " label))))
+                (when label (concat ": " label))))
     (buffer-name buffer)))
 
 (defun ai-code-session-tab-line--format (tab tabs)

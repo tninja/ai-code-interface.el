@@ -700,6 +700,8 @@ directly modify agent configurations."
   ("a" "Start AI CLI (C-u: args)" ai-code-cli-start)
   ("R" "Resume AI CLI (C-u: args)" ai-code-cli-resume-with-session-checkpoint)
   ("z" "Switch to AI CLI (C-u: hide)" ai-code-cli-switch-to-buffer-or-hide)
+  ("L" "Rename session label" ai-code-session-rename-label
+   :if (lambda () (ai-code-session-get (current-buffer))))
   ("Z" ai-code-cycle-session-dashboard
    :description ai-code-session-dashboard-description
    :transient t)
