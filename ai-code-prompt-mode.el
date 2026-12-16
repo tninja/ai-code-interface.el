@@ -897,6 +897,10 @@ use the command path when no alternate transport is supplied."
                (anchor (if append-summary-p
                            (ai-code--resolve-org-summary-anchor)
                          ai-code--org-summary-anchor))
+               (language (when append-summary-p
+                           (string-trim
+                            (read-string "Org summary language (default English): "
+                                         nil nil "English"))))
                (final-prompt
                 (if append-summary-p
                     (concat processed-prompt
@@ -907,6 +911,9 @@ use the command path when no alternate transport is supplied."
                                         (plist-get anchor :end-line))
                               (format "\n\nAfter completing, append a concise result summary as a sub-heading at the end of the current section in file %s near line %d."
                                       buffer-file-name (line-number-at-pos)))
+                            (format (concat " Write the summary prose and heading titles in %s. "
+                                            "Preserve Org syntax, the AI keyword, agent tags, and source references.")
+                                    (if (string-empty-p language) "English" language))
                             (ai-code--org-summary-reference-instruction))
                   processed-prompt)))
           (if send-function

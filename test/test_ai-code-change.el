@@ -1147,6 +1147,10 @@ is between the function definition and its body."
     (let (captured-prompt
           (ai-code-prompt-preprocess-filepaths nil))
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t))
+                ((symbol-function 'read-string)
+                 (lambda (_prompt _initial _history default)
+                   (should (equal default "English"))
+                   default))
                 ((symbol-function 'ai-code--write-prompt-to-file-and-send)
                  (lambda (prompt) (setq captured-prompt prompt))))
 
@@ -1155,6 +1159,7 @@ is between the function definition and its body."
         (should (stringp captured-prompt))
         (should (string-match-p "Test prompt text" captured-prompt))
         (should (string-match-p "summary" captured-prompt))
+        (should (string-search "Write the summary prose and heading titles in English." captured-prompt))
         (should (string-match-p "\\.ai\\.code\\.prompt\\.org" captured-prompt))))))
 
 (ert-deftest ai-code-test-insert-prompt-org-heading-append-summary-no ()
@@ -1169,6 +1174,8 @@ is between the function definition and its body."
     (let (captured-prompt
           (ai-code-prompt-preprocess-filepaths nil))
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) nil))
+                ((symbol-function 'read-string)
+                 (lambda (&rest _) (ert-fail "Declining the summary skips the language prompt")))
                 ((symbol-function 'ai-code--write-prompt-to-file-and-send)
                  (lambda (prompt) (setq captured-prompt prompt))))
 
@@ -1573,6 +1580,7 @@ is between the function definition and its body."
                  (lambda (_files) (list "notes/plan.org")))
                 ((symbol-function 'which-function) (lambda () nil))
                 ((symbol-function 'y-or-n-p) (lambda (_prompt) t))
+                ((symbol-function 'read-string) (lambda (&rest _) "English"))
                 ((symbol-function 'ai-code--write-prompt-to-file-and-send)
                  (lambda (prompt) (setq captured-prompt prompt))))
         (ai-code-implement-todo nil)
@@ -1597,6 +1605,7 @@ is between the function definition and its body."
           scope-prompted
           captured-prompt)
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (_prompt) t))
+                ((symbol-function 'read-string) (lambda (&rest _) "English"))
                 ((symbol-function 'completing-read)
                  (lambda (prompt collection &rest _)
                    (setq scope-prompted prompt)
@@ -1623,12 +1632,14 @@ is between the function definition and its body."
           (ai-code--org-summary-anchor nil)
           captured-prompt)
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (_prompt) t))
+                ((symbol-function 'read-string) (lambda (&rest _) "  "))
                 ((symbol-function 'completing-read)
                  (lambda (&rest _) (ert-fail "Should not prompt for scope with 1 section")))
                 ((symbol-function 'ai-code--write-prompt-to-file-and-send)
                  (lambda (prompt &optional _transport) (setq captured-prompt prompt))))
         (ai-code--insert-prompt "Check this section.")
         (should (stringp captured-prompt))
+        (should (string-search "heading titles in English." captured-prompt))
         (should (string-match-p "After completing, append a concise result summary" captured-prompt))))))
 
 (provide 'test_ai-code-change)

@@ -51,7 +51,8 @@ with =Handoff / checkpoint= under =C-c a K=. Use its references to revisit the o
 ** Automatic Source Evidence in Opt-in Org Summaries
 
 When working from an Org task, answer =y= to the existing =Append result
-summary to current section?= question. The agent is instructed to carry
+summary to current section?= question, then enter the summary language
+or press =RET= for English. The agent is instructed to carry
 useful references discovered during the work into that result-summary
 subheading automatically, so task history accumulates without another
 menu, manual evidence registration, or a separate SPEC.md graph.

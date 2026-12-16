@@ -54,6 +54,7 @@ further checks until you are satisfied. A final verdict is optional.
 
 For an Org task, answer =y= to =Append result summary to current section?=
 to permit one new subheading after you explicitly finish the discussion.
+Enter the language for that note, or press =RET= to use English.
 It records the conclusion, original sources, findings, unmet requirements,
 and open questions under the selected section. The note follows
 =prompt/org-result-summary.v1.md= and uses the =AI= keyword and agent tag.
