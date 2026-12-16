@@ -222,7 +222,7 @@ working: the question was answered or dismissed."
   "Build a popup item for SESSION with its stable ID as the value."
   (let* ((metadata (ai-code-session-metadata session))
          (state (ai-code-session-attention--display-state session))
-         (label (ai-code-session-dashboard--instance-label session))
+         (label (ai-code-session-label session))
          (id (ai-code-session-id session))
          (backend (ai-code-session-dashboard--backend-label
                    (ai-code-session-backend session)))
@@ -240,8 +240,7 @@ working: the question was answered or dismissed."
                                " " status)
                        (if (and project branch) (concat project " / " branch)
                          (or project branch))
-                       (if (string-empty-p label) backend
-                         (format "%s [%s]" backend label))
+                       (if label (format "%s [%s]" backend label) backend)
                        (unless (string-empty-p age) age)
                        id))
            "  ·  ")

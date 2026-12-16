@@ -49,6 +49,11 @@ written. Reusing a label across backends requires confirmation. Labels
 must be unique within a backend. Explicit programmatic instance names and
 switches to existing sessions skip the prompt.
 
+In an AI session buffer, use =C-c a L= (Rename session label) to edit its
+label. The prompt has its own history and rejects labels already used by any
+other session. Renaming updates the session buffer name, session tabs,
+dashboard, and session pickers immediately while freeing the old label.
+
 From an Org task, the dashboard starts with its associated project when
 available, or opens directly to all projects. The Task file column shows
 each association. Sending a prompt from a task file updates the recipient's

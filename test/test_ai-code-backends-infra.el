@@ -6325,6 +6325,109 @@ Otherwise a lost end marker would keep batching every later chunk."
       (when (buffer-live-p source) (kill-buffer source))
       (when (buffer-live-p claude) (kill-buffer claude)))))
 
+(ert-deftest test-ai-code-backends-infra-rename-rekeys-process-table-and-cleanups ()
+  "Renaming a finalized session rekeys process-table for kill and exit cleanup."
+  (let* ((ai-code-session--sessions (make-hash-table :test 'equal))
+         (ai-code-backends-infra--directory-buffer-map (make-hash-table :test 'equal))
+         (dir "/tmp/ai-code-rename-proc/")
+         (prefix "codex")
+         (buf-name "*codex[ai-code-rename-proc:feature]*")
+         (buffer (get-buffer-create buf-name))
+         (process-table (make-hash-table :test 'equal))
+         (proc 'mock-proc)
+         (installed-sentinel nil)
+         (old-key (ai-code-backends-infra--session-key dir "feature"))
+         (renamed-key (ai-code-backends-infra--session-key dir "Check results"))
+         (default-key (ai-code-backends-infra--session-key dir "default")))
+    (puthash old-key proc process-table)
+    (ai-code-backends-infra--set-session-directory buffer dir)
+    (unwind-protect
+        (cl-letf (((symbol-function 'set-process-sentinel)
+                   (lambda (_process fn) (setq installed-sentinel fn)))
+                  ((symbol-function 'ai-code-backends-infra--configure-session-buffer)
+                   #'ignore)
+                  ((symbol-function 'ai-code-backends-infra--display-buffer-in-side-window)
+                   #'ignore))
+          (ai-code-backends-infra--finalize-started-session
+           buffer proc dir buf-name process-table "feature" prefix nil nil nil nil)
+          (with-current-buffer buffer
+            (cl-letf (((symbol-function 'read-string)
+                       (lambda (&rest _) "Check results")))
+              (ai-code-session-rename-label)))
+          (should (equal (buffer-name buffer)
+                         "*codex[ai-code-rename-proc:Check results]*"))
+          (should-not (gethash old-key process-table))
+          (should (eq (gethash renamed-key process-table) proc))
+          ;; Renaming to "default" omits suffix and rekeys to default-key.
+          (with-current-buffer buffer
+            (cl-letf (((symbol-function 'read-string)
+                       (lambda (&rest _) "default")))
+              (ai-code-session-rename-label)))
+          (should (equal (buffer-name buffer) "*codex[ai-code-rename-proc]*"))
+          (should-not (gethash renamed-key process-table))
+          (should (eq (gethash default-key process-table) proc))
+          ;; Sentinel after rename cleans up the renamed buffer and new process-table key.
+          (funcall installed-sentinel proc "finished\n")
+          (should-not (gethash default-key process-table))
+          (should-not (buffer-live-p buffer))
+          (should-not (ai-code-session-get buffer))
+          ;; Also verify kill-buffer-hook after rename removes the rekeyed entry.
+          (let ((buf2 (get-buffer-create buf-name)))
+            (puthash old-key proc process-table)
+            (ai-code-backends-infra--set-session-directory buf2 dir)
+            (ai-code-backends-infra--finalize-started-session
+             buf2 proc dir buf-name process-table "feature" prefix nil nil nil nil)
+            (with-current-buffer buf2
+              (cl-letf (((symbol-function 'read-string)
+                         (lambda (&rest _) "Check results")))
+                (ai-code-session-rename-label)))
+            (should (eq (gethash renamed-key process-table) proc))
+            (kill-buffer buf2)
+            (should-not (gethash renamed-key process-table))))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest test-ai-code-backends-infra-rename-buffer-collisions-and-other-backends ()
+  "Handle stopped or running buffer-name collisions, cross-backend labels, and stale sessions."
+  (let* ((ai-code-session--sessions (make-hash-table :test 'equal))
+         (dir "/tmp/ai-code-rename-collide/")
+         (active (get-buffer-create "*codex[ai-code-rename-collide:start]*"))
+         (stopped (get-buffer-create "*codex[ai-code-rename-collide:crashed]*"))
+         (busy (get-buffer-create "*codex[ai-code-rename-collide:busy]*")))
+    (dolist (buf (list active stopped busy))
+      (ai-code-backends-infra--set-session-directory buf dir))
+    (unwind-protect
+        (progn
+          (ai-code-session-register :buffer active :backend "codex" :repo-root dir)
+          (cl-letf (((symbol-function 'get-buffer-process)
+                     (lambda (buf) (and (memq buf (list active busy)) 'live-proc)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (_proc) t)))
+            ;; Running unregistered buffer blocks takeover.
+            (with-current-buffer active
+              (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "busy")))
+                (should-error (ai-code-session-rename-label) :type 'user-error)))
+            ;; Stopped buffer is moved aside and cross-backend labels see new name.
+            (with-current-buffer active
+              (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "crashed")))
+                (ai-code-session-rename-label)))
+            (should (equal (buffer-name active)
+                           "*codex[ai-code-rename-collide:crashed]*"))
+            (should (buffer-live-p stopped))
+            (should-not (equal (buffer-name stopped)
+                               "*codex[ai-code-rename-collide:crashed]*"))
+            (should (equal (ai-code-backends-infra--other-backend-labels "claude" dir)
+                           '(("crashed" . "codex"))))
+            ;; Unregistering while prompting aborts cleanly.
+            (with-current-buffer active
+              (cl-letf (((symbol-function 'read-string)
+                         (lambda (&rest _)
+                           (ai-code-session-unregister active)
+                           "after-exit")))
+                (should-error (ai-code-session-rename-label) :type 'user-error)))))
+      (dolist (buf (list active stopped busy))
+        (when (buffer-live-p buf) (kill-buffer buf))))))
+
 (provide 'test_ai-code-backends-infra)
 
 ;;; test_ai-code-backends-infra.el ends here
