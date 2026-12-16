@@ -19,6 +19,8 @@
 (require 'ai-code-session)
 
 (defvar tab-bar-tab-name-format-functions)
+;;;###autoload
+(defvaralias 'ai-code-session-mode-line-mode 'ai-code-session-attention-mode)
 (defvar ai-code-session-attention-mode)
 
 (defgroup ai-code-session-attention nil
@@ -300,6 +302,7 @@ This global mode is on by default and does not turn on the tab bar."
   (let ((entry '(:eval (ai-code-session-attention--summary))))
     (if ai-code-session-attention-mode
         (progn
+          (or global-mode-string (setq global-mode-string (list "")))
           (add-to-list 'global-mode-string entry t)
           (add-hook 'window-buffer-change-functions
                     #'ai-code-session-attention--clear-visible)

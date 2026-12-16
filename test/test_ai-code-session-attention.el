@@ -223,20 +223,31 @@ which resizes terminal windows and makes AI CLIs repaint their screen."
 
 (ert-deftest ai-code-test-attention-mode-installs-and-removes-display ()
   "One switch controls the summary and badges without disturbing other entries."
-  (let ((window-buffer-change-functions nil)
+  (let ((global-minor-modes (copy-sequence global-minor-modes))
+        (window-buffer-change-functions nil)
         (ai-code-session-attention-mode nil)
-        (global-mode-string (list "clock"))
+        (global-mode-string nil)
         (tab-bar-tab-name-format-functions (list #'tab-bar-tab-name-format-face)))
+    (should (eq (indirect-variable 'ai-code-session-mode-line-mode)
+                'ai-code-session-attention-mode))
     (ai-code-session-attention-mode 1)
     (ai-code-session-attention-mode 1)
+    ;; Keep a leading "" sentinel so symbol entries added later (e.g.
+    ;; `display-time-string') stay valid after disabling this mode.
+    (or global-mode-string (setq global-mode-string (list "")))
+    (setq global-mode-string (append global-mode-string '(display-time-string)))
     (should (equal global-mode-string
-                   '("clock" (:eval (ai-code-session-attention--summary)))))
+                   '("" (:eval (ai-code-session-attention--summary))
+                     display-time-string)))
+    (should ai-code-session-mode-line-mode)
     (should (memq #'ai-code-session-attention--clear-visible
                   window-buffer-change-functions))
     (should (memq #'ai-code-session-attention--tab-name-format
                   tab-bar-tab-name-format-functions))
-    (ai-code-session-attention-mode -1)
-    (should (equal global-mode-string '("clock")))
+    (ai-code-session-mode-line-mode -1)
+    (should-not ai-code-session-attention-mode)
+    (should-not ai-code-session-mode-line-mode)
+    (should (equal global-mode-string '("" display-time-string)))
     (should-not window-buffer-change-functions)
     (should (equal tab-bar-tab-name-format-functions
                    (list #'tab-bar-tab-name-format-face)))))
