@@ -84,13 +84,16 @@ Return nil when compose is cancelled."
 
 (cl-defun ai-code--confirm-and-send (prompt-label initial-prompt
                                                   &key force-compose after-edit
+                                                  remember-after-edit
                                                   select-session-prompt)
   "Edit INITIAL-PROMPT with PROMPT-LABEL, then send to AI once.
 FORCE-COMPOSE always uses compose.  AFTER-EDIT, when non-nil, transforms
 the accepted text before sending, for example to append mandatory rules.
-When SELECT-SESSION-PROMPT is non-nil, offer to pick one of the current
-project's sessions if it has more than one.  Cancellation or blank
-text skips the transform and all send side effects."
+When REMEMBER-AFTER-EDIT is non-nil, keep the AFTER-EDIT result as the
+saved draft for `ai-code-send-last-prompt' instead of the pre-transform
+input.  When SELECT-SESSION-PROMPT is non-nil, offer to pick one of the
+current project's sessions if it has more than one.  Cancellation or
+blank text skips the transform and all send side effects."
   (when-let* ((prompt (ai-code--read-prompt prompt-label initial-prompt force-compose)))
     (unless (string-blank-p prompt)
       (let* ((resolved-send-function
@@ -100,7 +103,9 @@ text skips the transform and all send side effects."
                   (ai-code-send--maybe-select-session-sender
                    select-session-prompt))))
              (final-prompt (if after-edit (funcall after-edit prompt) prompt))
-             (ai-code--prompt-already-edited t))
+             (ai-code--prompt-already-edited t)
+             (ai-code--prompt-before-send-additions
+              (if remember-after-edit final-prompt prompt)))
         (if resolved-send-function
             (ai-code--insert-prompt final-prompt resolved-send-function)
           (ai-code--insert-prompt final-prompt))))))

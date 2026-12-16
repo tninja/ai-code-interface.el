@@ -43,6 +43,13 @@ ask the agent to clarify assumptions—grounded in relevant code, glossaries,
 and ADRs—before acting on a change, question, TODO, or command. This option
 adapts [[https://github.com/mattpocock/skills/tree/main/skills/engineering/grill-with-docs][Matt Pocock's Grill With Docs]].
 
+To get a second opinion from another coding agent, switch to its live
+terminal session and press =C-c a y= (Send last prompt). Compose shows
+the destination and the last draft successfully sent through AI Code
+in this Emacs instance. It shows the draft before send-time prefixes,
+suffixes, and Org writeback instructions. Edit it and press =C-c C-c=
+to send the reviewed text, or press =C-c C-k= to cancel.
+
 ** Context Engineering
 
 Start with the current function or selection. Add context only where it helps the agent answer your question.

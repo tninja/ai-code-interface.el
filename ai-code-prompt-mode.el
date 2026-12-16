@@ -125,6 +125,12 @@ This controls prompt additions, not agent permissions or filesystem access."
 (defvar ai-code--prompt-already-edited nil
   "Non-nil when the complete prompt has already been edited for this send.")
 
+(defvar ai-code--last-sent-prompt nil
+  "Draft of the last successfully submitted AI Code prompt.")
+
+(defvar ai-code--prompt-before-send-additions nil
+  "Edited draft before any send-time additions for the current prompt.")
+
 (defun ai-code-prompt-context-memoize (context key producer)
   "Return the cached value for KEY in CONTEXT, calling PRODUCER once."
   (let* ((cache (ai-code-prompt-context-cache context))
@@ -607,6 +613,15 @@ Return t when sent, nil when the user cancelled."
         (ai-code-cli-switch-to-buffer)
         t))))
 
+(defun ai-code--send-and-remember-prompt (prompt draft &optional send-function)
+  "Dispatch PROMPT via SEND-FUNCTION and remember DRAFT on success.
+Use the ordinary AI Code transport when SEND-FUNCTION is nil."
+  (let ((draft (substring-no-properties draft)))
+    (when-let* ((sent (funcall (or send-function #'ai-code--send-prompt) prompt)))
+      (unless (string-blank-p draft)
+        (setq ai-code--last-sent-prompt draft))
+      sent)))
+
 (defun ai-code--write-prompt-to-file-and-send (prompt-text &optional send-function)
   "Prepare PROMPT-TEXT, record the final text, and send it to the AI.
 Apply ordered suffix providers exactly once before either side effect.
@@ -631,7 +646,9 @@ are reported but do not prevent sending."
                     prompt-file (error-message-string err))))
       (message "No writable prompt history directory; sending without history"))
     (let ((default-directory original-default-directory))
-      (funcall (or send-function #'ai-code--send-prompt) full-prompt))))
+      (ai-code--send-and-remember-prompt
+       full-prompt (or ai-code--prompt-before-send-additions prompt-text)
+       send-function))))
 
 (defun ai-code--process-word-for-filepath (word git-root-truename)
   "Process a single WORD, converting it to relative path with @ prefix.
@@ -915,7 +932,9 @@ use the command path when no alternate transport is supplied."
                                             "Preserve Org syntax, the AI keyword, agent tags, and source references.")
                                     (if (string-empty-p language) "English" language))
                             (ai-code--org-summary-reference-instruction))
-                  processed-prompt)))
+                  processed-prompt))
+               (ai-code--prompt-before-send-additions
+                (or ai-code--prompt-before-send-additions prompt-text)))
           (if send-function
               (ai-code--write-prompt-to-file-and-send final-prompt send-function)
             (ai-code--write-prompt-to-file-and-send final-prompt)))))))
@@ -958,7 +977,7 @@ Following issue #404 behavior:
           (if (and buffer-file-name
                    (string= (file-name-nondirectory buffer-file-name)
                             ai-code-prompt-file-name))
-              (ai-code--send-prompt trimmed-text)
+              (ai-code--send-and-remember-prompt trimmed-text trimmed-text)
             (ai-code--confirm-and-send "Confirm and edit prompt before sending: "
                                        trimmed-text))
         (message "No text in the selected region to send."))))

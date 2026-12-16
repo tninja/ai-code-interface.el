@@ -321,7 +321,7 @@ Press =C-c a= to open the transient menu. The keys below follow that prefix.
 | Cycle the session dashboard or manage worktrees | =Z=, =w= |
 | Choose an agent or terminal | =s=, =l= |
 | Ask a question, explain code, change code, or implement a TODO | =q=, =x=, =c=, =i= |
-| Send a command or quick prompt | =SPC=, =Q= |
+| Send a command, quick prompt, or the last prompt | =SPC=, =Q=, =y= |
 | Manage context or insert content without submitting | =@=, =I= |
 | Review annotations, refactor, or start TDD | =m=, =r=, =t= |
 | Build, test, diagnose, or investigate an exception | =b=, =e= |
