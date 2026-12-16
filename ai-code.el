@@ -139,6 +139,7 @@
 (require 'ai-code-annotation)
 (require 'ai-code-discussion)
 (require 'ai-code-verify)
+(require 'ai-code-design)
 (require 'ai-code-codex-cli)
 (require 'ai-code-aider-cli)
 (require 'ai-code-github-copilot-cli)
@@ -339,6 +340,8 @@ which of the two commands to run."
   '(("Resume task briefing" . ai-code-task-resume)
     ("Verify branch / PR vs requirements" . ai-code-verify-current-work)
     ("Grow next step" . ai-code-grow-next-step)
+    ("Design" . ai-code-design-solution)
+    ("Implement the design" . ai-code-implement-design)
     ("Handoff / checkpoint" . ai-code-agent-handoff-or-checkpoint)
     ("Generate deployment verification document" . ai-code-verify-generate-deployment-document)
     ;; DONE: Add a sub task: Generate verification document. Example document: /Users/kangtu/feldspar/dataeng-docs/docs/knowledge_base/analysis/xedge/rdar_189661427_cors_options_support_news_edge_v1_configs/verify.org

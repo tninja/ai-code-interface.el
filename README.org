@@ -380,6 +380,8 @@ search them.
 | Resume task briefing | Return after a break and identify the next action. |
 | Verify branch / PR vs requirements | Check implementation against original sources. |
 | Grow next step | Discuss a small, testable increment before optionally writing a child TODO. |
+| Design | Discuss a solution and optionally save the agreed decision. |
+| Implement the design | Apply an agreed design from the task, a selection, or a linked design document. |
 | Handoff / checkpoint | Save context or load it in another session. |
 | Generate deployment verification document | Prepare checks and source references for a deployment. |
 | Verify with a different agent | Independently check the claims in a saved Org section. |
