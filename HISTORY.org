@@ -2,6 +2,9 @@
 * Release history
 
 ** Main branch change
+- Feat: Add =C-c a y= to review and resend the last AI Code prompt to the current session (#694, #701)
+- Feat: Allow renaming AI session labels via =C-c a L= and updating session buffers, tabs, and dashboards (#693, #695)
+- Feat: Prompt for the output language when appending an Org result summary (#696, #698)
 - Feat: Enable the mode-line session menu and tab badges together by default (#692, #699)
 - Refactor: Remove the branch/worktree scope from the session dashboard, cycling between project and all projects (#684, #687)
 - Feat: Ground Grill Me in project docs and record agreed design decisions and glossary terms (#689, #690)
