@@ -138,8 +138,8 @@ Revert also affects buffers outside AI Code. Uncomment the other options as need
   ;; Use your installed terminal. Ghostel is the default.
   ;; (setq ai-code-backends-infra-terminal-backend 'vterm)  ; or 'eat
 
-  ;; Show working, done, and needs-input badges on tabs.
-  ;; (ai-code-session-attention-mode 1)
+  ;; Optional: hide both the mode-line counts and session tab badges.
+  ;; (ai-code-session-attention-mode -1)
 
   ;; Review generated prompts in an editable buffer before sending.
   ;; (setq ai-code-use-compose-buffer t)
@@ -347,15 +347,19 @@ Start another session with =C-c a a= and give it a label such as =review=. Live 
 same branch and worktree share window tabs. Click a tab to switch in place. Use =C-c a w= to
 create or visit worktrees.
 
-The mode line shows pending sessions across projects by default. Click =AI: ?2 ✓1= to choose
-from all live sessions, or press =C-c a N= to visit the oldest request for input first.
-With no requests, it visits the oldest unseen result. The counts disappear when both are zero.
+*Mode line session menu.* Click the =AI:= counts to switch sessions across projects.
+The menu lists =?= needs input, =✓= finished unseen, =◐= working, and =○= idle, in that order.
+It stays available even when the only session is idle (=AI: ○1=).
+
+[[file:./session_mode_line.png]]
+
+/In this Doom Modeline example, click =AI: ?2 ✓1 ◐1 ○1= on the right. The =15/17= on the left
+is a search counter. The session states are simulated./
 
 Press =C-c a Z= to cycle through the current project, all projects, and hidden.
 In the dashboard, use =RET= or double-click to visit a session, =D= for Magit, and =q= to close.
-Enable =(ai-code-session-attention-mode 1)= for tab badges.
-
-The badges show =○= idle, =◐= working, =✓= finished while out of view, and =?= needs input.
+Mode-line counts and tab badges are both on by default. To hide both, use
+=(ai-code-session-attention-mode -1)=.
 
 If a visible session differs from the one associated with the source file, choose =Visible=
 or =Associated= before sending. See [[file:./docs/sessions.org][sessions and worktrees]] for routing, keyboard navigation,
