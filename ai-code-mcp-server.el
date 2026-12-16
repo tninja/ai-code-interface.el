@@ -43,6 +43,7 @@
 (declare-function flycheck-error-level "flycheck" (err))
 (declare-function flycheck-error-checker "flycheck" (err))
 (declare-function flycheck-error-message "flycheck" (err))
+(declare-function flycheck-buffer "flycheck")
 (declare-function flycheck-running-p "flycheck")
 (declare-function flymake-diagnostics "flymake" (&optional beg end))
 (declare-function flymake-diagnostic-beg "flymake" (diag))
@@ -50,7 +51,9 @@
 (declare-function flymake-diagnostic-type "flymake" (diag))
 (declare-function flymake-diagnostic-backend "flymake" (diag))
 (declare-function flymake-diagnostic-text "flymake" (diag))
+(declare-function flymake-reporting-backends "flymake")
 (declare-function flymake-running-backends "flymake")
+(declare-function flymake-start "flymake" (&optional deferred force))
 (declare-function url-filename "url-parse" (urlobj))
 (declare-function url-generic-parse-url "url-parse" (url))
 (declare-function url-host "url-parse" (urlobj))
@@ -93,6 +96,24 @@ lists only the first this-many and records the truncation in its summary, so a
 large project cannot overflow the model context.  The summary always reports
 the true totals.  Set to nil to disable truncation; otherwise the value must
 be a non-negative integer."
+  :type '(choice (const :tag "No limit" nil) natnum)
+  :group 'ai-code-mcp-server)
+
+(defcustom ai-code-mcp-buffer-query-default-max-chars 16000
+  "Default output cap for `buffer_query' when the caller sets no limit.
+A whole-buffer read with no `max_chars' is capped at this many
+characters and explicitly marked truncated, so one call on a large
+buffer (a log, *Messages*, a data file) cannot overflow the model
+context.  Set to nil to restore uncapped whole-buffer reads."
+  :type '(choice (const :tag "No default limit" nil) positive-integer)
+  :group 'ai-code-mcp-server)
+
+(defcustom ai-code-mcp-project-files-max-report 1000
+  "Maximum number of files listed by the `get_project_files' tool.
+When a project has more files, the report is truncated to this many
+entries and a final marker entry records the true total.  Set to nil
+to disable truncation; otherwise the value must be a non-negative
+integer."
   :type '(choice (const :tag "No limit" nil) natnum)
   :group 'ai-code-mcp-server)
 
@@ -156,6 +177,7 @@ baseline in the model context itself.")
   '((:function ai-code-mcp-project-info
      :name "project_info"
      :description "Get information about the current project context."
+     :plain-text t
      :args nil)
     (:function ai-code-mcp-editor-state
      :name "editor_state"
@@ -168,6 +190,7 @@ baseline in the model context itself.")
     (:function ai-code-mcp-buffer-query
      :name "buffer_query"
      :description "Read live buffer text: whole buffer, a line range, or an exact line/column range."
+     :plain-text t
      :args ((:name "buffer_name"
              :type string
              :description "Name of the buffer to read.")
@@ -231,18 +254,21 @@ baseline in the model context itself.")
     (:function ai-code-mcp-notify-user
      :name "notify_user"
      :description "Show a notification to the Emacs user."
+     :plain-text t
      :args ((:name "message_text"
               :type string
              :description "Notification text to show in Emacs.")))
     (:function ai-code-mcp-imenu-list-symbols
      :name "imenu_list_symbols"
      :description "List useful symbols in a file via imenu."
+     :plain-text t
      :args ((:name "file_path"
              :type string
              :description "Path to the file to inspect.")))
     (:function ai-code-mcp-xref-find-references
      :name "xref_find_references"
      :description "Find references to an identifier; supply a location when ambiguous."
+     :plain-text t
      :args ((:name "identifier"
              :type string
              :description "Identifier to resolve.")
@@ -260,6 +286,7 @@ baseline in the model context itself.")
     (:function ai-code-mcp-xref-find-definitions-at-point
      :name "xref_find_definitions_at_point"
      :description "Find definitions of the identifier at a file location."
+     :plain-text t
      :args ((:name "file_path"
              :type string
              :description "Path to the file that provides backend context.")
@@ -272,6 +299,7 @@ baseline in the model context itself.")
     (:function ai-code-mcp-treesit-info
      :name "treesit_info"
      :description "Return tree-sitter node information for a file location."
+     :plain-text t
      :args ((:name "file_path"
              :type string
              :description "Path to the file to inspect.")
@@ -315,6 +343,7 @@ Required keys are `:function', `:name', and `:description'."
         (category (plist-get slots :category))
         (annotations (plist-get slots :annotations))
         (output-schema (plist-get slots :output-schema))
+        (plain-text (plist-get slots :plain-text))
         spec)
     (unless function
       (error "Tool :function is required"))
@@ -333,6 +362,8 @@ Required keys are `:function', `:name', and `:description'."
       (setq spec (plist-put spec :annotations annotations)))
     (when output-schema
       (setq spec (plist-put spec :output-schema output-schema)))
+    (when plain-text
+      (setq spec (plist-put spec :plain-text t)))
     (setq ai-code-mcp-server-tools
           (append
            (seq-remove
@@ -368,8 +399,11 @@ Required keys are `:function', `:name', and `:description'."
   "Return the number of registered MCP application sessions."
   (hash-table-count ai-code-mcp--sessions))
 
-(defun ai-code-mcp-find-session-by-token (token)
-  "Return the session id and context authenticated by TOKEN."
+(defun ai-code-mcp-find-session-by-token (token &optional no-renew)
+  "Return the session id and context authenticated by TOKEN.
+Successful authentication renews sessions with a token renewal interval
+unless NO-RENEW is non-nil.  Expired tokens cannot renew themselves
+through this entry point."
   (when (stringp token)
     (catch 'found
       (maphash
@@ -377,6 +411,9 @@ Required keys are `:function', `:name', and `:description'."
          (when (and (stringp (plist-get context :token))
                     (string= token (plist-get context :token))
                     (not (ai-code-mcp--session-expired-p context)))
+           (unless no-renew
+             (setq context (ai-code-mcp--renew-session-token context))
+             (puthash session-id context ai-code-mcp--sessions))
            (throw 'found (cons session-id context))))
        ai-code-mcp--sessions)
       nil)))
@@ -386,8 +423,29 @@ Required keys are `:function', `:name', and `:description'."
   (when-let ((expires-at (plist-get context :expires-at)))
     (time-less-p expires-at (current-time))))
 
+(defun ai-code-mcp--renew-session-token (context)
+  "Return CONTEXT with its renewable token expiry extended from now.
+Only sessions with both `:expires-at' and a positive
+`:token-lifetime-seconds' opt in; fixed expiry sessions stay unchanged."
+  (let ((lifetime (plist-get context :token-lifetime-seconds)))
+    (if (and (plist-get context :expires-at)
+             (numberp lifetime) (> lifetime 0))
+        (plist-put context :expires-at
+                   (time-add (current-time) (seconds-to-time lifetime)))
+      context)))
+
+(defun ai-code-mcp-touch-session (session-id)
+  "Extend renewable token expiry for SESSION-ID from now.
+Return the updated session context, or nil when SESSION-ID is unknown."
+  (when-let* ((context (ai-code-mcp-get-session-context session-id)))
+    (setq context (ai-code-mcp--renew-session-token context))
+    (puthash session-id context ai-code-mcp--sessions)
+    context))
+
 (defun ai-code-mcp-update-source-context (session-id source-buffer)
-  "Snapshot SOURCE-BUFFER as the prompt origin for SESSION-ID."
+  "Snapshot SOURCE-BUFFER as the prompt origin for SESSION-ID.
+This trusted local update also renews an expired renewable token so a new
+prompt can resume an idle agent without restarting its CLI process."
   (let ((context (ai-code-mcp-get-session-context session-id)))
     (unless context
       (error "Unknown MCP session: %s" session-id))
@@ -407,6 +465,7 @@ Required keys are `:function', `:name', and `:description'."
       (setq context (plist-put context :source-buffer source-buffer))
       (setq context (plist-put context :source-snapshot snapshot))
       (setq context (plist-put context :updated-at (current-time)))
+      (setq context (ai-code-mcp--renew-session-token context))
       (puthash session-id context ai-code-mcp--sessions)
       context)))
 
@@ -696,30 +755,39 @@ exclusive end position.  MAX-CHARS optionally caps the returned text."
     (when (and max-chars
                (not (and (integerp max-chars) (> max-chars 0))))
       (user-error "max_chars must be a positive integer"))
-    (with-current-buffer buffer
-      (let* ((exact (or start-column end-line end-column))
-             (text
-              (save-excursion
-                (if exact
-                    (save-restriction
-                      (widen)
-                      (let ((start (ai-code-mcp--strict-buffer-position
-                                    start-line start-column))
-                            (end (ai-code-mcp--strict-buffer-position
-                                  end-line end-column)))
-                        (buffer-substring-no-properties start end)))
-                  (if (not start-line)
-                      (buffer-substring-no-properties (point-min) (point-max))
-                    (goto-char (point-min))
-                    (forward-line (1- start-line))
-                    (let ((start (point)))
-                      (forward-line num-lines)
-                      (ai-code-mcp--drop-trailing-newline
-                       (buffer-substring-no-properties start (point)))))))))
-        (if (and max-chars (> (length text) max-chars))
-            (concat (substring text 0 max-chars)
-                    "\n[truncated; request a smaller buffer range]")
-          text)))))
+    (let ((exact (or start-column end-line end-column)))
+      (when (and (null max-chars)
+                 (null exact)
+                 (null start-line)
+                 ai-code-mcp-buffer-query-default-max-chars)
+        (unless (and (integerp ai-code-mcp-buffer-query-default-max-chars)
+                     (> ai-code-mcp-buffer-query-default-max-chars 0))
+          (user-error
+           "Default buffer_query max_chars must be nil or a positive integer"))
+        (setq max-chars ai-code-mcp-buffer-query-default-max-chars))
+      (with-current-buffer buffer
+        (let ((text
+               (save-excursion
+                 (if exact
+                     (save-restriction
+                       (widen)
+                       (let ((start (ai-code-mcp--strict-buffer-position
+                                     start-line start-column))
+                             (end (ai-code-mcp--strict-buffer-position
+                                   end-line end-column)))
+                         (buffer-substring-no-properties start end)))
+                   (if (not start-line)
+                       (buffer-substring-no-properties (point-min) (point-max))
+                     (goto-char (point-min))
+                     (forward-line (1- start-line))
+                     (let ((start (point)))
+                       (forward-line num-lines)
+                       (ai-code-mcp--drop-trailing-newline
+                        (buffer-substring-no-properties start (point)))))))))
+          (if (and max-chars (> (length text) max-chars))
+              (concat (substring text 0 max-chars)
+                      "\n[truncated; request a smaller buffer range]")
+            text))))))
 
 
 (defun ai-code-mcp--key-binding-map-source (map)
@@ -969,12 +1037,16 @@ entries directly and is therefore treated as complete."
           (mapcar
            (lambda (target)
              `((uri . ,(plist-get target :uri))
-               (backend . ,(if-let ((backend (plist-get target :backend)))
+               (backend . ,(if-let* ((backend (plist-get target :backend)))
                                (symbol-name backend)
                              :null))
                (state . ,(symbol-name (plist-get target :state)))
                (modified . ,(ai-code-mcp--json-bool
                               (plist-get target :modified)))
+               (disk_stale . ,(ai-code-mcp--json-bool
+                                (plist-get target :disk-stale)))
+               (reverted . ,(ai-code-mcp--json-bool
+                              (plist-get target :reverted)))
                (modification_tick
                 . ,(or (plist-get target :modification-tick) :null))))
            targets)))
@@ -982,6 +1054,12 @@ entries directly and is therefore treated as complete."
                           (format-time-string "%Y-%m-%dT%H:%M:%SZ" nil t)))
       (modified_files . ,modified)
       (buffers . ,(vconcat buffers)))))
+
+(defun ai-code-mcp--diagnostics-disk-conflict-target-p (target)
+  "Return non-nil when TARGET could not sync with disk changes."
+  (and (member (plist-get target :reason)
+               '("disk_modified_buffer_dirty" "file_missing_on_disk"))
+       t))
 
 (defun ai-code-mcp--diagnostics-coverage-summary (observation)
   "Return a concise coverage warning for OBSERVATION, or nil."
@@ -991,6 +1069,9 @@ entries directly and is therefore treated as complete."
            (checked (ai-code-mcp--diagnostics-observation-count
                      observation
                      (lambda (target) (plist-get target :backend))))
+           (disk-conflicts (ai-code-mcp--diagnostics-observation-count
+                            observation
+                            #'ai-code-mcp--diagnostics-disk-conflict-target-p))
            (running (ai-code-mcp--diagnostics-observation-count
                      observation
                      (lambda (target)
@@ -998,6 +1079,8 @@ entries directly and is therefore treated as complete."
       (cond
        ((zerop requested)
         " Diagnostics unavailable: no open project buffers were in scope.")
+       ((and (zerop checked) (> disk-conflicts 0) (= disk-conflicts requested))
+        " Diagnostics unavailable: open buffer differs from disk due to unsaved Emacs edits or a missing file.")
        ((zerop checked)
         (format " Diagnostics unavailable: no active checker covered the %d requested file%s."
                 requested (if (= requested 1) "" "s")))
@@ -1016,13 +1099,21 @@ entries directly and is therefore treated as complete."
                     observation
                     (lambda (target)
                       (eq (plist-get target :state) 'running))))
-          (unavailable (ai-code-mcp--diagnostics-observation-count
-                        observation
-                        (lambda (target)
-                          (eq (plist-get target :state) 'unavailable)))))
+          (disk-conflicts (ai-code-mcp--diagnostics-observation-count
+                           observation
+                           #'ai-code-mcp--diagnostics-disk-conflict-target-p))
+          (checker-unavailable
+           (ai-code-mcp--diagnostics-observation-count
+            observation
+            (lambda (target)
+              (and (eq (plist-get target :state) 'unavailable)
+                   (not (ai-code-mcp--diagnostics-disk-conflict-target-p
+                         target)))))))
       (delq nil
             (list
-             (when (> unavailable 0)
+             (when (> disk-conflicts 0)
+               "Save or revert buffers with unsaved Emacs edits that conflict with disk changes, then run get_diagnostics again.")
+             (when (> checker-unavailable 0)
                "Enable Flymake or Flycheck for each unavailable buffer, then run get_diagnostics again.")
              (when (> running 0)
                "Wait for running diagnostics backends to finish, then run get_diagnostics again.")
@@ -1301,22 +1392,79 @@ REASON explains why a scope has no targets."
           :reason reason
           :observed-at (format-time-string "%Y-%m-%dT%H:%M:%SZ" nil t))))
 
+(defvar-local ai-code-mcp--diagnostics-recheck-needed nil
+  "Non-nil when BUFFER was reverted by MCP without restarting diagnostics.")
+
+(defun ai-code-mcp--restart-buffer-diagnostics (buffer)
+  "Start an immediate diagnostics check in BUFFER when a backend is active."
+  (pcase (ai-code-mcp--diagnostics-backend-for-buffer buffer)
+    ('flymake
+     (with-current-buffer buffer
+       (setq-local ai-code-mcp--diagnostics-recheck-needed nil)
+       (when (fboundp 'flymake-start)
+         (ignore-errors (flymake-start)))))
+    ('flycheck
+     (with-current-buffer buffer
+       (setq-local ai-code-mcp--diagnostics-recheck-needed nil)
+       (when (fboundp 'flycheck-buffer)
+         (ignore-errors (flycheck-buffer)))))))
+
+(defun ai-code-mcp--sync-file-buffer (buffer &optional restart-diagnostics)
+  "Synchronize BUFFER with its visited file on disk when safe.
+Return `:in-sync' when BUFFER already matches disk, `:reverted' when a
+clean stale buffer was refreshed from disk, `:conflict' when BUFFER has
+unsaved edits or could not revert over newer disk contents, or
+`:missing-on-disk' when the visited file is no longer readable on disk.
+When RESTART-DIAGNOSTICS is non-nil and BUFFER is reverted, immediately
+trigger its active diagnostics backend."
+  (if (verify-visited-file-modtime buffer)
+      :in-sync
+    (with-current-buffer buffer
+      (let ((file (buffer-file-name buffer)))
+        (cond
+         ((not (and file (file-readable-p file)))
+          :missing-on-disk)
+         ((buffer-modified-p buffer)
+          :conflict)
+         ((condition-case nil
+              (progn
+                (revert-buffer t t t)
+                (verify-visited-file-modtime buffer))
+            (error nil))
+          (setq-local ai-code-mcp--diagnostics-recheck-needed t)
+          (when restart-diagnostics
+            (ai-code-mcp--restart-buffer-diagnostics buffer))
+          :reverted)
+         (t :conflict))))))
+
 (defun ai-code-mcp--diagnostics-observe-buffer (buffer)
   "Return diagnostics and coverage metadata observed from BUFFER."
-  (let* ((backend (ai-code-mcp--diagnostics-backend-for-buffer buffer))
+  (let* ((sync (ai-code-mcp--sync-file-buffer buffer t))
+         (disk-stale (memq sync '(:conflict :missing-on-disk)))
+         (backend (and (not disk-stale)
+                       (ai-code-mcp--diagnostics-backend-for-buffer buffer)))
+         (_recheck (when (and backend
+                              (buffer-local-value
+                               'ai-code-mcp--diagnostics-recheck-needed buffer))
+                     (ai-code-mcp--restart-buffer-diagnostics buffer)))
          (running (and backend
                        (ai-code-mcp--diagnostics-backend-running-p
                         buffer backend)))
-         (state (cond ((null backend) 'unavailable)
+         (state (cond (disk-stale 'unavailable)
+                      ((null backend) 'unavailable)
                       (running 'running)
                       (t 'ready))))
     (with-current-buffer buffer
       (list :uri (ai-code-mcp--file-path-to-uri (buffer-file-name buffer))
             :backend backend
             :state state
-            :reason (cond ((null backend) "no_active_backend")
+            :reason (cond ((eq sync :conflict) "disk_modified_buffer_dirty")
+                          ((eq sync :missing-on-disk) "file_missing_on_disk")
+                          ((null backend) "no_active_backend")
                           (running "diagnostics_running"))
             :modified (buffer-modified-p)
+            :disk-stale disk-stale
+            :reverted (eq sync :reverted)
             :modification-tick (buffer-chars-modified-tick)
             :diagnostics (if backend
                              (ai-code-mcp--buffer-diagnostics buffer backend)
@@ -1363,8 +1511,11 @@ REASON explains why a scope has no targets."
            (and (boundp 'flycheck-last-status-change)
                 (eq flycheck-last-status-change 'running))))
       ('flymake
-       (and (fboundp 'flymake-running-backends)
-            (ignore-errors (flymake-running-backends))))
+       (when-let* ((running (and (fboundp 'flymake-running-backends)
+                                 (ignore-errors (flymake-running-backends)))))
+         (let ((reporting (and (fboundp 'flymake-reporting-backends)
+                               (ignore-errors (flymake-reporting-backends)))))
+           (cl-set-difference running reporting))))
       (_ nil))))
 
 (defun ai-code-mcp--flycheck-diagnostics (buffer)
@@ -1475,13 +1626,16 @@ Accepts local file URIs with no authority or with localhost authority."
          (project-root default-directory))
     (or (ignore-errors
           (when (and project (fboundp 'project-files))
-            (seq-filter
-             #'file-regular-p
-             (mapcar (lambda (file)
-                       (if (file-name-absolute-p file)
-                           file
-                         (expand-file-name file project-root)))
-                     (project-files project)))))
+            (let ((vcs-root (expand-file-name (project-root project))))
+              (seq-filter
+               (lambda (file)
+                 (and (file-in-directory-p file project-root)
+                      (file-regular-p file)))
+               (mapcar (lambda (file)
+                         (if (file-name-absolute-p file)
+                             file
+                           (expand-file-name file vcs-root)))
+                       (project-files project (list project-root)))))))
         (cl-labels
             ((collect-files (dir)
                (apply
@@ -1494,7 +1648,11 @@ Accepts local file URIs with no authority or with localhost authority."
                     (t
                      (let ((path (expand-file-name entry dir)))
                        (cond
-                        ((file-directory-p path)
+                        ;; Like `directory-files-recursively', never
+                        ;; follow directory symlinks: a link to an
+                        ;; ancestor would recurse until the OS limit.
+                        ((and (file-directory-p path)
+                              (not (file-symlink-p path)))
                          (collect-files path))
                         ((file-regular-p path)
                          (list path))
@@ -1503,12 +1661,22 @@ Accepts local file URIs with no authority or with localhost authority."
           (collect-files project-root)))))
 
 (defun ai-code-mcp-get-project-files ()
-  "Return regular files in the current project as relative paths."
+  "Return regular files in the current project as relative paths.
+The report is capped at `ai-code-mcp-project-files-max-report'
+entries; a final marker entry records the true total when the
+project has more files than the cap."
   (let ((project-dir (ai-code-mcp--project-directory)))
     (if (not (and project-dir (file-directory-p project-dir)))
         nil
-      (mapcar #'ai-code-mcp--display-path
-              (ai-code-mcp--project-files project-dir)))))
+      (let* ((files (mapcar #'ai-code-mcp--display-path
+                            (ai-code-mcp--project-files project-dir)))
+             (limit ai-code-mcp-project-files-max-report)
+             (total (length files)))
+        (if (and limit (> total limit))
+            (append (seq-take files limit)
+                    (list (format "[truncated: showing %d of %d project files]"
+                                  limit total)))
+          files)))))
 
 (defun ai-code-mcp-get-project-buffers ()
   "Return open buffers that belong to the current project."
@@ -1524,8 +1692,9 @@ Accepts local file URIs with no authority or with localhost authority."
   (let* ((resolved-file (ai-code-mcp--require-file-path file-path))
          (buffer (ai-code-mcp--file-buffer resolved-file)))
     (with-current-buffer buffer
-      (let ((imenu-auto-rescan t)
-            (index (imenu--make-index-alist t)))
+      (setq imenu--index-alist nil)
+      (let* ((imenu-auto-rescan t)
+             (index (imenu--make-index-alist t)))
         (ai-code-mcp--imenu-entries index resolved-file)))))
 
 (defconst ai-code-mcp--point-only-reference-backends '(eglot)
@@ -1749,7 +1918,8 @@ When WHOLE-FILE is non-nil, inspect the root node instead."
                           -32602 "Tool name must be a string"))
                        (ai-code-mcp--find-tool tool-name)))
                (response (ai-code-mcp--tool-success-result
-                          (ai-code-mcp--call-tool tool arguments))))
+                          (ai-code-mcp--call-tool tool arguments)
+                          tool)))
           (ai-code-mcp--record-tool-call
            tool-name arguments response nil started)
           response)
@@ -1950,10 +2120,29 @@ argument names, for which session, and how large each result was."
     ('object (or (hash-table-p value) (listp value)))
     (_ nil)))
 
-(defun ai-code-mcp--tool-success-result (value)
-  "Return an MCP success result for tool VALUE."
-  (let* ((structured (ai-code-mcp--structured-content value))
-         (is-error (if (eq (alist-get 'ok structured) :json-false)
+(defun ai-code-mcp--structured-ok-value (structured)
+  "Return the `ok' value from STRUCTURED, or `:missing' when absent."
+  (cond
+   ((hash-table-p structured)
+    (let* ((missing (make-symbol "missing"))
+           (str-val (gethash "ok" structured missing)))
+      (if (not (eq str-val missing))
+          str-val
+        (let ((sym-val (gethash 'ok structured missing)))
+          (if (not (eq sym-val missing))
+              sym-val
+            :missing)))))
+   ((listp structured)
+    (let ((entry (or (assq 'ok structured)
+                     (assoc "ok" structured))))
+      (if entry (cdr entry) :missing)))
+   (t :missing)))
+
+(defun ai-code-mcp--tool-success-result (value &optional tool)
+  "Return an MCP success result for tool VALUE and optional TOOL spec."
+  (let* ((structured (ai-code-mcp--structured-content value tool))
+         (is-error (if (eq (ai-code-mcp--structured-ok-value structured)
+                           :json-false)
                        t
                      :json-false)))
     (ai-code-mcp--complete-result
@@ -1966,35 +2155,101 @@ argument names, for which session, and how large each result was."
   "Return an MCP semantic error result for ERR."
   (let* ((message (error-message-string err))
          (structured
-          `((error . ((type . "tool_execution_error")
+          `((ok . :json-false)
+            (error . ((type . "tool_execution_error")
                       (message . ,message))))))
     (ai-code-mcp--complete-result
      `((content . (((type . "text") (text . ,message))))
        (structuredContent . ,structured)
        (isError . t)))))
 
-(defun ai-code-mcp--structured-content (value)
-  "Return object-shaped structured content for tool VALUE."
-  (cond
-   ((stringp value)
-    (condition-case nil
-        (let ((parsed (json-parse-string
-                       value
-                       :object-type 'alist
-                       :array-type 'array
-                       :null-object :null
-                       :false-object :json-false)))
-          (cond
-           ((and (listp parsed) (seq-every-p #'consp parsed)) parsed)
-           ((and (null parsed)
-                 (string-match-p "\\`[[:space:]]*{" value))
-            (ai-code-mcp--empty-object))
-           (t `((value . ,parsed)))))
-      (json-parse-error `((text . ,value)))))
-   ((hash-table-p value) value)
-   ((and (listp value) (seq-every-p #'consp value)) value)
-   ((listp value) `((items . ,(vconcat value))))
-   (t `((value . ,value)))))
+(defun ai-code-mcp--json-object-alist-p (value)
+  "Return non-nil when VALUE is an alist shaped like a JSON object.
+Every element must be a cons whose key is a symbol or a string.  A
+list of per-item alists (for example one entry per open buffer) is
+not a JSON object and returns nil, so callers can wrap it as items
+instead of emitting an array where MCP requires an object."
+  (and (consp value)
+       (seq-every-p
+        (lambda (element)
+          (and (consp element)
+               (or (symbolp (car element)) (stringp (car element)))))
+        value)))
+
+(defun ai-code-mcp--normalize-object-envelope (object &optional preserve-shape)
+  "Ensure OBJECT satisfies the default MCP envelope unless PRESERVE-SHAPE.
+When PRESERVE-SHAPE is non-nil (for tools declaring their own `:output-schema'),
+return OBJECT unchanged.  Otherwise ensure a boolean `ok' field is present,
+wrapping objects that already use `ok' for a non-boolean value under `value'."
+  (if preserve-shape
+      object
+    (let ((ok-val (ai-code-mcp--structured-ok-value object)))
+      (cond
+       ((memq ok-val '(t :json-false)) object)
+       ((eq ok-val :missing)
+        (if (hash-table-p object)
+            (let ((copy (copy-hash-table object)))
+              (puthash "ok" t copy)
+              copy)
+          (cons '(ok . t) object)))
+       (t `((ok . t) (value . ,object)))))))
+
+(defun ai-code-mcp--structured-content (value &optional tool)
+  "Return object-shaped structured content for tool VALUE and optional TOOL.
+Every tool result without a custom `:output-schema' is normalized to the
+same envelope: a JSON object carrying a boolean `ok' field.  Tools marked
+`:plain-text' wrap string output directly as `text' so arbitrary buffer or
+Lisp text is never misparsed as JSON.  Tool results that are already JSON
+objects keep their own fields (with `ok' added when absent, or wrapped
+under `value' if `ok' holds a non-boolean); JSON arrays and lists of
+records (including the empty list nil) become `items'; plain text becomes
+`text'; any other scalar becomes `value'."
+  (let ((preserve-shape (and tool (plist-get tool :output-schema))))
+    (cond
+     ((and tool (plist-get tool :plain-text) (stringp value))
+      `((ok . t) (text . ,value)))
+     ((stringp value)
+      (condition-case nil
+          (let ((parsed (json-parse-string
+                         value
+                         :object-type 'alist
+                         :array-type 'array
+                         :null-object :null
+                         :false-object :json-false)))
+            (cond
+             ((ai-code-mcp--json-object-alist-p parsed)
+              (ai-code-mcp--normalize-object-envelope parsed preserve-shape))
+             ((and (null parsed)
+                   (string-match-p "\\`[[:space:]]*{" value))
+              (if preserve-shape
+                  (ai-code-mcp--empty-object)
+                '((ok . t))))
+             ((vectorp parsed) `((ok . t) (items . ,parsed)))
+             (t `((ok . t) (value . ,parsed)))))
+        ;; Any parse failure (malformed, truncated, or too deeply nested
+        ;; text) means "treat it as plain text".  Catch the common parent
+        ;; `json-error': the child error hierarchy differs across Emacs
+        ;; builds (e.g. `json-end-of-file' is not always a
+        ;; `json-parse-error').
+        (json-error
+         `((ok . t) (text . ,value)))))
+     ((hash-table-p value)
+      (ai-code-mcp--normalize-object-envelope value preserve-shape))
+     ;; nil is the empty list: keep the `items' shape list tools use.
+     ((null value) `((ok . t) (items . [])))
+     ((ai-code-mcp--json-object-alist-p value)
+      (ai-code-mcp--normalize-object-envelope value preserve-shape))
+     ((listp value) `((ok . t) (items . ,(vconcat value))))
+     ((vectorp value) `((ok . t) (items . ,value)))
+     (t `((ok . t) (value . ,value))))))
+
+(defconst ai-code-mcp--envelope-output-schema
+  '((type . "object")
+    (properties . ((ok . ((type . "boolean")))))
+    (additionalProperties . t))
+  "Output schema every tool result satisfies after envelope normalization.
+Structured content is always a JSON object; `ok' is present unless
+the tool supplies its own richer object schema and result shape.")
 
 (defun ai-code-mcp--tool-to-mcp (tool)
   "Convert TOOL spec into MCP tool metadata."
@@ -2010,8 +2265,8 @@ argument names, for which session, and how large each result was."
                     (required . ,(vconcat
                                   (ai-code-mcp--required-args
                                    (plist-get tool :args))))))
-    ,@(when-let ((output-schema (plist-get tool :output-schema)))
-        `((outputSchema . ,output-schema)))))
+    (outputSchema . ,(or (plist-get tool :output-schema)
+                         ai-code-mcp--envelope-output-schema))))
 
 (defun ai-code-mcp--empty-object ()
   "Return an empty JSON object placeholder."
@@ -2081,10 +2336,12 @@ argument names, for which session, and how large each result was."
       default-directory))
 
 (defun ai-code-mcp--count-project-files (project-dir)
-  "Count regular files inside PROJECT-DIR."
+  "Count regular files inside PROJECT-DIR.
+Reuse `ai-code-mcp--project-files' so the count matches what
+`get_project_files' reports (project ignores applied, no `.git'
+internals) instead of walking the whole directory tree again."
   (if (and project-dir (file-directory-p project-dir))
-      (length (seq-filter #'file-regular-p
-                          (directory-files-recursively project-dir ".*" t)))
+      (length (ai-code-mcp--project-files project-dir))
     0))
 
 (defun ai-code-mcp--display-path (file-path)
@@ -2107,8 +2364,10 @@ argument names, for which session, and how large each result was."
   (expand-file-name file-path))
 
 (defun ai-code-mcp--file-buffer (file-path)
-  "Return a live buffer visiting FILE-PATH."
-  (find-file-noselect file-path t))
+  "Return a live buffer visiting FILE-PATH, refreshing clean stale buffers."
+  (let ((buffer (find-file-noselect file-path t)))
+    (ai-code-mcp--sync-file-buffer buffer t)
+    buffer))
 
 (defun ai-code-mcp--imenu-entries (index file-path)
   "Return flattened imenu INDEX entries for FILE-PATH."

@@ -887,6 +887,95 @@
       (delete-directory source-directory t)
       (delete-directory target-directory t))))
 
+(ert-deftest test-ai-code-send--maybe-select-session-sender-skips-single-session ()
+  "Single or missing sessions should skip session selection and return nil."
+  (let ((only (generate-new-buffer " *ai-code-only-session*")))
+    (unwind-protect
+        (dolist (sessions (list nil (list only)))
+          (cl-letf (((symbol-function 'ai-code-backends-infra--project-sessions)
+                     (lambda (_source) sessions))
+                    ((symbol-function 'completing-read)
+                     (lambda (&rest _args)
+                       (ert-fail "Single-session send must not prompt"))))
+            (should-not
+             (ai-code-send--maybe-select-session-sender "Review with session: "))))
+      (kill-buffer only))))
+
+(ert-deftest test-ai-code-send--maybe-select-session-sender-scopes-to-project ()
+  "Offer only the current project's sessions; other projects never trigger a prompt."
+  (let* ((repo-a "/tmp/ai-code-send-scope-a/")
+         (repo-b "/tmp/ai-code-send-scope-b/")
+         (author (get-buffer-create "*claude[scope-a]*"))
+         (other-project (get-buffer-create "*claude[scope-b]*"))
+         (reviewer (get-buffer-create "*codex[scope-a]*"))
+         (live (list author other-project))
+         (ai-code-backends-infra--file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--last-accessed-buffer author)
+         seen-candidates)
+    (dolist (pair (list (cons author repo-a) (cons other-project repo-b)
+                        (cons reviewer repo-a)))
+      (with-current-buffer (car pair)
+        (setq-local ai-code-backends-infra--session-terminal-backend 'vterm)
+        (setq-local ai-code-backends-infra--session-directory (cdr pair))))
+    (unwind-protect
+        (with-temp-buffer
+          (cl-letf (((symbol-function 'get-buffer-process)
+                     (lambda (buf) (and (memq buf live) 'live-proc)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (proc) (eq proc 'live-proc)))
+                    ((symbol-function 'ai-code--session-project-root)
+                     (lambda (&rest _args) repo-a))
+                    ((symbol-function 'completing-read)
+                     (lambda (_prompt collection &rest _args)
+                       (setq seen-candidates collection)
+                       (car collection))))
+            ;; One session per project: no prompt, default dispatch.
+            (should-not (ai-code-send--maybe-select-session-sender "Review: "))
+            (should-not seen-candidates)
+            ;; A second session in this project: offer only this project's
+            ;; sessions, with the non-current one first.
+            (setq live (list author other-project reviewer))
+            (should (functionp (ai-code-send--maybe-select-session-sender "Review: ")))
+            (should (equal seen-candidates
+                           (list (buffer-name reviewer) (buffer-name author))))))
+      (mapc #'kill-buffer (list author other-project reviewer)))))
+
+(ert-deftest test-ai-code-send--maybe-select-session-sender-prefers-other-session ()
+  "With multiple sessions, put non-current sessions first and send to chosen one."
+  (let ((author (generate-new-buffer " *ai-code-author-session*"))
+        (reviewer (generate-new-buffer " *ai-code-reviewer-session*"))
+        seen-candidates
+        seen-default
+        dispatched)
+    (unwind-protect
+        (cl-letf (((symbol-function 'ai-code-backends-infra--project-sessions)
+                   (lambda (_source) (list author reviewer)))
+                  ((symbol-function 'ai-code-backends-infra-session-buffers)
+                   (lambda () (list author reviewer)))
+                  ((symbol-function 'ai-code-backends-infra-current-buffer-session)
+                   (lambda () author))
+                  ((symbol-function 'completing-read)
+                   (lambda (_prompt collection _pred _req _init _hist def &rest _args)
+                     (setq seen-candidates collection
+                           seen-default def)
+                     def))
+                  ((symbol-function 'ai-code--send-prompt-to-session-buffer)
+                   (lambda (text buffer)
+                     (setq dispatched (list text buffer))
+                     t)))
+          (let ((sender (ai-code-send--maybe-select-session-sender
+                         "Review PR with session: ")))
+            (should (functionp sender))
+            (should (equal seen-candidates
+                           (list (buffer-name reviewer) (buffer-name author))))
+            (should (equal seen-default (buffer-name reviewer)))
+            (should (eq (funcall sender "Review text") t))
+            (should (equal dispatched (list "Review text" reviewer)))
+            (kill-buffer reviewer)
+            (should-error (funcall sender "Late text") :type 'user-error)))
+      (when (buffer-live-p author) (kill-buffer author))
+      (when (buffer-live-p reviewer) (kill-buffer reviewer)))))
+
 (provide 'test_ai-code-send)
 
 ;;; test_ai-code-send.el ends here

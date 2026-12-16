@@ -30,6 +30,8 @@ ANCHOR, when non-nil, is bound as `ai-code--org-summary-anchor'."
                  (lambda (question)
                    (should (equal question "Append result summary to current section? "))
                    accept))
+                ((symbol-function 'read-string)
+                 (lambda (_prompt _initial _history default) default))
                 ((symbol-function 'ai-code--git-root)
                  (lambda (&rest _) (ert-fail "No Git snapshot at prompt-send time")))
                 ((symbol-function 'ai-code--write-prompt-to-file-and-send)
@@ -97,7 +99,7 @@ ANCHOR, when non-nil, is bound as `ai-code--org-summary-anchor'."
         (guidance (ai-code-test-summary-artifacts--guidance)))
     (should (string-match-p "org-result-summary\\.v1\\.md" prompt))
     (should (string-search
-             (concat "** AI Fixed config merge precedence :CODEX:\n"
+             (concat "** AI User config now overrides project defaults :CODEX:\n"
                      "[YYYY-MM-DD Day HH:MM]") guidance))
     (should (string-search "first content line directly" guidance))
     (should (string-match-p "at summary[[:space:]]+writeback[[:space:]]+time" guidance))
@@ -111,7 +113,7 @@ ANCHOR, when non-nil, is bound as `ai-code--org-summary-anchor'."
         (guidance (ai-code-test-summary-artifacts--guidance)))
     (should (string-search "end of section \"Fix config merge\"" prompt))
     (should (string-search
-             (concat "** AI Fixed config merge precedence :CODEX:\n"
+             (concat "** AI User config now overrides project defaults :CODEX:\n"
                      "[YYYY-MM-DD Day HH:MM]") guidance))))
 
 (ert-deftest ai-code-test-summary-artifacts-ai-authorship-is-marked ()
@@ -164,6 +166,46 @@ ANCHOR, when non-nil, is bound as `ai-code--org-summary-anchor'."
   "Declining the opt-in must not depend on the bundled guidance file."
   (cl-letf (((symbol-function 'ai-code--org-summary-guidance-path)
              (lambda () (ert-fail "No file read when summary declined"))))
+    (should (equal (ai-code-test-summary-artifacts--send nil)
+                   "Implement the requested fix."))))
+
+(ert-deftest ai-code-test-summary-artifacts-discussion-guidance-preserves-analysis ()
+  "Guidance and reference instruction preserve conditional Analysis child heading."
+  (let ((prompt (ai-code-test-summary-artifacts--send t))
+        (guidance (ai-code-test-summary-artifacts--guidance)))
+    (should (string-search "foldable Analysis (for read-only questions or discussions)" prompt))
+    (should (string-search "*** Analysis" guidance))
+    (should (string-search "include an `Analysis`" guidance))
+    (should-not (string-search "include `*** Analysis`" guidance))
+    (should (string-search "read-only question" guidance))
+    (should (string-search "trade-offs" guidance))
+    (should (string-search "recommendations" guidance))))
+
+(ert-deftest ai-code-test-summary-artifacts-visual-and-structured-guidance ()
+  "The shared opt-in guidance preserves non-text results in Org format."
+  (let ((guidance (ai-code-test-summary-artifacts--guidance)))
+    (dolist (expected '("screenshots, images, charts, diagrams, tables"
+                        "[[file:./artifacts/result.png]]"
+                        "without a description"
+                        "destination Org file's directory"
+                        "native Org tables"
+                        "|---+---|"
+                        "#+begin_example"
+                        "#+end_example"
+                        "never invent an image path"
+                        "same result-summary subtree"))
+      (should (string-search expected guidance)))))
+
+(ert-deftest ai-code-test-summary-artifacts-visual-guidance-preserves-write-boundary ()
+  "Visual writeback must not widen Verify or ordinary task permissions."
+  (let ((guidance (ai-code-test-summary-artifacts--guidance))
+        (prompt (ai-code-test-summary-artifacts--send
+                 t '(:name "Verify result" :end-line 2))))
+    (should (string-search "only when the current task independently permits" guidance))
+    (should (string-search "the opted-in Org note is the only" guidance))
+    (should (string-search "create, copy, download or modify any separate artifact file" guidance))
+    (should (string-search "do not invent data" guidance))
+    (should (string-suffix-p (ai-code--org-summary-reference-instruction) prompt))
     (should (equal (ai-code-test-summary-artifacts--send nil)
                    "Implement the requested fix."))))
 

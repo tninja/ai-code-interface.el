@@ -13,6 +13,9 @@
 (require 'dired)
 (require 'comint)
 (require 'subr-x)
+(require 'tab-bar)
+(require 'ol)
+(require 'org-id)
 
 (require 'ai-code-utils)
 (require 'ai-code-input)
@@ -603,10 +606,52 @@ With prefix ARG, clear all repositories."
             (message "Cleared context info for %s." repo-root))
         (message "No context info stored for %s." repo-root)))))
 
+(defun ai-code--follow-tab-bar-link (id &optional _arg)
+  "Select the live tab identified by ID in this Emacs instance."
+  (let (matches)
+    (dolist (frame (frame-list))
+      (let ((index 0))
+        (dolist (tab (frame-parameter frame 'tabs))
+          (setq index (1+ index))
+          (when (equal id (alist-get 'ai-code-tab-id (cdr tab)))
+            (push (cons frame index) matches)))))
+    (cond
+     ((null matches)
+      (user-error "AI Code tab no longer exists: %s" id))
+     ((cdr matches)
+      (user-error "AI Code tab link is ambiguous: %s" id))
+     (t
+      (let ((target (car matches)))
+        (unless (eq (car target) (selected-frame))
+          (select-frame-set-input-focus (car target)))
+        (tab-bar-select-tab (cdr target)))))))
+
+(org-link-set-parameters "ai-code-tab" :follow #'ai-code--follow-tab-bar-link)
+
+(defun ai-code-copy-tab-bar-link ()
+  "Copy an Org link to the current tab for use in notes.
+The link identifies the tab rather than its name or position and
+works while that tab exists in this Emacs instance."
+  (interactive)
+  (let* ((tab (assq 'current-tab (tab-bar-tabs)))
+         (id (or (alist-get 'ai-code-tab-id (cdr tab))
+                 (org-id-uuid)))
+         (name (alist-get 'name (cdr tab))))
+    (unless tab
+      (user-error "No current tab"))
+    ;; Tab Bar preserves additional tab parameters across tab switches.
+    (unless (assq 'ai-code-tab-id (cdr tab))
+      (setcdr tab (cons (cons 'ai-code-tab-id id) (cdr tab))))
+    (kill-new (org-link-make-string
+               (concat "ai-code-tab:" id)
+               (concat "Tab: " (replace-regexp-in-string
+                                "[\n\r]" " " (or name "current")))))
+    (message "Copied current tab link")))
+
 (defun ai-code-context-action (_arg)
   "Copy, add, show, or clear context entries via `completing-read'.
-Presents copy actions first, followed by Add context, Show context, and
-Clear context.  The prefix argument ARG is ignored.
+Presents copy actions (including a link to the current tab), followed by
+Add context, Show context, and Clear context.  The prefix argument is ignored.
 Capture selected Magit hunks before opening the menu."
   (interactive "P")
   (let* ((snapshot
@@ -618,6 +663,7 @@ Capture selected Magit hunks before opening the menu."
          (action (completing-read "Context action: "
                                   '("Copy context"
                                     "Copy context with full path"
+                                    "Copy current tab-bar link"
                                     "Add context"
                                     "Show context"
                                     "Clear context")
@@ -635,6 +681,8 @@ Capture selected Magit hunks before opening the menu."
              (message "Copied Magit hunk snapshot"))
          (ai-code-copy-buffer-file-name-to-clipboard
           (equal action "Copy context with full path"))))
+      ("Copy current tab-bar link"
+       (ai-code-copy-tab-bar-link))
       ("Add context"
        (if snapshot
            (ai-code--store-context-entry (plist-get snapshot :root)

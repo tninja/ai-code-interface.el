@@ -100,8 +100,7 @@ should be reachable from ai-code layouts where not shadowed."
           ;; Parent layouts may already bind some keys; only assert
           ;; bindings that are intentionally exposed and not shadowed.
           ;; "A" is intentionally excluded here: it may be claimed by
-          ;; another command in the parent layout (e.g.
-          ;; ai-code-derive-architecture-guardrails).
+          ;; another command in the parent layout.
           (dolist (prefix '(ai-code-menu-default ai-code-menu-2-columns))
             (dolist (expected '(("E" . ai-code-eca-create-session-for-workspace)
                                 ("W" . ai-code-eca-switch-session)

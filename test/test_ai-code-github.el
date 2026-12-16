@@ -74,6 +74,75 @@ Return (CAPTURED-PROMPT DIFF-CALLED)."
         (ai-code-pull-or-review-diff-file)))
     (list captured-prompt (nreverse grill-questions))))
 
+(ert-deftest ai-code-test-pr-review-prompt-demands-evidence-for-both-sources ()
+  "Both review backends should ask for verifiable, actionable findings."
+  (dolist (source '(github-mcp gh-cli))
+    (let ((prompt (ai-code--build-pr-review-init-prompt
+                   source "https://github.com/acme/demo/pull/123")))
+      (dolist (required '("Evidence-backed PR review"
+                          "original human"
+                          "base/head"
+                          "failure scenario"
+                          "file:line"
+                          "confidence"
+                          "Pre-existing"
+                          "needs confirmation"
+                          "no actionable findings"))
+        (should (string-match-p (regexp-quote required) prompt)))
+      (should (string-match-p
+               (regexp-quote "https://github.com/acme/demo/pull/123")
+               prompt))
+      (should (string-match-p
+               (regexp-quote (if (eq source 'github-mcp)
+                                 "Use GitHub MCP server"
+                               "Use gh CLI tool"))
+               prompt))
+      (should (string-match-p "no need to make code change"
+                              (downcase prompt))))))
+
+(ert-deftest ai-code-test-pr-review-prompt-prioritizes-real-regressions ()
+  "Review should screen noisy reports and separate introduced from old bugs."
+  (let ((prompt (ai-code--build-pr-review-init-prompt
+                 'github-mcp "https://github.com/acme/demo/pull/123")))
+    (dolist (required '("root cause" "actual control flow" "style-only"
+                        "speculative" "Introduced by PR" "duplicate"
+                        "Unknown" "not inspected" "existing CI"))
+      (should (string-match-p (regexp-quote required) prompt)))))
+
+(ert-deftest ai-code-test-pr-review-evidence-rules-only-affect-pr-review ()
+  "Other GitHub analysis actions should retain their own prompts."
+  (let ((review (ai-code--build-pr-init-prompt
+                 'gh-cli "https://github.com/acme/demo/pull/123" 'review-pr))
+        (feedback (ai-code--build-pr-init-prompt
+                   'gh-cli "https://github.com/acme/demo/pull/123"
+                   'check-feedback))
+        (ci (ai-code--build-pr-init-prompt
+             'gh-cli "https://github.com/acme/demo/pull/123"
+             'review-ci-checks)))
+    (should (string-match-p "Evidence-backed PR review" review))
+    (should-not (string-match-p "Evidence-backed PR review" feedback))
+    (should-not (string-match-p "Evidence-backed PR review" ci))
+    (should (string-match-p "unresolved feedback" feedback))
+    (should (string-match-p "CI checks" ci))))
+
+(ert-deftest ai-code-test-pr-review-prompt-has-single-numbered-step-list ()
+  "The review prompt should number its steps once, ending with the analysis note.
+Two overlapping lists would give the agent conflicting reporting rules."
+  (let ((prompt (ai-code--build-pr-review-init-prompt
+                 'gh-cli "https://github.com/acme/demo/pull/123"))
+        (numbers nil)
+        (start 0))
+    (while (string-match "^\\([0-9]+\\)\\. " prompt start)
+      (push (string-to-number (match-string 1 prompt)) numbers)
+      (setq start (match-end 0)))
+    (setq numbers (nreverse numbers))
+    (should (equal numbers (number-sequence 1 (length numbers))))
+    (should (string-match-p
+             (concat "^" (number-to-string (length numbers)) "\\. "
+                     (regexp-quote ai-code-github--analysis-only-note) "$")
+             prompt))
+    (should (string-match-p "overall assessment" prompt))))
+
 (ert-deftest ai-code-test-pull-or-review-diff-file-grills-only-selected-review-modes ()
   "Only selected GitHub review modes should offer the Grill harness."
   (dolist (review-mode-choice '("Investigate issue"
@@ -248,6 +317,40 @@ Return (CAPTURED-PROMPT DIFF-CALLED)."
                    "main")))
       (should (string-match-p "create a normal pull request" (downcase prompt)))
       (should-not (string-match-p "draft pull request" (downcase prompt))))))
+
+(ert-deftest ai-code-test-send-pr-requires-original-intent-and-reviewable-scope ()
+  "PR creation should trace original requirements and flag oversized changes."
+  (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _args) nil)))
+    (dolist (source '(gh-cli github-mcp))
+      (let ((prompt (ai-code--build-send-current-branch-pr-init-prompt
+                     source "feature" "main")))
+        (dolist (phrase '("exact committed branch diff"
+                          "staged, unstaged"
+                          "original human-authored requirements"
+                          "AI summaries"
+                          "material unrelated changes"
+                          "smaller/split PR"))
+          (should (string-match-p (regexp-quote phrase) prompt)))
+        (should (string-match-p
+                 (regexp-quote ai-code-github--pr-creation-no-code-change-note)
+                 prompt))))))
+
+(ert-deftest ai-code-test-send-pr-evidence-cannot-be-invented ()
+  "PR creation should distinguish observed checks from unverified claims."
+  (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _args) t)))
+    (let ((prompt (ai-code--build-send-current-branch-pr-init-prompt
+                   'gh-cli "feature" "main" "My chosen title")))
+      (dolist (phrase '("test commands/results"
+                        "current AI coding session"
+                        "CI for the relevant commit"
+                        "deployment checks"
+                        "not run, not accessible, and unverified"
+                        "Never invent test results"
+                        "material gaps, risks, and review hotspots"
+                        "Do not modify code, tests, Git commits"))
+        (should (string-match-p (regexp-quote phrase) prompt)))
+      (should (string-match-p "Use this PR title exactly: My chosen title" prompt))
+      (should (string-match-p "Create a draft pull request" prompt)))))
 
 (ert-deftest ai-code-test-default-pr-target-branch-uses-origin-head-when-main-and-master-absent ()
   "Fallback target branch should use origin HEAD when available."
@@ -721,6 +824,348 @@ branch as the PR base."
     (cl-letf (((symbol-function 'magit-git-string)
                (lambda (&rest _) (car entry))))
       (should (equal (ai-code--get-git-web-repo-url) (cdr entry))))))
+
+(ert-deftest ai-code-test-pr-review-optional-task-file-context ()
+  "An opted-in PR review references the original Org task without copying it."
+  (with-temp-buffer
+    (org-mode)
+    (setq buffer-file-name "/tmp/review-worktree/task.org")
+    (insert "* TODO Original human requirement\nThe system must preserve user data.\n")
+    (goto-char (point-min))
+    (cl-letf (((symbol-function 'ai-code--get-context-files-string)
+               (lambda () ""))
+              ((symbol-function 'ai-code--format-repo-context-info)
+               (lambda () nil))
+              ((symbol-function 'ai-code--current-line-scope-context)
+               (lambda () nil))
+              ((symbol-function 'ai-code--format-scope-context)
+               (lambda (_scope) "")))
+      (let ((with-context
+             (ai-code--build-pr-init-prompt
+              'github-mcp "https://github.com/acme/demo/pull/123" 'review-pr t))
+            (without-context
+             (ai-code--build-pr-init-prompt
+              'github-mcp "https://github.com/acme/demo/pull/123" 'review-pr nil)))
+        (should (string-match-p "Local Context:" with-context))
+        (should (string-match-p
+                 (regexp-quote "Current task file: @/tmp/review-worktree/task.org")
+                 with-context))
+        (should (string-match-p "original human-authored requirements" with-context))
+        (should (string-match-p "Evidence-backed PR review" with-context))
+        (should (string-match-p "No need to make code change" with-context))
+        (should-not (string-match-p "The system must preserve user data" with-context))
+        (should-not (string-match-p "Local Context:" without-context))
+        (should-not (string-match-p "Current task file:" without-context))))))
+
+(ert-deftest ai-code-test-pr-review-includes-selected-original-context ()
+  "Opted-in review carries selected human evidence and stored references."
+  (with-temp-buffer
+    (setq buffer-file-name "/tmp/review-requirements.txt")
+    (insert "Human acceptance criterion: no data loss.")
+    (let ((transient-mark-mode t))
+      (goto-char (point-max))
+      (set-mark (point-min))
+      (setq mark-active t)
+      (cl-letf (((symbol-function 'ai-code--get-region-location-info)
+                 (lambda (&rest _args) "Lines: 1-1"))
+                ((symbol-function 'ai-code--scope-context-for-region)
+                 (lambda (&rest _args) nil))
+                ((symbol-function 'ai-code--format-scope-context)
+                 (lambda (_scope) ""))
+                ((symbol-function 'ai-code--get-context-files-string)
+                 (lambda () "Files:\n/other/visible.el"))
+                ((symbol-function 'ai-code--format-repo-context-info)
+                 (lambda () "Stored repository context:\nhttps://example.com/issue")))
+        (let ((prompt (ai-code--build-pr-init-prompt
+                       'gh-cli "https://github.com/acme/demo/pull/123"
+                       'review-pr t)))
+          (should (string-match-p "Selected region:" prompt))
+          (should (string-match-p "Human acceptance criterion: no data loss" prompt))
+          (should (string-match-p "Lines: 1-1" prompt))
+          (should (string-match-p "/other/visible.el" prompt))
+          (should (string-match-p "https://example.com/issue" prompt)))))))
+
+(ert-deftest ai-code-test-pr-review-editor-context-respects-user-choice ()
+  "Ask whether to attach editor context, preserving no as the default behavior."
+  (dolist (include '(t nil))
+    (with-temp-buffer
+      (org-mode)
+      (setq buffer-file-name "/tmp/review-task.org")
+      (insert "* TODO Requirements\n")
+      (let ((questions nil)
+            captured-prompt)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (&rest _) "Review the PR"))
+                  ((symbol-function 'ai-code-read-string)
+                   (lambda (_label &optional _initial &rest _)
+                     "https://github.com/acme/demo/pull/123"))
+                  ((symbol-function 'y-or-n-p)
+                   (lambda (question) (push question questions) include))
+                  ((symbol-function 'ai-code--get-context-files-string)
+                   (lambda () ""))
+                  ((symbol-function 'ai-code--format-repo-context-info)
+                   (lambda () nil))
+                  ((symbol-function 'ai-code--current-line-scope-context)
+                   (lambda () nil))
+                  ((symbol-function 'ai-code--format-scope-context)
+                   (lambda (_scope) ""))
+                  ((symbol-function 'ai-code--confirm-and-send)
+                   (lambda (_label prompt &rest _)
+                     (setq captured-prompt prompt))))
+          (ai-code--pull-or-review-pr-with-source 'gh-cli)
+          (should (equal questions
+                         '("Include active buffer and editor context? ")))
+          (should (equal (and (string-match-p "Current task file:" captured-prompt) t)
+                         include)))))))
+
+(ert-deftest ai-code-test-pr-review-prefix-includes-task-without-question ()
+  "A prefix argument opts into task context without a confirmation prompt."
+  (with-temp-buffer
+    (org-mode)
+    (setq buffer-file-name "/tmp/prefix-review-task.org")
+    (insert "* TODO Human requirements\n")
+    (let (captured-prompt)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (&rest _) "Review the PR"))
+                ((symbol-function 'ai-code-read-string)
+                 (lambda (_label &optional _initial &rest _)
+                   "https://github.com/acme/demo/pull/123"))
+                ((symbol-function 'y-or-n-p)
+                 (lambda (&rest _)
+                   (ert-fail "Prefix must skip the optional context question")))
+                ((symbol-function 'ai-code--get-context-files-string)
+                 (lambda () ""))
+                ((symbol-function 'ai-code--format-repo-context-info)
+                 (lambda () nil))
+                ((symbol-function 'ai-code--current-line-scope-context)
+                 (lambda () nil))
+                ((symbol-function 'ai-code--format-scope-context)
+                 (lambda (_scope) ""))
+                ((symbol-function 'ai-code--confirm-and-send)
+                 (lambda (_label prompt &rest _) (setq captured-prompt prompt))))
+        (ai-code--pull-or-review-pr-with-source 'github-mcp '(4))
+        (should (string-match-p
+                 (regexp-quote "Current task file: @/tmp/prefix-review-task.org")
+                 captured-prompt))))))
+
+(ert-deftest ai-code-test-pr-review-context-does-not-affect-other-modes ()
+  "Other PR actions should not prompt for context even with an active task file."
+  (with-temp-buffer
+    (org-mode)
+    (setq buffer-file-name "/tmp/ci-review-task.org")
+    (insert "* TODO Requirements\n")
+    (let (captured-prompt)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (&rest _) "Review GitHub CI checks"))
+                ((symbol-function 'ai-code-read-string)
+                 (lambda (_label &optional _initial &rest _)
+                   "https://github.com/acme/demo/pull/123"))
+                ((symbol-function 'y-or-n-p)
+                 (lambda (&rest _)
+                   (ert-fail "Non-review modes should not ask about context")))
+                ((symbol-function 'ai-code--confirm-and-send)
+                 (lambda (_label prompt &rest _) (setq captured-prompt prompt))))
+        (ai-code--pull-or-review-pr-with-source 'github-mcp)
+        (should (string-match-p "CI Checks Review Steps" captured-prompt))
+        (should-not (string-match-p "Local Context:" captured-prompt))))))
+
+(ert-deftest ai-code-test-diff-review-prefix-adds-editor-context ()
+  "The direct .diff review path inserts context before the trailing requirement."
+  (with-temp-buffer
+    (setq buffer-file-name "/tmp/feature-change.diff")
+    (let (captured-prompt)
+      (cl-letf (((symbol-function 'y-or-n-p)
+                 (lambda (&rest _)
+                   (ert-fail "Diff-file review should not ask an extra question")))
+                ((symbol-function 'ai-code--get-context-files-string)
+                 (lambda () "\nFiles:\n/tmp/feature-change.diff\n/tmp/task.org"))
+                ((symbol-function 'ai-code--format-repo-context-info)
+                 (lambda () nil))
+                ((symbol-function 'ai-code--current-line-scope-context)
+                 (lambda () nil))
+                ((symbol-function 'ai-code--format-scope-context)
+                 (lambda (_scope) ""))
+                ((symbol-function 'ai-code--confirm-and-send)
+                 (lambda (_label prompt &rest _) (setq captured-prompt prompt))))
+        (ai-code-pull-or-review-diff-file '(4))
+        (should (string-match-p
+                 (regexp-quote "Current file: /tmp/feature-change.diff")
+                 captured-prompt))
+        (should (string-match-p (regexp-quote "/tmp/task.org") captured-prompt))
+        (should (< (string-match-p "Local Context:" captured-prompt)
+                   (string-match-p (regexp-quote "**Requirement**: ")
+                                   captured-prompt)))
+        (should (string-suffix-p "\n\n**Requirement**: " captured-prompt))
+        (setq captured-prompt nil)
+        (ai-code-pull-or-review-diff-file)
+        (should-not (string-match-p "Local Context:" captured-prompt))
+        (should (string-suffix-p "\n\n**Requirement**: " captured-prompt))))))
+
+(ert-deftest ai-code-test-verify-deployment-menu-dispatch ()
+  "The existing PR menu dispatches deployment Verify with the chosen source."
+  (require 'ai-code-verify)
+  (dolist (source '(github-mcp gh-cli))
+    (with-temp-buffer
+      (let ((ai-code-default-review-source source)
+            received)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_label choices &rest _)
+                     (should (assoc "Verify deployment" choices))
+                     "Verify deployment"))
+                  ((symbol-function 'ai-code--extract-url-from-region)
+                   (lambda () "https://example.org/pull/1"))
+                  ((symbol-function 'ai-code-verify-deployment)
+                   (lambda (&optional initial-url)
+                     (setq received
+                           (list ai-code-default-review-source initial-url)))))
+          (ai-code-pull-or-review-diff-file)
+          (should (equal received (list source "https://example.org/pull/1"))))))))
+
+(ert-deftest ai-code-test-verify-context-menu-dispatch ()
+  "Context verification is near the end and receives the chosen review source."
+  (require 'ai-code-verify)
+  (should (equal (last ai-code-github--pull-or-review-pr-mode-alist 4)
+                 '(("Verify deployment" . verify-deployment)
+                   ("Verify context" . verify-context)
+                   ("Derive PR learning document" . derive-pr-learning)
+                   ("Value-driven Simplification for PR" . value-simplify-pr))))
+  (dolist (source '(github-mcp gh-cli))
+    (with-temp-buffer
+      (let ((ai-code-default-review-source source)
+            received)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_label choices &rest _)
+                     (should (assoc "Verify context" choices))
+                     "Verify context"))
+                  ((symbol-function 'ai-code-verify-context)
+                   (lambda () (setq received ai-code-default-review-source))))
+          (ai-code-pull-or-review-diff-file)
+          (should (eq received source)))))))
+
+(ert-deftest ai-code-test-pr-learning-menu-dispatch ()
+  "Dispatch the PR learning choice with its selected source and region URL."
+  (require 'ai-code-doc)
+  (dolist (source '(github-mcp gh-cli))
+    (with-temp-buffer
+      (let ((ai-code-default-review-source source)
+            received)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_label choices &rest _)
+                     (should (assoc "Derive PR learning document" choices))
+                     "Derive PR learning document"))
+                  ((symbol-function 'ai-code--extract-url-from-region)
+                   (lambda () "https://github.com/acme/demo/pull/42"))
+                  ((symbol-function 'ai-code-derive-pr-learning)
+                   (lambda (&optional url review-source)
+                     (setq received (list url review-source)))))
+          (ai-code-pull-or-review-diff-file)
+          (should (equal received
+                         (list "https://github.com/acme/demo/pull/42" source))))))))
+
+(ert-deftest ai-code-test-pr-value-simplification-prompt ()
+  "Reuse the value discussion with explicit remote PR evidence and scope."
+  (require 'ai-code-agile)
+  (dolist (source '(github-mcp gh-cli))
+    (let* ((url "https://github.com/acme/demo/pull/42")
+           (prompt (ai-code--build-pr-init-prompt source url 'value-simplify-pr)))
+      (dolist (expected (list url ai-code--value-simplification-discussion
+                              ai-code-github--analysis-only-note
+                              "base and head SHAs" "linked issues"
+                              "local HEAD" "Do not checkout"
+                              "unrelated changes" "report missing evidence"
+                              (if (eq source 'github-mcp) "GitHub MCP" "gh CLI")))
+        (should (string-match-p (regexp-quote expected) prompt)))
+      (should-not (string-match-p "Evidence-backed PR review steps" prompt)))))
+
+(ert-deftest ai-code-test-pr-value-simplification-menu-dispatch ()
+  "The final PR action uses the selected source and suppresses prompt suffixes."
+  (dolist (source '(github-mcp gh-cli))
+    (with-temp-buffer
+      (let ((ai-code-default-review-source source)
+            (ai-code-use-prompt-suffix t)
+            (url "https://github.com/acme/demo/pull/42")
+            captured)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_label choices &rest _)
+                     (should (equal (car (last choices))
+                                    '("Value-driven Simplification for PR" . value-simplify-pr)))
+                     "Value-driven Simplification for PR"))
+                  ((symbol-function 'ai-code--extract-url-from-region)
+                   (lambda () url))
+                  ((symbol-function 'ai-code-read-string)
+                   (lambda (label initial &rest _)
+                     (should (equal label "Pull request URL: "))
+                     (should (equal initial url))
+                     initial))
+                  ((symbol-function 'y-or-n-p)
+                   (lambda (&rest _) (ert-fail "Unexpected context or grill question")))
+                  ((symbol-function 'ai-code--confirm-and-send)
+                   (lambda (_label prompt &rest _)
+                     (should-not ai-code-use-prompt-suffix)
+                     (setq captured prompt))))
+          (ai-code-pull-or-review-diff-file)
+          (should (equal captured
+                         (ai-code--build-pr-init-prompt source url 'value-simplify-pr))))))))
+
+(ert-deftest ai-code-test-pr-value-simplification-trims-pr-url ()
+  "Surrounding whitespace around a valid PR URL is trimmed before use."
+  (let ((prompt (ai-code--build-pr-init-prompt
+                 'gh-cli "  https://github.com/acme/demo/pull/42 \n"
+                 'value-simplify-pr)))
+    (should (string-match-p
+             (regexp-quote "Pull request: https://github.com/acme/demo/pull/42\n")
+             prompt))))
+
+(ert-deftest ai-code-test-pr-value-simplification-rejects-non-pr-url ()
+  "A blank URL or issue URL cannot start a PR-only discussion."
+  (dolist (url '("" "   " "https://github.com/acme/demo/issues/42"))
+    (should-error (ai-code--build-pr-init-prompt 'gh-cli url 'value-simplify-pr)
+                  :type 'user-error)))
+
+(ert-deftest ai-code-test-pr-review-prompt-checks-verification-and-gate-integrity ()
+  "PR review should guard against test/gate gaming, bad deps, and counterexamples."
+  (let ((prompt (ai-code--build-pr-review-init-prompt
+                 'github-mcp "https://github.com/acme/demo/pull/123")))
+    (dolist (required '("Verification and gate integrity"
+                        "deleted, skipped, or had assertions weakened"
+                        "suppressions or loosened CI/build/coverage gates"
+                        "newly added dependencies"
+                        "strongest counterexample"))
+      (should (string-match-p (regexp-quote required) prompt)))))
+
+(ert-deftest ai-code-test-pr-and-diff-review-offer-independent-session-selection ()
+  "PR review and .diff review pass session-selection prompts, unlike CI checks."
+  (let (captured-pr-kwargs captured-ci-kwargs captured-diff-kwargs)
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (&rest _) "Review the PR"))
+                ((symbol-function 'ai-code-read-string)
+                 (lambda (&rest _) "https://github.com/acme/demo/pull/123"))
+                ((symbol-function 'ai-code--confirm-and-send)
+                 (lambda (_label _prompt &rest kwargs)
+                   (setq captured-pr-kwargs kwargs))))
+        (ai-code--pull-or-review-pr-with-source 'gh-cli)))
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (&rest _) "Review GitHub CI checks"))
+                ((symbol-function 'ai-code-read-string)
+                 (lambda (&rest _) "https://github.com/acme/demo/pull/123"))
+                ((symbol-function 'ai-code--confirm-and-send)
+                 (lambda (_label _prompt &rest kwargs)
+                   (setq captured-ci-kwargs kwargs))))
+        (ai-code--pull-or-review-pr-with-source 'gh-cli)))
+    (with-temp-buffer
+      (setq buffer-file-name "/tmp/sample.diff")
+      (cl-letf (((symbol-function 'ai-code--confirm-and-send)
+                 (lambda (_label prompt &rest kwargs)
+                   (should (string-match-p "Verification & Gate Integrity" prompt))
+                   (setq captured-diff-kwargs kwargs))))
+        (ai-code-pull-or-review-diff-file)))
+    (should (equal (plist-get captured-pr-kwargs :select-session-prompt)
+                   "Review PR with session: "))
+    (should-not (plist-get captured-ci-kwargs :select-session-prompt))
+    (should (equal (plist-get captured-diff-kwargs :select-session-prompt)
+                   "Review diff with session: "))))
 
 (provide 'test_ai-code-github)
 

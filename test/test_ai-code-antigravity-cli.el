@@ -37,7 +37,18 @@
     (should (equal (plist-get captured-options :session-prefix) "antigravity"))
     (should (eq (plist-get captured-options :escape-function)
                 #'ai-code-antigravity-cli-send-escape))
+    (should (eq (plist-get captured-options :buffer-init-fn)
+                #'ai-code-antigravity-cli--configure-session-buffer))
     (should (functionp (plist-get captured-options :prepare-launch)))))
+
+(ert-deftest ai-code-test-antigravity-cli-buffer-init-disables-alt-screen-stripping ()
+  "Antigravity session buffers should preserve native alternate-screen transitions."
+  (let ((ai-code-backends-infra-strip-alternate-screen t))
+    (with-temp-buffer
+      (ai-code-antigravity-cli--configure-session-buffer (current-buffer))
+      (should (local-variable-p 'ai-code-backends-infra-strip-alternate-screen))
+      (should-not ai-code-backends-infra-strip-alternate-screen))
+    (should ai-code-backends-infra-strip-alternate-screen)))
 
 (ert-deftest ai-code-test-antigravity-cli-start-prepares-mcp-launch ()
   "Antigravity startup should prepare its MCP launch through the shared adapter."

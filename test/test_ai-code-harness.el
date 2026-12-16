@@ -113,8 +113,7 @@ in batch mode, so a case-insensitive search also matches lower-case
           "(not (featurep 'ai-code-grill)) "
           "(memq #'ai-code--grill-me-suffix-provider "
           "ai-code-prompt-suffix-functions) "
-          "(advice-member-p #'ai-code--filter-prompt-suffix-args "
-          "'ai-code--write-prompt-to-file-and-send) "
+          "(fboundp 'ai-code--apply-prompt-suffixes) "
           "(advice-member-p #'ai-code--with-grill-me-origin "
           "'ai-code-code-change)) "
           "(kill-emacs 1)))"))))
@@ -169,15 +168,27 @@ in batch mode, so a case-insensitive search also matches lower-case
       (should-not (ai-code--grill-me-suffix-provider context)))))
 
 (ert-deftest ai-code-test-grill-accepted-returns-reference ()
-  "Accepting Grill should return its harness reference."
+  "Accepting Grill should reference the bundled interview and docs guidance."
   (let ((ai-code-grill-me-enabled t)
         (context (ai-code-harness-test--grill-context
-                  'ai-code-send-command)))
-    (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _args) t))
-              ((symbol-function 'ai-code--grill-me-reference-suffix)
-               (lambda () "Read @prompt/grilling.v1.md")))
-      (should (equal (ai-code--grill-me-suffix-provider context)
-                     "Read @prompt/grilling.v1.md")))))
+                  'ai-code-send-command))
+        (harness-file (ai-code--grill-me-harness-file))
+        questions)
+    (cl-letf (((symbol-function 'y-or-n-p)
+               (lambda (question) (push question questions) t))
+              ((symbol-function 'ai-code--git-root) (lambda (&rest _) nil)))
+      (should (string-search (concat "@" harness-file ".")
+                             (ai-code--grill-me-suffix-provider context)))
+      (should (equal questions '("Grill me before acting? "))))
+    (with-temp-buffer
+      (insert-file-contents harness-file)
+      (let ((prompt (buffer-string)))
+        (dolist (phrase '("current worktree" "GLOSSARY-MAP.md" "GLOSSARY.md"
+                          "CONTEXT.md" "docs/adr/" "continue the interview"
+                          "read-only requests" "explicit permission"
+                          "hard to reverse" "surprising without context"
+                          "genuine trade-off" "does not authorize implementation"))
+          (should (string-search phrase prompt)))))))
 
 (ert-deftest ai-code-test-grill-direct-command-bypasses-question ()
   "A direct slash command should bypass Grill unchanged."
@@ -726,7 +737,7 @@ in batch mode, so a case-insensitive search also matches lower-case
         (ai-code--build-send-current-branch-pr-init-prompt
          'gh-cli "feature" "main")
       (ai-code--build-pr-init-prompt
-       'gh-cli "https://example.test/pull/1" review-mode))))
+       'gh-cli "https://example.test/owner/repo/pull/1" review-mode))))
 
 (defun ai-code-test--github-analysis-prompts ()
   "Return one generated prompt per analysis-only GitHub review mode."
@@ -769,8 +780,9 @@ This guards against drift when a new review mode is added."
           (ai-code--build-pr-review-init-prompt 'gh-cli "https://example.test/pull/1"))
          (edited
           (replace-regexp-in-string
-           (concat "^[0-9]+\\. " (regexp-quote ai-code-github--analysis-only-note) "\n")
-           "Fix every issue you find and add unit tests for it.\n"
+           (concat "^\\([0-9]+\\)\\. "
+                   (regexp-quote ai-code-github--analysis-only-note) "$")
+           "\\1. Fix every issue you find and add unit tests for it."
            generated)))
     (should-not (string-equal generated edited))
     ;; The workflow variable stays bound, as it does during `ai-code--confirm-and-send'.
@@ -984,29 +996,144 @@ This guards against drift when a new review mode is added."
       (should (equal (ai-code--apply-prompt-suffixes "Prompt")
                      "Prompt\nCUSTOM\nAUTO\nFOLLOW")))))
 
-(ert-deftest ai-code-test-grill-accepted-skips-only-discussion-follow-up ()
-  "Accepting Grill should keep auto-test and skip discussion follow-up."
+(ert-deftest ai-code-test-grill-accepted-allows-discussion-follow-up ()
+  "Grill and follow-up can both be accepted on the same send."
   (let ((ai-code-use-prompt-suffix t)
         (ai-code-prompt-suffix nil)
         (ai-code-grill-me-enabled t)
         (ai-code--prompt-origin-command 'ai-code-ask-question)
         (ai-code-use-gptel-classify-prompt nil)
         (ai-code-auto-test-type 'test-after-change)
-        (ai-code-discussion-auto-follow-up-enabled 'ask-me))
+        (ai-code-discussion-auto-follow-up-enabled 'ask-me)
+        (questions nil))
     (cl-letf (((symbol-function 'y-or-n-p)
-               (lambda (prompt)
-                 (if (string-prefix-p "Grill me" prompt)
-                     t
-                   (ert-fail "Should not ask about discussion follow-up"))))
+               (lambda (question)
+                 (push question questions)
+                 t))
               ((symbol-function 'ai-code--grill-me-reference-suffix)
                (lambda () "GRILL"))
               ((symbol-function 'ai-code--resolve-auto-test-suffix-for-send)
                (lambda (&rest _args) "AUTO"))
-              ((symbol-function 'ai-code--resolve-auto-follow-up-suffix-for-send)
-               (lambda (&rest _args)
-                 (ert-fail "Should not resolve discussion follow-up"))))
+              ((symbol-function 'ai-code--discussion-follow-up-reference-suffix)
+               (lambda () "FOLLOW")))
       (should (equal (ai-code--apply-prompt-suffixes "Prompt")
-                     "Prompt\nGRILL\nAUTO")))))
+                     "Prompt\nGRILL\nAUTO\nFOLLOW"))
+      (should (equal (nreverse questions)
+                     '("Grill me before acting? "
+                       "Discussion follow-up suggestions? "))))))
+
+(ert-deftest ai-code-test-grill-accepted-can-decline-follow-up ()
+  "Accepting Grill must not force accepting next-step suggestions."
+  (let ((ai-code-use-prompt-suffix t)
+        (ai-code-prompt-suffix nil)
+        (ai-code-grill-me-enabled t)
+        (ai-code--prompt-origin-command 'ai-code-ask-question)
+        (ai-code-auto-test-type nil)
+        (ai-code-use-gptel-classify-prompt nil)
+        (ai-code-discussion-auto-follow-up-enabled 'ask-me)
+        (questions nil))
+    (cl-letf (((symbol-function 'y-or-n-p)
+               (lambda (question)
+                 (push question questions)
+                 (string-prefix-p "Grill me" question)))
+              ((symbol-function 'ai-code--grill-me-reference-suffix)
+               (lambda () "GRILL"))
+              ((symbol-function 'ai-code--discussion-follow-up-reference-suffix)
+               (lambda () "FOLLOW")))
+      (should (equal (ai-code--apply-prompt-suffixes "Prompt")
+                     "Prompt\nGRILL"))
+      (should (equal (nreverse questions)
+                     '("Grill me before acting? "
+                       "Discussion follow-up suggestions? "))))))
+
+(ert-deftest ai-code-test-grill-declined-allows-discussion-follow-up ()
+  "Declining Grill must not prevent accepting next-step suggestions."
+  (let ((ai-code-use-prompt-suffix t)
+        (ai-code-prompt-suffix nil)
+        (ai-code-grill-me-enabled t)
+        (ai-code--prompt-origin-command 'ai-code-ask-question)
+        (ai-code-auto-test-type nil)
+        (ai-code-use-gptel-classify-prompt nil)
+        (ai-code-discussion-auto-follow-up-enabled 'ask-me)
+        (questions nil))
+    (cl-letf (((symbol-function 'y-or-n-p)
+               (lambda (question)
+                 (push question questions)
+                 (string-prefix-p "Discussion follow-up" question)))
+              ((symbol-function 'ai-code--grill-me-reference-suffix)
+               (lambda () "GRILL"))
+              ((symbol-function 'ai-code--discussion-follow-up-reference-suffix)
+               (lambda () "FOLLOW")))
+      (should (equal (ai-code--apply-prompt-suffixes "Prompt")
+                     "Prompt\nFOLLOW"))
+      (should (equal (nreverse questions)
+                     '("Grill me before acting? "
+                       "Discussion follow-up suggestions? "))))))
+
+(ert-deftest ai-code-test-grill-accepted-preserves-always-follow-up ()
+  "Always-enabled follow-up remains active after accepting Grill."
+  (let ((ai-code-use-prompt-suffix t)
+        (ai-code-prompt-suffix nil)
+        (ai-code-grill-me-enabled t)
+        (ai-code--prompt-origin-command 'ai-code-ask-question)
+        (ai-code-auto-test-type nil)
+        (ai-code-use-gptel-classify-prompt nil)
+        (ai-code-discussion-auto-follow-up-enabled 'always)
+        (questions nil))
+    (cl-letf (((symbol-function 'y-or-n-p)
+               (lambda (question)
+                 (push question questions)
+                 (should (string-prefix-p "Grill me" question))
+                 t))
+              ((symbol-function 'ai-code--grill-me-reference-suffix)
+               (lambda () "GRILL"))
+              ((symbol-function 'ai-code--discussion-follow-up-reference-suffix)
+               (lambda () "FOLLOW")))
+      (should (equal (ai-code--apply-prompt-suffixes "Prompt")
+                     "Prompt\nGRILL\nFOLLOW"))
+      (should (equal questions '("Grill me before acting? "))))))
+
+(ert-deftest ai-code-test-grill-ineligible-keeps-discussion-follow-up ()
+  "Unrelated commands still offer follow-up when Grill is enabled."
+  (let ((ai-code-use-prompt-suffix t)
+        (ai-code-prompt-suffix nil)
+        (ai-code-grill-me-enabled t)
+        (ai-code--prompt-origin-command 'ai-code-explain)
+        (ai-code-auto-test-type nil)
+        (ai-code-use-gptel-classify-prompt nil)
+        (ai-code-discussion-auto-follow-up-enabled 'ask-me)
+        (questions nil))
+    (cl-letf (((symbol-function 'y-or-n-p)
+               (lambda (question)
+                 (push question questions)
+                 (should (string-prefix-p "Discussion follow-up" question))
+                 t))
+              ((symbol-function 'ai-code--discussion-follow-up-reference-suffix)
+               (lambda () "FOLLOW")))
+      (should (equal (ai-code--apply-prompt-suffixes "Prompt")
+                     "Prompt\nFOLLOW"))
+      (should (equal questions '("Discussion follow-up suggestions? "))))))
+
+(ert-deftest ai-code-test-grill-disabled-keeps-discussion-follow-up ()
+  "Turning off Grill does not affect the follow-up choice on eligible commands."
+  (let ((ai-code-use-prompt-suffix t)
+        (ai-code-prompt-suffix nil)
+        (ai-code-grill-me-enabled nil)
+        (ai-code--prompt-origin-command 'ai-code-ask-question)
+        (ai-code-auto-test-type nil)
+        (ai-code-use-gptel-classify-prompt nil)
+        (ai-code-discussion-auto-follow-up-enabled 'ask-me)
+        (questions nil))
+    (cl-letf (((symbol-function 'y-or-n-p)
+               (lambda (question)
+                 (push question questions)
+                 (should (string-prefix-p "Discussion follow-up" question))
+                 t))
+              ((symbol-function 'ai-code--discussion-follow-up-reference-suffix)
+               (lambda () "FOLLOW")))
+      (should (equal (ai-code--apply-prompt-suffixes "Prompt")
+                     "Prompt\nFOLLOW"))
+      (should (equal questions '("Discussion follow-up suggestions? "))))))
 
 (ert-deftest ai-code-test-harness-reload-removes-legacy-send-advice ()
   "Reloading the harness should remove its legacy send-time advice."
@@ -1549,6 +1676,49 @@ This guards against drift when a new review mode is added."
   "Test that cycling auto test type value works nil -> ask-me -> nil."
   (should (eq 'ask-me (ai-code--cycle-auto-test-type-value nil)))
   (should (eq nil (ai-code--cycle-auto-test-type-value 'ask-me))))
+
+(ert-deftest ai-code-test-org-summary-does-not-trigger-send-time-classification ()
+  "Org summary references do not trigger send-time classification or read-only mislabeling."
+  (let ((ai-code-use-prompt-suffix t)
+        (ai-code-prompt-suffix nil)
+        (ai-code-auto-commit-enabled nil)
+        (ai-code-grill-me-enabled nil)
+        (ai-code-auto-test-type nil)
+        (ai-code-discussion-auto-follow-up-enabled nil)
+        (ai-code-use-gptel-classify-prompt t)
+        (summary-ref (ai-code--org-summary-reference-instruction)))
+    (cl-letf (((symbol-function 'ai-code--classify-prompt-code-change)
+               (lambda (_)
+                 (ert-fail "Org summary reference alone must not classify prompts"))))
+      (let ((applied (ai-code--apply-prompt-suffixes
+                      (concat "Update README.org and setup docs." summary-ref))))
+        (should-not (string-search "Because this request is a read-only question" applied))
+        (should (string-search "foldable Analysis" applied))))))
+
+(ert-deftest ai-code-test-org-summary-anchor-lazy-loads-change-module ()
+  "Nested Org summary anchor lazy-loads `ai-code-change' when not yet loaded."
+  (pcase-let
+      ((`(,exit-code ,output)
+        (ai-code-harness-test--clean-emacs-result
+         (concat
+          "(progn "
+          "(setq load-prefer-newer t "
+          "native-comp-enable-subr-trampolines nil) "
+          "(require 'ai-code-prompt-mode) "
+          "(when (featurep 'ai-code-change) (kill-emacs 2)) "
+          "(with-temp-buffer "
+          "(setq buffer-file-name \"/tmp/lazy-nested.org\") "
+          "(insert \"* Parent section\\n** Child section\\nBody\\n\") "
+          "(org-mode) "
+          "(goto-char (point-max)) "
+          "(let ((completing-read-function "
+          "(lambda (_prompt collection &rest _) (nth 1 collection)))) "
+          "(let ((anchor (ai-code--resolve-org-summary-anchor))) "
+          "(unless (and (featurep 'ai-code-change) "
+          "(equal anchor '(:name \"Parent section\" :end-line 3))) "
+          "(kill-emacs 1))))))"))))
+    (should (equal exit-code 0))
+    (should-not (ai-code-harness-test--error-reported-p output))))
 
 (provide 'test_ai-code-harness)
 

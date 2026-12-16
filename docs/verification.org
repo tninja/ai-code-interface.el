@@ -1,0 +1,149 @@
+* Testing and review
+
+[[file:../README.org][AI Code Interface]]
+
+Use =C-c a t= for test-driven development, =C-c a b= for a specific check,
+and =C-c a v= for pull requests. Use =C-c a K= from an [[file:./tasks.org][Org task]] when you
+have requirements or another agent's results to verify.
+
+** Test and refactor
+
+- *One-prompt TDD with refactoring*: Press =C-c a=, then =t= (=ai-code-tdd-cycle=) and choose =5. Red + Green + Blue (One prompt)= to generate tests, implement code, run tests, and then refactor the changed code in one flow.
+
+- *Acceptance Tests*: Press =C-c a t= and select =7. Acceptance tests=. Optionally provide an original requirement or issue URL; leave it blank to let the agent follow human-authored references from the current Org task or AI session. The request is editable in Compose. Prefer stable E2E coverage when practical, otherwise integration/unit tests; explain the choice and comment on the linked acceptance criteria. Only tests and necessary test fixtures may be changed; implementation defects must be reported, not silently fixed. This is an agent instruction, not a filesystem permission boundary.
+- *Simplify Test*: Press =C-c a t= and select =8. Simplify Test=. Choose the comparison base (defaulting to the repository's likely base branch), review the editable prompt, and ask the agent to simplify redundant tests introduced by the current branch, including relevant uncommitted changes. The agent compares the merge-base diff and existing tests, preserves pre-existing tests and distinct regression/acceptance coverage, runs the relevant tests before and after, and explains why removed or combined scenarios remain covered. If the baseline fails, verification is unavailable, or redundancy is uncertain, keep the tests. Only eligible test code and necessary test-only fixtures may change; no production code, staging or commits. These are prompt instructions, not enforced permissions.
+
+- *Architectural Coherence*: In =C-c a r=, choose =Suggest Refactoring Strategy=, then =Improve architectural coherence=. The agent investigates competing domain models, duplicate state ownership, translation overhead, and unfinished migrations in context, using existing architecture guidance and tests when available. It recommends a small verifiable improvement only when the expected reduction in future change cost justifies it. This is a discussion, not an automatic rewrite. Inspiration: Martin Fowler's [[https://martinfowler.com/fragments/2026-12-05.html][Fragments: December 5 (2026)]] and Kristen Maevyn's [[https://maevyn.codes/decoherence][The Decoherence Trap]]; the prompt and workflow are package adaptations.
+- *Value-driven Simplification*: Press =C-c a r= and choose the second entry to discuss either the current branch (relative to a selected base, with an explicit choice about uncommitted changes) or a repository topic. The AI investigates code, including architectural coherence and future change cost, and asks one question at a time; you decide what to keep and how to simplify. This entry starts a discussion and does not edit code.
+  - Grow Next Step, refactoring suggestions, Value-driven Simplification, Verify, task resume, handoff, and checkpoint omit automatic suffixes (including custom, test, commit, and follow-up instructions). Verify retains its optional Org notes question; the others use only their own writeback instructions. Ordinary prompts keep their configured suffixes.
+
+- *Optional agent commits*: Toggle =ai-code-auto-commit-enabled= (default =nil=) with =C-c a C=. When on (and =Use prompt suffix= is on), prompts ask the agent to commit only the code it changed, after checks pass, with an =[ai]= message prefix. This is prompt guidance only: Emacs does not run Git. Review the commits with Magit.
+
+** Verify a branch or PR against requirements
+
+Select the requirement or place point in the relevant Org subtree, including
+a completed one. Press =C-c a K= and choose =Verify branch / PR vs requirements=
+(=ai-code-verify-current-work=). The command uses the selection first, then
+the enclosing task section. It asks for a problem statement only when neither
+is available.
+
+- *Current branch* needs a requirement. The agent identifies the comparison base, asks if it is ambiguous, and reviews committed changes separately from staged and unstaged edits.
+- *GitHub PR* needs a URL. You can leave the problem statement blank to have the agent trace the original issue. It uses GitHub MCP or =gh= when available to inspect the base, head, diff, surrounding code, discussion, and CI. A local checkout is optional.
+
+*** Review the prompt
+
+Verify always opens =*AI Compose*=, even when =ai-code-use-compose-buffer= is
+off. Adjust the criteria, then use =C-c C-c= to accept or =C-c C-k= to cancel.
+With multiple live sessions in the project you can select the reviewer.
+The default favors a different session. Other projects are excluded.
+
+Verify appends its read-only and source-checking instructions after you
+accept. It omits implementation, automatic commit, and follow-up suffixes.
+The agent may inspect existing CI and run read-only checks. It is instructed
+to leave code, tests, fixtures, configuration, docs, Git state, task status,
+and PR metadata untouched. The backend controls actual permissions.
+
+*** Decide what the evidence shows
+
+Ask the reviewer to trace original decisions in issues, Radar tickets,
+Slack threads, PR discussions, or meeting notes. Use logs as observations.
+Summaries, implementation plans, and PR descriptions can point to sources.
+Ask for precise links, identify missing, conflicting, or superseded evidence,
+and clarify one question at a time. You can challenge findings and request
+further checks until you are satisfied. A final verdict is optional.
+
+For an Org task, answer =y= to =Append result summary to current section?=
+to permit one new subheading after you explicitly finish the discussion.
+Enter the language for that note, or press =RET= to use English.
+It records the conclusion, original sources, findings, unmet requirements,
+and open questions under the selected section. The note follows
+=prompt/org-result-summary.v1.md= and uses the =AI= keyword and agent tag.
+Answer =n= to skip it. Cancelling Compose skips both sending and the question.
+
+*** Check which revision was reviewed
+
+For a local branch, Verify records the checkout, HEAD, Git status, unsaved
+buffer notices and fingerprints of staged and unstaged patches. It checks
+again after Compose. Run =M-x ai-code-verify-check-code-state= in the
+original buffer during the same Emacs session to see what has changed.
+This command runs no tests.
+
+Fingerprints cover tracked patches including binary changes. They exclude
+untracked and ignored files, unsaved edits and submodule contents. Work
+can change during review. Ask the agent to recheck the revision before
+concluding and record the identifiers, base and coverage in any result note.
+
+For a remote PR, the agent should fetch the actual base and head again
+before concluding. If either is inaccessible, leave the result unverified.
+Local HEAD alone cannot establish which revision the PR contains.
+
+- *Code-state design inspiration*: Rachel Laycock, [[https://martinfowler.com/rachels-ramblings/good-devs-wary.html][Why are good developers so wary of agentic development?]] (2026-10-29), and Annie Vella, [[https://annievella.com/posts/supervisory-engineering-work/][Supervisory Engineering Work]] (2026-10-23), the latter highlighted in Martin Fowler's [[https://martinfowler.com/fragments/2026-10-28.html][October 28 Fragment]]. These motivate trustworthy feedback and observable state for human supervision. The Git fingerprints, Compose reobservation and freshness command are this project's design extension, not mechanisms prescribed or validated by those articles.
+- *Background*: Adapted from Cindy Sridharan, [[https://copyconstruct.medium.com/how-to-effectively-debug-when-you-no-longer-understand-the-code-bd3dcb2c5f7b][How to effectively debug when you no longer understand the code]] (2026), as recommended in Martin Fowler's [[https://martinfowler.com/fragments/2026-10-21.html][October 21, 2026 Fragment]]. The emphasis is independent evidence and falsifiable hypotheses, applied here to requirement-fit discussions rather than mandatory production debugging.
+
+** Verify with a different agent
+
+Start an independent session and save the Org file. Place point inside the
+section to review. Choose =Verify with a different agent= under =C-c a K=,
+edit the prompt in Compose, and select the reviewer. Choose a different
+session yourself because AI Code cannot infer who wrote the section.
+
+The reviewer checks the innermost section and its children against original
+sources. It is asked to append a sibling section with confirmed, contradicted,
+and unverified claims and source links, preserving the original subtree and
+TODO states.
+
+** Review and send pull requests
+
+- *Reviewing a Pull Request*: Press =C-c a=, then =v= (=ai-code-pull-or-review-diff-file=). Choose to generate a diff between two branches. The diff will be created in a new buffer, and you'll be prompted to start a review. Set =ai-code-default-review-source= to =github-mcp= or =gh-cli= to skip the review source prompt and always use that backend; leave it =nil= (the default) to be prompted each time.
+  - *Optional review context*: From an Org task file or source buffer, choose =Review the PR= and opt in to include the current file, selected region, visible files, and stored repository context. For an Org task, the prompt includes an =@file= reference so a different agent can read the original requirements rather than relying on a summary. Decline to keep the usual review prompt; use =C-c a C-u v= to include available context without asking. The direct =.diff= review path supports =C-u= too. Other PR/CI actions do not gain this prompt.
+  - *Evidence-backed PR findings*: The existing =Review the PR= mode (via =C-c a v=) asks the agent to ground actionable defects in exact code locations, a concrete failure scenario, and supporting code/test evidence, and also checks for verification/gate integrity (deleted, skipped, or weakened tests, unjustified linter/type suppressions, loosened CI gates, and unverified new dependencies) plus counterexamples to the core approach. It compares suspected regressions with the PR base (introduced, pre-existing, or unknown), challenges potential false positives against surrounding code and available CI, and separates unconfirmed concerns from established findings. Style-only nits and speculative cleanup are not default findings. When the current project has two or more live AI sessions, =Review the PR= and direct =.diff= reviews let you pick the receiving session among them after editing (defaulting away from the current authoring session); otherwise no extra prompt is shown. A clean report means no actionable findings *discovered*, not proof of correctness. The review remains analysis-only; these are prompt instructions rather than an independent multi-agent validation system.
+    - *Inspiration*: Addy Osmani, Morgan Westlee Lunt, and Qing Wang, [[https://claude.dev/blog/solving-code-review-at-anthropic/][How the Claude Code team does code review]] (Anthropic, 2026-10-15), especially the emphasis on line-specific evidence, pre-existing vs introduced issues, and false-positive reduction. The lightweight prompt-only adaptation is specific to this project; it does not replicate Anthropic's multi-agent voting or review infrastructure.
+- *Verify Deployment*: From =C-c a v=, choose =Verify deployment=, enter the PR/change URL and target environment (such as QA or specific hosts). The agent separately checks merge status, evidence linking the change to the deployed revision/rollout, and runtime behavior against original requirements. It reuses Verify's selected text or Org task context, editable Compose prompt and optional result summary. Missing evidence remains unverified; merge and green CI alone do not prove deployment. This is read-only prompt guidance, not an enforced release gate; production probes require permission, and the agent must not deploy or mutate remote state.
+
+- *Verify Context*: From =C-c a v=, choose =Verify context= to research whether supplied claims are accurate and current. It uses selected text or the current Org task section, stored repository context, or manually entered links/IDs when none is available. Edit the prompt in Compose before sending. The agent follows original Slack threads, Jira/Radar tickets, GitHub issues, documents and logs using available authorized tools, reports confirmed, contradicted or unverified claims with source links and dates, and identifies stale or conflicting information. This is read-only discussion, not code review or automatic context correction; unavailable evidence remains unverified. The existing optional Org result summary can preserve findings after the discussion concludes.
+- *Derive PR Learning Document*: From =C-c a v=, select =Derive PR learning document=, enter a PR URL, choose an output directory (default =.ai.code.files/architecture/=, the repository learning document directory), and choose the document language. The AI derives =pr-learning-OWNER-REPO-NUMBER.org= with progressive explanations, before/after comparisons, PlantUML diagrams where helpful, code walkthroughs, design trade-offs, test cases, and learning exercises. It researches the actual PR revisions and uses verified commit-pinned source links rather than assuming local HEAD matches the PR. The prompt is editable; only the selected Org document and its rendered figure files may be written. Inspired by the [[https://github.com/tninja/ai-code-interface.el/pull/633][repository learning document workflow]].
+- *Value-driven Simplification for PR*: From =C-c a v=, select the last choice, =Value-driven Simplification for PR=, and enter a GitHub PR URL. The agent uses the selected GitHub MCP or =gh= source to investigate the actual PR diff, original requirements and relevant tests, rather than assuming the PR is checked out locally. It shares the discussion-first and architectural coherence guidance of =C-c a r=, asks one question at a time about the value and complexity introduced by the PR, and waits for your decisions. No automatic prompt suffixes or code changes; read-only behavior is prompt guidance, not enforced backend permissions.
+- *Sending a Reviewable PR*: From =C-c a v=, choose =Send out PR for current branch=. The agent is prompted to inspect the committed base/head diff, trace original human requirements when available, identify unnecessary or hard-to-review changes, and describe only real test/CI/deployment evidence. The PR description should be concise, distinguish unverified checks from passes, and highlight material risks without forcing a heavyweight template. This is prompt guidance, not an enforced verification gate; it does not add menus or modify code. Inspired by Nick Liffen and Philip Holleran, [[https://github.blog/ai-and-ml/github-copilot/beyond-code-generation-a-developers-guide-to-agentic-engineering/][Beyond code generation: A developer's guide to agentic engineering]] (GitHub Blog, 2026-11-06), especially its *Verify* discussion of focused, reviewable PRs. The evidence-first PR prompt is this project's lightweight adaptation, not a GitHub feature.
+- *Reviewing the Current Branch with Difftastic*: Press =C-c a=, then =v=, and choose =Review current branch with difftastic= to run =difftastic-magit-diff= for a structural review of the current branch. If the =difftastic= package is not installed, AI Code will tell you to install it from MELPA or from [[https://github.com/pkryger/difftastic.el][pkryger/difftastic.el]].
+
+** Harness Engineering Practice
+
+You can ask the agent to test code changes or suggest next steps after a
+discussion. These settings affect prompts. Inspect the diff and the actual
+test results before accepting the work.
+
+- =ai-code-auto-test-type=: choose how code-change prompts should continue after the edit. You can ask the AI to run tests after the change, use TDD Red+Green, use Red+Green+Blue with refactoring, turn it off, or decide case by case with =ask-me=. The =ask-me= choices also include Uncle Bob's coding agent harness and harness+; the original keeps the evidence-first gauntlet, while harness+ adds maintainability sensors and semantic modularity checks. Source: bundled adaptations of [[https://github.com/AmazingAng/old-coder][AmazingAng/old-coder]], as recorded in [[https://github.com/tninja/ai-code-interface.el/pull/469][PR #469]]; subsequent hardening and harness+ extensions are maintained in this project.
+- *Evidence-First coding harness* (also in =ask-me=): constrains outcomes and reproducible evidence while allowing implementation strategies beyond strict TDD. Design sources, documented in [[https://github.com/tninja/ai-code-interface.el/pull/497][PR #497]]: Birgitta Böckeler, [[https://martinfowler.com/articles/exploring-gen-ai/tdd-in-the-agent-loop.html][TDD inside the agent loop - theater or actual value?]]; Giles Edwards-Alexander, [[https://martinfowler.com/articles/exploring-gen-ai/refactoring-economic-benefit.html][The Economic Benefit of Refactoring]]; Rahul Garg, [[https://martinfowler.com/articles/orchestrator-tax.html][The Orchestrator's Tax]]; Unmesh Joshi, [[https://martinfowler.com/articles/llm-and-dsls.html][DSLs Enable Reliable Use of LLMs]]. The bundled loop combines those influences with this project's prior harness work; it is not an author-supplied or experimentally validated workflow.
+- =ai-code-discussion-auto-follow-up-enabled=: when non-nil, discussion-style prompts can offer a send-time choice to append 2-3 numbered candidate next steps. You can customize this variable directly or toggle it from the transient menu with =C-c a F=.
+- =ai-code-next-step-suggestion-suffix=: customize the exact instruction appended for those numbered next-step suggestions.
+- =ai-code-use-gptel-classify-prompt=: when paired with the settings above, GPTel can classify prompts so code-change prompts skip discussion follow-up suggestions and discussion prompts skip test follow-up.
+- =ai-code-tdd-cycle=: run a guided TDD flow from the menu, including separate Red, Green, Blue stages or the combined one-prompt flows. Source: Kent Beck's [[https://newsletter.kentbeck.com/p/canon-tdd][Canon TDD]] and the Red-Green-Refactor cycle; the staged agent commands and Blue label are this package's presentation.
+- =ai-code-build-or-test-project=: run build, test, lint, or scoped Flycheck fixes from =C-c a b= when you want a direct verification or diagnostics step in the middle of the loop.
+- =ai-code-prompt-suffix=: add persistent project rules when needed, so repeated instructions such as response language, coding constraints, or test expectations do not have to be retyped in every prompt.
+- =ai-code-grill-me-enabled=: offers /"Grill me before acting?"/ at send time for eligible prompts such as code changes, questions, TODOs, and general commands. Answer in the current agent session as the AI asks rounds of questions and waits for your confirmation before acting. Disabled by default; enable it with:
+  #+begin_src emacs-lisp
+  (setq ai-code-grill-me-enabled t)
+  #+end_src
+
+  For codebase design, the AI checks relevant code, the project's glossary, and its architecture decision records (ADRs). It follows the project's layout, including =GLOSSARY-MAP.md=, =GLOSSARY.md=, and existing =CONTEXT.md= layouts. With your permission, it can record agreed terminology or an architectural decision during the interview. It offers an ADR for decisions that are hard to reverse, surprising without context, and involved a real trade-off. For a read-only request, it uses the same interview without writing docs.
+
+  The bundled =prompt/grilling.v1.md= adapts [[https://github.com/mattpocock/skills/tree/main/skills/engineering/grill-with-docs][Matt Pocock's Grill With Docs]] and works through the existing send-time prompt across backends.
+- =ai-code-use-compose-buffer=: when non-nil, edit complete generated prompts longer than two lines, including their context, in =*AI Compose*= before sending. This also covers Code Change, Ask Question, Implement TODO, Checkpoint, and Apply Prompt on File; already-confirmed prompts open only once. Accept with =C-c C-c= or cancel with =C-c C-k= before history, suffixes, or sending. Verify always uses compose. Disabled by default; enable it with:
+  #+begin_src emacs-lisp
+  (setq ai-code-use-compose-buffer t)
+  #+end_src
+  Apply Prompt on File keeps its CLI pipe, using the shared suffix providers and prompt history. Multiline prompts are streamed with =printf= and =cat=; =ai-code-sed-command= is obsolete.
+- [[https://github.com/obra/superpowers][obra/superpowers]] pair well with these features.
+
+With [[file:./emacs-mcp.org][Emacs MCP tools]] enabled, use this sequence for quick feedback.
+
+- record a diagnostics baseline before editing so the AI knows which warnings or errors already existed
+- re-run =get_diagnostics= after each edit on the touched files before moving on to slower test commands
+- treat completion as /no new diagnostics/ on the touched files relative to the baseline, instead of requiring the entire project to be clean
+- use tests as the next sensor in the loop, not the first one
+
+[[file:../emacs_mcp_tool_diagnosis.png]]
+
+See [[file:./faq.org][the FAQ]] for CLI approval settings during test runs.
+
+- Design background: Birgitta Böckeler, [[https://martinfowler.com/articles/harness-engineering.html][Harness engineering for coding agent users]] (2026-04-02): feedback, deterministic checks and human steering. The package's diagnostics baseline and suffix routing are local implementations of those ideas.

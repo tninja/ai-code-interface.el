@@ -9,7 +9,7 @@
 ;; - MuseCode:Muse-Spark-1.2
 ;; - GeminiCLI:gemini-flash-3.5
 ;;
-;; Version: 1.990
+;; Version: 2.03
 ;; Package-Requires: ((emacs "29.1") (transient "0.9.0") (magit "2.1.0"))
 ;; URL: https://github.com/tninja/ai-code-interface.el
 
@@ -34,6 +34,7 @@
 ;;   - GitHub Copilot CLI
 ;;   - Kilo
 ;;   - Grok CLI
+;;   - Goose CLI
 ;;   - Cursor CLI
 ;;   - Kiro CLI
 ;;   - Open Interpreter CLI (Codex-compatible)
@@ -44,6 +45,8 @@
 ;;   - ECA (Editor Code Assistant)
 ;;
 ;; New User Quick Start:
+;;   Install Ghostel (the default terminal backend) before starting a native
+;;   CLI session, or explicitly select another installed terminal backend.
 ;;   1) Minimal setup:
 ;;
 ;;      (use-package ai-code
@@ -51,8 +54,8 @@
 ;;        (ai-code-set-backend 'codex)
 ;;        ;; Optional: use a narrower transient menu on smaller frames.
 ;;        ;; (setq ai-code-menu-layout 'two-columns)
-;;        ;; Optional: badge tab-bar tabs that show AI sessions with their state.
-;;        ;; (ai-code-session-attention-mode 1)
+;;        ;; Optional: hide session counts and tab badges.
+;;        ;; (ai-code-session-attention-mode -1)
 ;;        (global-set-key (kbd "C-c a") #'ai-code-menu))
 ;;
 ;;   2) First 60 seconds:
@@ -65,13 +68,13 @@
 ;;
 ;; (use-package ai-code
 ;;   :config
-;;   ;; use codex as backend, other options are 'pi, 'gemini, 'github-copilot-cli, 'open-interpreter, 'opencode, 'kilo, 'grok, 'claude-code-ide, 'claude-code-el, 'claude-code, 'cursor, 'kiro, 'codebuddy, 'aider, 'agent-shell, 'eca
+;;   ;; use codex as backend, other options are 'pi, 'gemini, 'github-copilot-cli, 'open-interpreter, 'opencode, 'kilo, 'grok, 'goose, 'claude-code-ide, 'claude-code-el, 'claude-code, 'cursor, 'kiro, 'codebuddy, 'aider, 'agent-shell, 'eca
 ;;   (ai-code-set-backend 'codex) ;; set your preferred backend
 ;;   ;; Optional: use a narrower transient menu on smaller frames
 ;;   ;; (setq ai-code-menu-layout 'two-columns)
 ;;   (global-set-key (kbd "C-c a") #'ai-code-menu)
-;;   ;; Optional: Try ghostel or eat as an backend infra
-;;   ;; (setq ai-code-backends-infra-terminal-backend 'ghostel) ;; 'eat is another option
+;;   ;; Optional: Use vterm or eat instead of the default Ghostel terminal.
+;;   ;; (setq ai-code-backends-infra-terminal-backend 'vterm) ;; 'eat is another option
 ;;   ;; Optional: Disable @ file completion in comments and AI sessions
 ;;   ;; (ai-code-prompt-filepath-completion-mode -1)
 ;;   ;; Optional: Configure AI test prompting mode (e.g., ask about running tests/TDD) for a tighter build-test loop
@@ -130,13 +133,13 @@
 (require 'ai-code-send)
 (require 'ai-code-agile)
 (require 'ai-code-grow)
-(require 'ai-code-design)
 (require 'ai-code-git)
 (require 'ai-code-github)
 (require 'ai-code-change)
 (require 'ai-code-annotation)
 (require 'ai-code-discussion)
 (require 'ai-code-verify)
+(require 'ai-code-design)
 (require 'ai-code-codex-cli)
 (require 'ai-code-aider-cli)
 (require 'ai-code-github-copilot-cli)
@@ -257,6 +260,32 @@ ARG is the prefix argument."
   (let ((selected (completing-read "Quick prompt: " ai-code-quick-prompts nil t)))
     (ai-code--confirm-and-send "Edit quick prompt: " selected)))
 
+;;;###autoload
+(defun ai-code-send-last-prompt ()
+  "Review the last AI Code prompt in Compose and send it to the current session.
+Use the saved draft before send-time additions.  Require a live terminal
+session in the current buffer or one associated with it."
+  (interactive)
+  (unless ai-code--last-sent-prompt
+    (user-error "No AI Code prompt has been sent in this Emacs session"))
+  (when (and (bound-and-true-p ai-code-backends-infra--session-terminal-backend)
+             (not (ai-code--live-session-buffer-p (current-buffer))))
+    (user-error "The current AI session is no longer running"))
+  (let ((target (or (ai-code-backends-infra-current-buffer-session)
+                    (user-error "Switch to the AI session that should receive this prompt"))))
+    (when-let* ((edited (ai-code--read-prompt
+                         (format "Send last prompt to %s" (buffer-name target))
+                         ai-code--last-sent-prompt t))
+                 ((not (string-blank-p edited))))
+      (unless (ai-code--live-session-buffer-p target)
+        (user-error "The destination AI session is no longer running"))
+      (ai-code-with-prompt-policy ()
+        (let ((ai-code--prompt-before-send-additions edited))
+          (ai-code--write-prompt-to-file-and-send
+           edited
+           (lambda (text)
+             (ai-code--send-prompt-to-session-buffer text target))))))))
+
 (defconst ai-code-session-checkpoint-prompt
   (concat
    "Please stop and output a CHECKPOINT:\n"
@@ -311,13 +340,14 @@ which of the two commands to run."
   '(("Resume task briefing" . ai-code-task-resume)
     ("Verify branch / PR vs requirements" . ai-code-verify-current-work)
     ("Grow next step" . ai-code-grow-next-step)
-    ("Design solution" . ai-code-design-solution)
+    ("Design" . ai-code-design-solution)
+    ("Implement the design" . ai-code-implement-design)
     ("Handoff / checkpoint" . ai-code-agent-handoff-or-checkpoint)
     ("Generate deployment verification document" . ai-code-verify-generate-deployment-document)
     ;; DONE: Add a sub task: Generate verification document. Example document: /Users/kangtu/feldspar/dataeng-docs/docs/knowledge_base/analysis/xedge/rdar_189661427_cors_options_support_news_edge_v1_configs/verify.org
     ;; The command should ask user the directory to generate the document, the default filename is verify.org. Test cases can came from (and / or) the current task file, context of ai coding session, or user provided document list (it might ask user to provide, enter to bypass), as optional.
     ;; The generated document should be in org-mode format, for each test case, if possible have the embedded link to source. Each test case need to be verified so that the doc contains if the test case pass or not. Make sure verify.org cover most of major test cases.
-    )
+    ("Verify with a different agent" . ai-code-verify-org-section))
   "Choices offered by `ai-code-task-file-action'.")
 
 ;;;###autoload
@@ -565,9 +595,10 @@ Shows the current backend label to the right."
   (format "Select Backend (%s)" (ai-code-current-backend-label)))
 
 (defconst ai-code--terminal-backend-choices
-  '(("vterm" . vterm)
+  '(("ghostel" . ghostel)
+    ("vterm" . vterm)
     ("eat" . eat)
-    ("ghostel" . ghostel))
+    ("mistty" . mistty))
   "Display choices for `ai-code-backends-infra-terminal-backend'.")
 
 (defun ai-code--ordered-terminal-backend-choices ()
@@ -605,13 +636,104 @@ Shows the current backend label to the right."
 
 
 
+
+(defun ai-code--migration-source-choices ()
+  "Return source backend choices excluding the current agent and duplicate CLIs."
+  (let* ((current (ai-code--effective-backend))
+         (current-cli (plist-get (cdr (ai-code--backend-spec current)) :cli))
+         (seen-clis (make-hash-table :test #'equal))
+         result)
+    (when (and (stringp current-cli) (not (string-empty-p current-cli)))
+      (puthash current-cli t seen-clis))
+    (dolist (choice (ai-code--ordered-backend-choices) (nreverse result))
+      (let* ((source (cdr choice))
+             (source-cli (plist-get (cdr (ai-code--backend-spec source)) :cli))
+             (has-cli (and (stringp source-cli)
+                           (not (string-empty-p source-cli)))))
+        (unless (or (eq source current)
+                    (and has-cli (gethash source-cli seen-clis)))
+          (when has-cli
+            (puthash source-cli t seen-clis))
+          (push choice result))))))
+
+(defun ai-code--migration-agent-description (backend)
+  "Describe BACKEND using its label and known CLI/config hints."
+  (let* ((spec (cdr (ai-code--backend-spec backend)))
+         (label (or (plist-get spec :label) (symbol-name backend)))
+         (cli (plist-get spec :cli))
+         (config (plist-get spec :config)))
+    (format "%s%s%s"
+            label
+            (if (and (stringp cli) (not (string-empty-p cli)))
+                (format " (CLI: %s)" cli)
+              "")
+            (if (and (stringp config) (not (string-empty-p config)))
+                (format ", config hint: %s" config)
+              ""))))
+
+(defun ai-code--migration-prompt (source target)
+  "Build a safe MCP/plugin migration prompt from SOURCE to TARGET."
+  (format
+   (concat
+    "Migrate my MCP server configurations and plugins/extensions from %s "
+    "to %s (the current coding agent). Include related skills where supported.\n\n"
+    "1. Inspect both agents' user-level and current-project configurations, "
+    "including plugin/extension locations. Configuration paths above are "
+    "hints; verify the actual paths before using them.\n"
+    "2. Compare the integrations, check the destination's supported formats, "
+    "and identify what can be migrated, skipped, or needs manual setup.\n"
+    "3. Show a concise migration plan and ask me to approve it before "
+    "modifying files or installing anything.\n"
+    "4. Leave the source untouched. Preserve destination settings, avoid "
+    "duplicates, and back up files before editing. Do not copy, print, or "
+    "expose secrets (tokens, API keys, passwords); ask me to configure "
+    "credentials securely when required.\n"
+    "5. After approval, apply supported changes, validate the migrated "
+    "integrations, and summarize changes and manual follow-up steps.")
+   (ai-code--migration-agent-description source)
+   (ai-code--migration-agent-description target)))
+
+;;;###autoload
+(defun ai-code-migrate-agent-integrations ()
+  "Ask the current coding agent to migrate MCPs/plugins from another agent.
+The generated prompt can be edited before sending; this command does not
+directly modify agent configurations."
+  (interactive)
+  (let* ((target (ai-code--effective-backend))
+         (target-spec (ai-code--backend-spec target)))
+    (unless target-spec
+      (user-error "No current AI backend is configured"))
+    (let ((choices (ai-code--migration-source-choices)))
+      (unless choices
+        (user-error "No other AI coding agent is available as a source"))
+      (let* ((selection
+              (completing-read
+               (format "Migrate MCP/plugins to %s from: "
+                       (or (plist-get (cdr target-spec) :label)
+                           (symbol-name target)))
+               (ai-code--backend-completion-table (mapcar #'car choices))
+               nil t nil nil (caar choices)))
+             (source (cdr (assoc selection choices)))
+             ;; Keep config paths verbatim and never hijack an unrelated visible session.
+             (ai-code-prompt-preprocess-filepaths nil)
+             (ai-code--prompt-project-only t))
+        (when source
+          (ai-code-with-prompt-policy ()
+            (ai-code--confirm-and-send
+             "Review MCP/plugin migration prompt: "
+             (ai-code--migration-prompt source target))))))))
+
 ;; Mirror aider.el's reusable-section approach using `transient-define-group`.
 (transient-define-group ai-code--menu-ai-cli-session
   (ai-code--infix-toggle-suffix)
   ("a" "Start AI CLI (C-u: args)" ai-code-cli-start)
   ("R" "Resume AI CLI (C-u: args)" ai-code-cli-resume-with-session-checkpoint)
   ("z" "Switch to AI CLI (C-u: hide)" ai-code-cli-switch-to-buffer-or-hide)
-  ("Z" "Session dashboard" ai-code-session-dashboard)
+  ("L" "Rename session label" ai-code-session-rename-label
+   :if (lambda () (ai-code-session-get (current-buffer))))
+  ("Z" ai-code-cycle-session-dashboard
+   :description ai-code-session-dashboard-description
+   :transient t)
   ("s" ai-code-select-backend :description ai-code--select-backend-description)
   ;; DONE: similar to ai-code-select-backend, add ai-code-select-terminal, it will use ai-code-backends-infra-terminal-backend to select between different terminal emulators for AI sessions, such as vterm, eat, and ghostel.
   ("u" "Install / Upgrade AI CLI" ai-code-upgrade-backend)
@@ -631,6 +753,7 @@ Shows the current backend label to the right."
   ("I" "Insert to session..." ai-code-insert-menu)
   ("@" "Context (copy/add/show/clear)" ai-code-context-action)
   ("Q" "Send quick prompt" ai-code-send-quick-prompt)
+  ("y" "Send last prompt" ai-code-send-last-prompt)
   (":" "Speech to text input" ai-code-speech-to-text-input)
   )
 
@@ -666,11 +789,11 @@ Shows the current backend label to the right."
   ("t" "Test Driven Development" ai-code-tdd-cycle)
   ("v" "GitHub PR AI Action" ai-code-pull-or-review-diff-file)
   ;; DONE: Move ai-code-derive-architecture-guardrails ai-code-file.el. Add a new menu item: "Derive architecture document", bind to D. It let user choose from complet-reading: Derive Architecture Guardrails, and Derive DDD Context for Repo. No need to keep other two separate menu items
-  ("A" "Derive document" ai-code-derive-architecture-document)
+  ("d" "Derive Repo Document" ai-code-derive-architecture-document)
   ("!" "Run Current File or Command" ai-code-run-current-file-or-shell-cmd)
   ("b" "Build/Test/Diagnostics (AI follow-up)" ai-code-build-or-test-project)
   ("e" "Investigate exception (C-u: clipboard)" ai-code-investigate-exception)
-  ("d" "Debug Emacs runtime" ai-code-debug-emacs-runtime)
+  ("j" "Debug Emacs runtime" ai-code-debug-emacs-runtime)
   ("w" "Git worktree actions" ai-code-git-worktree-action)
   )
 
@@ -684,8 +807,8 @@ Shows the current backend label to the right."
   ("p" "Open prompt history file" ai-code-open-prompt-file)
   ("+" "Create file or dir with AI" ai-code-create-file-or-dir)
   ("." "Init projectile and gtags" ai-code-init-project)
+  ("P" "Migrate MCPs/plugins from agent" ai-code-migrate-agent-integrations)
   ;; ("m" "Debug python MCP server" ai-code-debug-mcp)
-  ;; ("N" "Toggle notifications" ai-code-notifications-toggle)
   ;; DONE: Add a menu item here: Given a new customized variable, which suppose to be a list of strings, by default it is nil. User can choose one from it, probably with complet-reading, and it will be sent to AI session with ai-code--insert-prompt. This is useful for user to quickly send some pre-defined prompt templates or instructions to AI, like a shortcut.
   ;; ("o" "Open recent file (C-u: insert)" ai-code-git-repo-recent-modified-files)
   ("|" "Apply prompt on file" ai-code-apply-prompt-on-current-file)

@@ -1,10 +1,10 @@
-;;; ai-code-design.el --- Discussion-first design for an AI task -*- lexical-binding: t; -*-
+;;; ai-code-design.el --- Discuss and implement task designs -*- lexical-binding: t; -*-
 
 ;; SPDX-License-Identifier: Apache-2.0
 
 ;;; Commentary:
-;; Explore a task-aware design without implementing it.  Reuse Verify's
-;; region/Org context collection and the existing Compose and Org summary flow.
+;; Discuss a task design, then implement the agreed design as a separate
+;; action.  Both commands use the existing Org context and Compose workflow.
 
 ;;; Code:
 
@@ -27,7 +27,7 @@
    "note at that point, not an automatic first-turn write. If no destination "
    "was approved, ask first. A separate design document and any link back "
    "to the task require explicit approval. Never implement the design "
-   "in this workflow; use a separate Code Change action.")
+   "in this workflow; use the separate Implement the design action.")
   "Non-implementation boundary appended after Compose edits.
 This is an agent instruction, not an enforced filesystem permission.")
 
@@ -60,6 +60,17 @@ This is an agent instruction, not an enforced filesystem permission.")
      "explicit approval of the design. Implementation and verification "
      "remain separate actions.")))
 
+(defun ai-code-design--read-context (prompt missing-message)
+  "Read the selected region or Org section, falling back to PROMPT.
+Signal a user error with MISSING-MESSAGE if no context was supplied."
+  (let ((context (or (save-restriction
+                       (widen)
+                       (ai-code-verify--requirement-context t))
+                     (ai-code-read-string prompt ""))))
+    (when (string-blank-p (or context ""))
+      (user-error "%s" missing-message))
+    context))
+
 ;;;###autoload
 (defun ai-code-design-solution ()
   "Discuss a design for the selected region or enclosing Org task.
@@ -68,17 +79,45 @@ do not change code.  The existing optional Org summary flow can save
 an agreed design after explicit approval during the conversation."
   (interactive)
   (let* ((ai-code--org-summary-anchor nil)
-         (context (ai-code-verify--requirement-context t))
-         (goal (or context (ai-code-read-string "Design goal: " ""))))
-    (when (string-blank-p (or goal ""))
-      (user-error "Select a task/region or provide a design goal"))
+         (goal (ai-code-design--read-context
+                "Design goal: " "Select a task or region, or provide a design goal")))
     (ai-code-with-prompt-policy (:org-summary t)
       (ai-code--confirm-and-send
-       "Edit design discussion prompt (safety rule appended)"
+       "Edit design discussion prompt"
        (ai-code-design--prompt goal)
        :force-compose t
+       :remember-after-edit t
        :after-edit (lambda (edited)
                      (concat edited ai-code-design--safety-rule))))))
+
+;;;###autoload
+(defun ai-code-implement-design ()
+  "Implement an agreed design from the region or enclosing Org section.
+Without either, ask for the design or a reference to it.  Edit the full
+implementation prompt in Compose before sending it."
+  (interactive)
+  (let* ((ai-code--org-summary-anchor nil)
+         (context (ai-code-design--read-context
+                   "Approved design or link: "
+                   "Select a design or task, or provide the approved design or a link"))
+         (repo-context (ai-code--format-repo-context-info)))
+    (ai-code--confirm-and-send
+     "Edit design implementation prompt"
+     (concat
+      "Implement the agreed design for the task below.\n\n"
+      context "\n\n"
+      (when repo-context (concat repo-context "\n\n"))
+      "Use the selected design text, the agreed decision in the Org section, "
+      "or its linked design document. Resolve relative Org links from the "
+      "task file's directory. If the design was agreed in this conversation, "
+      "use that decision only when it clearly applies to this task. Read the "
+      "original requirements and relevant code and tests before editing. "
+      "If the agreed design is missing, ambiguous, or conflicts with the "
+      "requirements, ask which decision to implement before editing.\n\n"
+      "Make the smallest code and test changes that implement the agreed "
+      "design. Preserve unrelated work, the design notes, and Org TODO states. "
+      "Run relevant checks and report the changes and verification results.")
+     :force-compose t)))
 
 (provide 'ai-code-design)
 

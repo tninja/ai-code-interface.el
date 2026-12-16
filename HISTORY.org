@@ -2,16 +2,107 @@
 * Release history
 
 ** Main branch change
-- Feat: A couple of emacs mcp tools
+- Feat: Add =C-c a y= to review and resend the last AI Code prompt to the current session (#694, #701)
+- Feat: Allow renaming AI session labels via =C-c a L= and updating session buffers, tabs, and dashboards (#693, #695)
+- Feat: Prompt for the output language when appending an Org result summary (#696, #698)
+- Feat: Enable the mode-line session menu and tab badges together by default (#692, #699)
+- Refactor: Remove the branch/worktree scope from the session dashboard, cycling between project and all projects (#684, #687)
+- Feat: Ground Grill Me in project docs and record agreed design decisions and glossary terms (#689, #690)
+- Refactor: Share ANSI dim text SGR handling between Ghostel and vterm (#688)
+- Doc: Streamline README with core setup and workflow overview and organize advanced topic guides under =docs/= (#691)
+- Feat: Show per-session status badges on AI window tabs when =ai-code-session-attention-mode= is enabled (#685, #686)
+
+** 2.03
+- Feat: Add branch/worktree session tabs to AI session windows using native =tab-line-mode= (#680, #683)
+- Refactor: Simplify session dashboard cycling to branch/worktree, project, and all projects while preserving task associations (#681, #682)
+- Feat: Add verification integrity checks and optional independent reviewer session routing to PR review (=C-c a v=) and Verify (=C-c a K=) (#676)
+- Feat: Route prompts to visible AI sessions with cross-backend file association (#673, #675)
+- Feat: Add Value-driven Simplification for PR to the GitHub PR review menu (=C-c a v=) (#672)
+- Feat: Allow per-backend CLI install and upgrade command overrides via =ai-code-backend-install-upgrade-commands= (#663, #670)
+- Feat: Add =Verify with a different agent= to verify the current Org section using another running AI session (=C-c a K=) (#664, #669)
+- Feat: Improve session dashboard row highlighting, =Shift+Up=/=Shift+Down= navigation, and double-click activation (#667, #668)
+- Feat: Add branch-scoped Simplify Test action to the TDD menu (=C-c a t=) (#660, #661)
+- Fix: Avoid locking vterm viewport at =point-max= on initial resize and preserve native alternate-screen handling in Antigravity sessions (#662, #665)
+- Fix: Preserve native alternate-screen handling in Pi session buffers (#666)
+- Feat: Add PR learning document derivation to =C-c a v= and adopt SVG-first rendered figure exports across Org guides (#658, #659)
+- Feat: Add read-only Verify context workflow to the Verify menu (=C-c a v=) (#656, #657)
+- Feat: Preserve visual artifacts and structured results in Org result summaries (#654, #655)
+- Doc: Add 2026 AI-assisted programming books to README (#650)
+
+** 2.02
+- Refactor: Unify MCP runtime path cleanup across backends and drop unused modern-protocol opt-out (#647)
+- Refactor: Route multiline test-runner and Git blame/log analysis prompts through the unified confirm-and-send flow (#646)
+- Refactor: Migrate MisTTY adapter to new public APIs (=mistty-send-string=, =mistty-add-user-map=) and attach side window before exec (#642, #643, #648)
+- Feat: Add architectural coherence preset and shared coherence guidance to refactoring discussions (=C-c a r=) (#645)
+- Feat: Add evidence-backed deployment verification to the Verify menu (=C-c a v=) (#630, #634)
+- Fix: Respect Evil states in MisTTY terminal overlay keymaps (#644)
+- Fix: Recover vterm keymap and output when copy-mode exit fails and prevent resize line-count desync (#637, #640)
+- Refactor: Reduce private MisTTY API usage for input dispatch and session keymaps (#641)
+- Fix: Stop vterm fullscreen TUI flicker and viewport jumps on keystrokes (#639)
+- Feat: Add experimental MisTTY terminal backend using the Alacritty module (#625)
+- Feat: Add evidence-backed repository improvement research to the Derive document menu (#638)
+- Feat: Derive a progressive repository learning document for readers with no prior knowledge (#633)
+- Chore: Default native CLI sessions to Ghostel; vterm and Eat remain selectable (#631, #632)
+- Feat: Copy a stable Org link to the current tab-bar tab, preserving navigation across renames and reordering (#604, #629)
+- Feat: Use dedicated minibuffer history for session labels (#628)
+- Chore: Refresh the apt package index before installing Emacs in melpazoid CI (#626)
+- Fix: Keep Ghostel output streaming during read-only selections (#620)
+- Perf: Fast-path Ghostel redraw hooks and disable bidi scanning and line numbers in session buffers by default (#619)
+
+** 2.01
+- Feat: Cycle scoped session dashboard (task, branch, project, all) from the Transient menu and session buffers (#618)
+- Feat: Default Pi Emacs MCP exposure to codemode and add compose and follow-up controls (#612)
+- Fix: Preserve manual AI session side window resizes, by luismbo (#617)
+- Feat: Isolate concurrent Antigravity MCP sessions via per-launch =--add-dir= directories and enable modern MCP protocol (#616)
+- Feat: Add native Goose CLI backend (#615)
+- Fix: Prevent Ghostel sessions from jumping to the top on non-identical full buffer rebuilds (#613)
+- Fix: Reset Eat program status on buffer reuse and harden OSC 7501 parser (#611)
+- Fix: Use OSC 7501 program status so switching sessions no longer triggers spurious "Response ready" notifications, by Silex (#610)
+- Fix: Sync stale file buffers with disk before MCP diagnostics and symbol queries (#591)
+- Feat: Optionally include task and editor context in PR reviews (#598, #608)
+- Fix: Allow Grill-me and follow-up suggestions to work together (#599, #607)
+- Feat: Add Open main repository (Dired) to worktree actions (=C-c a w=) (#605, #606)
+- Fix: Align optional Verify Org writeback with verdict-first result summary guidance (#592)
+- Fix: Fix prompt-suffix dynamic binding, terminal infra edge cases, and Ghostel/test compatibility (#597)
+- Refactor: Make the prompt suffix pipeline explicit before history persistence and dispatch (#601)
+- Feat: Preserve Analysis in Org read-only summaries and prompt to pick the summary section for nested prompts (#603)
+
+** 2.00
+- Feat: Migrate MCPs and plugins from another coding agent (#594, #596)
+- Fix: Renew idle MCP tokens on session interactions for long-running sessions (#595)
+- Feat: Auto-wire Emacs MCP tools for Pi via per-session extension file (#593)
+- Feat: Unify MCP tool result envelopes and cap unbounded outputs (#581)
+- Feat: Add MCP tool-call audit log (#580)
+- Fix: Fix Pi scrollback and native PTY output tracking in Ghostel sessions (#589)
+- Fix: Show minibuffer send/cancel guidance when Compose opens (#587, #588)
+- Feat: Make Send out PR evidence-backed and reviewable (#585)
+- Feat: Improve existing PR review with evidence-backed, low-noise findings and PR value assessment (#568, #583)
+- Fix: Add AI keyword, agent tags, timestamps, and foldable conclusion-first summaries to Org results (#543, #576, #586)
+- Fix: Keep Ghostel session buffer visible when the CLI exits with an error (#577)
+- Feat: A couple of emacs mcp tools (#571, #572, #573, #574)
 - Fix: session keybindings lost after Ghostel input-mode switches
 - Fix: Stop Ghostel sessions with image previews from jumping to the top while scrolled back, and keep evil =gg= / =G= working
 - Fix: Fix Claude prompt truncation, small CJK glyphs, and frozen output in Ghostel sessions
 - Fix: session dashboard navigation to preserve tab layouts
+- Feat: Derive evidence-first acceptance tests from original requirements (#565, #566)
+- Feat: Automatically collect code artifacts and preserve original evidence in opt-in Org task summaries (#559, #560)
+- Feat: Add deployment verification document generation to task and derive-document menus (#557)
+- Chore: Refresh Grill harness with latest upstream interaction rules (#562)
+- Feat: Discuss branch/PR requirement fit with evidence-first Verify, recording code identity and freshness (#541, #555)
+- Fix: Unify terminal prompt submission and record session state only after successful sends (#553)
+- Fix: Use a single workspace identity across worktree-bound task workflows (#552)
+- Chore: Unify complete prompt editing and the suffix/history send pipeline (#551)
+- Fix: Keep discussion and task prompts free of automatic execution instructions (#550)
+- Fix: Stop vterm sessions from flickering and jumping to the bottom (#549)
+- Fix: Unify Dired context selection and fix omitted or incorrect targets (#548)
+- Chore: Use Imenu as the @file#symbol completion source (#484)
 - Feat: Resume interrupted Org tasks with a referenced briefing saved in the task
   file for later Verify input, current Git facts and explicit unknowns; enrich
   handoffs with Git baselines, validation commands and the next concrete action
   (=C-c a K= / =H=).
+- Fix: Read the full task file via =@= reference and prioritize raw sources over generated context when resuming (#545, #546)
 - Fix: Sessions of two projects with the same directory name and branch no longer collide; the second one starts in its own buffer.
+- Feat: Add opt-in agent commit prompt toggle (#537)
 
 ** 1.99
 - Feat: Session dashboard shows time in state, uncommitted change size, and a summary of the last prompt; toggles at the bottom with C-c a Z

@@ -4,12 +4,13 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 ;;; Commentary:
-;; Badge every tab-bar tab that shows an AI session with the session's
+;; Badge session window tabs and AI tabs in the tab bar with the session's
 ;; state: idle, working, finished while hidden, or waiting for input.
 ;; Signals come from the terminal layer, so this works for every AI coding
 ;; CLI backend.  The session dashboard shows the same state.
 ;;
-;; Enable with (ai-code-session-attention-mode 1).
+;; Click the global counts to visit a session.  To hide both the counts
+;; and tab badges, use (ai-code-session-attention-mode -1).
 
 ;;; Code:
 
@@ -18,6 +19,8 @@
 (require 'ai-code-session)
 
 (defvar tab-bar-tab-name-format-functions)
+;;;###autoload
+(defvaralias 'ai-code-session-mode-line-mode 'ai-code-session-attention-mode)
 (defvar ai-code-session-attention-mode)
 
 (defgroup ai-code-session-attention nil
@@ -63,7 +66,7 @@ Symbols mark states that need the user; circles are ambient status.")
   (and (get-buffer-window-list buffer nil t) t))
 
 (defun ai-code-session-attention--set (session state)
-  "Record attention STATE for SESSION and redraw the tab bar."
+  "Record attention STATE for SESSION and update the displays."
   (ai-code-session-update-metadata
    (ai-code-session-buffer session)
    (append (list :attention state :attention-since (and state (float-time)))
@@ -71,12 +74,8 @@ Symbols mark states that need the user; circles are ambient status.")
   (ai-code-session-attention--redraw))
 
 (defun ai-code-session-attention--redraw ()
-  "Redraw the tab bar badges when `ai-code-session-attention-mode' is on.
-Without the mode nothing shows the state, and a global mode-line redraw
-can change mode-line heights, resizing terminal windows and making AI
-CLIs repaint their whole screen."
+  "Refresh enabled session displays after a state change."
   (when ai-code-session-attention-mode
-    ;; This also redraws the tab bar.
     (force-mode-line-update t)))
 
 (defun ai-code-session-attention-mark (buffer state)
@@ -109,14 +108,28 @@ on without working.  A visible session is left with no state."
 
 (defun ai-code-session-attention-set-working (buffer working)
   "Record whether the session in BUFFER is WORKING.
-The tab bar is redrawn only when the state changes."
+Redraw only when the displayed state changes."
   (when-let* ((session (ai-code-session-get buffer))
               ((not (eq (and working t)
                         (plist-get (ai-code-session-metadata session) :working)))))
     (ai-code-session-update-metadata
      buffer (list :working (and working t)
                   (if working :working-since :quiet-since) (float-time)))
-    (ai-code-session-attention--redraw)))
+    (unless (ai-code-session-attention--state session)
+      (ai-code-session-attention--redraw))))
+
+(defun ai-code-session-attention-note-program-state (buffer state)
+  "Update the session in BUFFER from the program's reported STATE.
+STATE is `working', `blocked', `error', `done' or `idle', as the program
+reports it through the terminal, or nil once the report is cleared.  A
+blocked or failed program waits for the user and working ends that wait.
+Any other state ends it too, even though the agent never went back to
+working: the question was answered or dismissed."
+  (ai-code-session-attention-set-working buffer (eq state 'working))
+  (pcase state
+    ((or 'blocked 'error) (ai-code-session-attention-mark buffer 'waiting))
+    ('working (ai-code-session-attention-clear buffer 'waiting))
+    (_ (ai-code-session-attention-resolve-waiting buffer))))
 
 (defun ai-code-session-attention--clear-visible (&optional _frame)
   "Clear attention for sessions now shown in a live window."
@@ -143,6 +156,13 @@ The tab bar is redrawn only when the state changes."
   "Return the propertized marker for attention STATE."
   (pcase-let ((`(,_ ,text ,face) (assq state ai-code-session-attention--markers)))
     (propertize text 'face face)))
+
+(defun ai-code-session-attention--session-marker (session)
+  "Return the badge for SESSION on its window tab."
+  (let ((marker (ai-code-session-attention--marker
+                 (ai-code-session-attention--display-state session))))
+    ;; Native tab-line formatting replaces the name's face.
+    (propertize marker 'ai-code-badge-face (get-text-property 0 'face marker))))
 
 (defun ai-code-session-attention--tab-has-buffer-p (tab buffer)
   "Return non-nil when TAB shows BUFFER."
@@ -173,31 +193,137 @@ The tab bar is redrawn only when the state changes."
       (concat (ai-code-session-attention--marker state) " " name)
     name))
 
-;;; Mode
+;;; Session navigation
+
+(defun ai-code-session-attention--ordered ()
+  "List running sessions by priority, oldest alert first within a group."
+  (cl-stable-sort
+   (cl-remove-if-not (lambda (s) (equal (ai-code-session--status s) "running"))
+                     (ai-code-session-list))
+   (lambda (a b)
+     (let ((left (ai-code-session-attention--display-state a))
+           (right (ai-code-session-attention--display-state b)))
+       (if (eq left right)
+           (< (or (plist-get (ai-code-session-metadata a) :attention-since) 0)
+              (or (plist-get (ai-code-session-metadata b) :attention-since) 0))
+         (< (ai-code-session-attention--rank left)
+            (ai-code-session-attention--rank right)))))))
+
+;;;###autoload
+(defun ai-code-session-jump-to-attention ()
+  "Visit the oldest waiting session, then the oldest unseen result."
+  (interactive)
+  (if-let* ((session (car (ai-code-session-attention--ordered)))
+            ((ai-code-session-attention--state session)))
+      (ai-code-session-visit session)
+    (message "No AI session needs attention")))
+
+(defun ai-code-session-attention--menu-item (session)
+  "Build a popup item for SESSION with its stable ID as the value."
+  (let* ((metadata (ai-code-session-metadata session))
+         (state (ai-code-session-attention--display-state session))
+         (label (ai-code-session-label session))
+         (id (ai-code-session-id session))
+         (backend (ai-code-session-dashboard--backend-label
+                   (ai-code-session-backend session)))
+         (project (ai-code-session-dashboard--repo-name session))
+         (branch (plist-get metadata :branch))
+         (age (ai-code-session-dashboard--since metadata))
+         (status (pcase state
+                   ('waiting "Needs input")
+                   ('done "Done unseen")
+                   ('working "Working")
+                   ('idle "Idle"))))
+    (cons (string-join
+           (delq nil
+                 (list (concat (ai-code-session-attention--marker state)
+                               " " status)
+                       (if (and project branch) (concat project " / " branch)
+                         (or project branch))
+                       (if label (format "%s [%s]" backend label) backend)
+                       (unless (string-empty-p age) age)
+                       id))
+           "  ·  ")
+          id)))
+
+(defun ai-code-session-attention-menu (event)
+  "Show sessions in priority order at mouse EVENT and visit the selection."
+  (interactive "e")
+  (let* ((items (mapcar #'ai-code-session-attention--menu-item
+                        (ai-code-session-attention--ordered)))
+         (id (x-popup-menu event (list "AI sessions" (cons "AI sessions" items)))))
+    (when id
+      (if-let* ((session (ai-code-session-get id))
+                ((equal (ai-code-session--status session) "running")))
+          (ai-code-session-visit session)
+        (message "That AI session has stopped")))))
+
+;;; Mode line
+
+(defvar ai-code-session-attention--mode-line-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mode-line down-mouse-1] #'ai-code-session-attention-menu)
+    map)
+  "Mouse bindings for the session counts.")
+
+(defun ai-code-session-attention--summary ()
+  "Return live session counts in menu order, or nil if none are running."
+  ;; Redisplay needs neither the activity sort nor a Git metadata refresh.
+  (when (> (hash-table-count ai-code-session--sessions) 0)
+    (let ((counts (make-vector (length ai-code-session-attention--markers) 0)))
+      (maphash
+       (lambda (_id session)
+         (when (equal (ai-code-session--status session) "running")
+           (let ((state (ai-code-session-attention--display-state session)))
+             (cl-incf (aref counts (ai-code-session-attention--rank state))))))
+       ai-code-session--sessions)
+      (when-let* ((parts
+                   (cl-loop for (state) in ai-code-session-attention--markers
+                            for count across counts
+                            when (> count 0)
+                            collect (concat (ai-code-session-attention--marker state)
+                                            (number-to-string count)))))
+        (propertize
+         (concat " AI: " (string-join parts " "))
+         'help-echo "? needs input, ✓ unseen, ◐ working, ○ idle. Click to choose a session"
+         'mouse-face 'mode-line-highlight
+         'keymap ai-code-session-attention--mode-line-map)))))
 
 ;;;###autoload
 (define-minor-mode ai-code-session-attention-mode
-  "Badge tab-bar tabs that show AI sessions with the session state.
-○ idle, ◐ working, ✓ finished while hidden, ? waiting for input.
-Showing a session clears ✓ and ?."
+  "Show session counts in the mode line and badges on session and frame tabs.
+Click the counts to choose a session.  The states are ? waiting for input,
+✓ finished while hidden, ◐ working and ○ idle.  Visiting clears ✓ and ?.
+This global mode is on by default and does not turn on the tab bar."
   :global t
+  :init-value t
   :group 'ai-code-session-attention
-  (if ai-code-session-attention-mode
-      (progn
-        (add-hook 'window-buffer-change-functions
-                  #'ai-code-session-attention--clear-visible)
-        ;; Load tab-bar first: adding to its unbound defcustom would
-        ;; replace the default formatters.
-        (when (and (require 'tab-bar nil t)
-                   (boundp 'tab-bar-tab-name-format-functions))
-          (add-hook 'tab-bar-tab-name-format-functions
-                    #'ai-code-session-attention--tab-name-format)))
-    (remove-hook 'window-buffer-change-functions
-                 #'ai-code-session-attention--clear-visible)
-    (when (boundp 'tab-bar-tab-name-format-functions)
-      (remove-hook 'tab-bar-tab-name-format-functions
-                   #'ai-code-session-attention--tab-name-format)))
+  (let ((entry '(:eval (ai-code-session-attention--summary))))
+    (if ai-code-session-attention-mode
+        (progn
+          (or global-mode-string (setq global-mode-string (list "")))
+          (add-to-list 'global-mode-string entry t)
+          (add-hook 'window-buffer-change-functions
+                    #'ai-code-session-attention--clear-visible)
+          ;; Load tab-bar before extending its default formatters.
+          (when (and (require 'tab-bar nil t)
+                     (boundp 'tab-bar-tab-name-format-functions))
+            (add-hook 'tab-bar-tab-name-format-functions
+                      #'ai-code-session-attention--tab-name-format)))
+      (setq global-mode-string (delete entry global-mode-string))
+      (remove-hook 'window-buffer-change-functions
+                   #'ai-code-session-attention--clear-visible)
+      (when (boundp 'tab-bar-tab-name-format-functions)
+        (remove-hook 'tab-bar-tab-name-format-functions
+                     #'ai-code-session-attention--tab-name-format))))
   (force-mode-line-update t))
+
+;; Keep existing init files working without a second mode variable.
+;;;###autoload
+(defalias 'ai-code-session-mode-line-mode #'ai-code-session-attention-mode)
+
+(when ai-code-session-attention-mode
+  (ai-code-session-attention-mode 1))
 
 (provide 'ai-code-session-attention)
 

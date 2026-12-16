@@ -107,6 +107,23 @@ ACCEPT-SUMMARY controls the answer to the generic Org summary question."
     (should (string-match-p "Ask ONE high-value question at a time" prompt))
     (should-not (string-match-p "After completing, append" prompt))))
 
+(ert-deftest ai-code-policy-test-coherence-suggestion-stays-a-discussion ()
+  "Coherence suggestions must not inherit mutation or writeback instructions."
+  (pcase-let ((`(,prompt ,questions)
+               (ai-code-policy-test--send
+                (lambda ()
+                  (cl-letf (((symbol-function 'completing-read)
+                             (lambda (&rest _) "Improve architectural coherence")))
+                    (let ((this-command 'ai-code-refactor-book-method))
+                      (ai-code--handle-ask-llm-suggestion
+                       '(:region-active nil :current-function "foo") t))))
+                t)))
+    (ai-code-policy-test--no-extras prompt)
+    (should-not questions)
+    (should (string-match-p "future change cost" prompt))
+    (should (string-match-p "do not edit code" prompt))
+    (should-not (string-match-p "After completing, append" prompt))))
+
 (ert-deftest ai-code-policy-test-context-workflows-keep-their-own-writes ()
   "Resume, both handoff loads, handoff dump, and checkpoint keep their contracts."
   (dolist (case (list (cons #'ai-code-task-resume "Append the briefing ONLY")

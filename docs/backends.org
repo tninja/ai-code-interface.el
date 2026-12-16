@@ -1,0 +1,205 @@
+* AI coding CLI backends
+
+[[file:../README.org][AI Code Interface]]
+
+Start with a working, authenticated CLI or configure an external Emacs package.
+For terminal selection and Windows support see [[file:../README.org][installation in the README]].
+
+** Backend configuration
+
+Use =C-c a s= to select a backend. This changes the start, switch, and send
+commands and, for CLI backends, the executable used by
+=ai-code-apply-prompt-on-current-file=.
+
+- =C-c a g= opens the agent configuration. =C-c a G= opens the repository's agent instructions.
+- =C-c a S= manages skills for the selected backend. If it has no installer, AI Code asks the CLI to follow the skills repository's README. The default suggestion is [[https://github.com/obra/superpowers][obra/superpowers]]. Review the source before proceeding.
+- =C-c a u= installs or upgrades the selected CLI. Customize =ai-code-backend-install-upgrade-commands= to override individual commands.
+
+  #+begin_src emacs-lisp
+  (setq ai-code-backend-install-upgrade-commands
+        '((claude-code :install "brew install --cask claude-code"
+                       :upgrade "brew upgrade --cask claude-code")
+          (pi :upgrade "npm install -g --ignore-scripts @earendil-works/pi-coding-agent")))
+  #+end_src
+
+  Use the backend keys from =ai-code-backends=. Omitted properties use the registered defaults. A missing CLI uses the effective =:install= command; an available CLI uses =:upgrade=, falling back to =:install= if necessary. Each command may be a shell string or an interactive function symbol. Explicit =nil= disables that property (a nil upgrade still falls back to install). Without overrides, existing behavior is unchanged.
+
+** Native backends
+
+- [[https://github.com/openai/codex][OpenAI Codex CLI]] ([[file:../ai-code-codex-cli.el][ai-code-codex-cli.el]])
+- [[https://pi.dev/][Pi]] ([[file:../ai-code-pi.el][ai-code-pi.el]])
+- [[https://antigravity.google/product/antigravity-cli][Antigravity CLI]] ([[file:../ai-code-antigravity-cli.el][ai-code-antigravity-cli.el]])
+- [[https://developer.meta.com/ai/products/muse-code][Muse Code]] ([[file:../ai-code-muse-cli.el][ai-code-muse-cli.el]])
+- [[https://opencode.ai/][Opencode]] ([[file:../ai-code-opencode.el][ai-code-opencode.el]])
+- [[https://github.com/anthropics/claude-code][Claude Code]] ([[file:../ai-code-claude-code.el][ai-code-claude-code.el]])
+  - Binds =Shift+Enter= and =Ctrl+Enter= inside Claude sessions to send Claude's
+    multiline input sequence.
+- [[https://docs.github.com/en/copilot/how-tos/use-copilot-agents/use-copilot-cli][GitHub Copilot CLI]] ([[file:../ai-code-github-copilot-cli.el][ai-code-github-copilot-cli.el]])
+  - Sets ~TERM_PROGRAM=vscode~ by default and binds =Shift+Enter= and =Ctrl+Enter=
+    inside Copilot sessions to emulate Copilot CLI's VS Code multiline setup.
+- [[https://github.com/google-gemini/gemini-cli][Gemini CLI]] ([[file:../ai-code-gemini-cli.el][ai-code-gemini-cli.el]])
+- [[https://kilo.ai/][Kilo]] ([[file:../ai-code-kilo.el][ai-code-kilo.el]])
+- [[https://grokcli.io/][Grok CLI]] ([[file:../ai-code-grok-cli.el][ai-code-grok-cli.el]])
+- [[https://github.com/aaif-goose/goose][Goose CLI]] ([[file:../ai-code-goose-cli.el][ai-code-goose-cli.el]])
+- [[https://docs.cursor.com/en/cli][Cursor CLI]] ([[file:../ai-code-cursor-cli.el][ai-code-cursor-cli.el]])
+- [[https://github.com/openinterpreter/openinterpreter][Open Interpreter CLI]] ([[file:../ai-code-open-interpreter-cli.el][ai-code-open-interpreter-cli.el]])
+- [[https://kiro.dev/cli/][Kiro CLI]] ([[file:../ai-code-kiro-cli.el][ai-code-kiro-cli.el]])
+- [[https://cnb.cool/codebuddy/codebuddy-code][CodeBuddy Code CLI]] ([[file:../ai-code-codebuddy-cli.el][ai-code-codebuddy-cli.el]])
+- [[https://aider.chat/][Aider CLI]] ([[file:../ai-code-aider-cli.el][ai-code-aider-cli.el]])
+
+** External backends
+
+Use =ai-code-backends= to customize these integrations.
+
+- [[https://eca.dev/][ECA (Editor Code Assistant)]] ([[file:../ai-code-eca.el][ai-code-eca.el]])
+- [[https://github.com/xenodium/agent-shell][agent-shell]] ([[file:../ai-code-agent-shell.el][ai-code-agent-shell.el]])
+- Claude Code IDE ([[https://github.com/manzaltu/claude-code-ide.el][claude-code-ide.el]])
+- Claude Code ([[https://github.com/stevemolitor/claude-code.el][claude-code.el]])
+
+- [[file:../ai-code-gptel-agent.el][GPTel Agent]]. Configure gptel and install gptel-agent. Select =gptel-agent= and start a session for the project before sending a prompt.
+
+** ECA (Editor Code Assistant) backend setup
+
+Install the [[https://eca.dev/][eca]] Emacs package, which provides the =eca=, =eca-session=, =eca-chat-open=,
+=eca-chat-send-prompt=, and =eca-chat--get-last-buffer= functions.
+Then select the backend in your config:
+#+begin_src emacs-lisp
+(ai-code-set-backend 'eca)
+#+end_src
+Note: =ai-code-apply-prompt-on-current-file= is CLI-pipe based and is not supported
+when =eca= is the active backend.
+
+** agent-shell backend setup
+
+Install [[https://github.com/xenodium/agent-shell][agent-shell]] and its dependency [[https://github.com/xenodium/acp.el][acp.el]], then configure one of the ACP agent providers in agent-shell (for example Codex, Gemini, Opencode, etc.).
+Select =agent-shell= via =ai-code-select-backend= (or =(ai-code-set-backend 'agent-shell)= in your config).
+Note: =ai-code-apply-prompt-on-current-file= is CLI-pipe based and is not supported when =agent-shell= is the active backend.
+
+** Pi setup
+
+Install Pi with =npm install -g --ignore-scripts @earendil-works/pi-coding-agent=,
+or use the installer documented at [[https://pi.dev/][pi.dev]].  Ensure the =pi=
+executable is on your PATH, authenticate with an API key or =/login=, and
+select the backend with =C-c a s= or =(ai-code-set-backend 'pi)=.  Customize
+=ai-code-pi-program= or =ai-code-pi-program-switches= to change the
+executable or startup flags.  Once selected, =C-c a a= starts Pi and
+=C-c a R= resumes a session.  Pi starts with =--tui-mode regular= so its
+transcript stays in the terminal's normal scrollback, where Emacs can
+scroll, search, and number it; Pi's default fullscreen mode draws on the
+alternate screen, leaving only the visible rows in the session buffer.
+Customize =ai-code-pi-tui-mode= to =fullscreen=, or to =nil= to keep Pi's
+own setting.  Customize =ai-code-pi-project-trust= to =approve= or
+=no-approve= if you want AI Code to pass =--approve= or =--no-approve=
+instead of using Pi's saved project-trust prompt.
+
+In Pi session buffers, Shift+Enter and Ctrl+Enter insert a newline,
+Alt+Enter (=M-<return>=) submits immediately when idle or queues a
+follow-up while Pi is busy, and Ctrl+Escape sends Escape to cancel the
+current operation.  From any project buffer or Pi session, run
+=M-x ai-code-pi-compose= to open Pi's external editor in an Emacs
+viewport (=ai-code-editor-viewport=) without =C-g= conflicting with
+=keyboard-quit= (leave =externalEditor= unset in
+=~/.pi/agent/settings.json= so Pi uses AI Code's =VISUAL=/=EDITOR=
+bridge).  Use =M-x ai-code-pi-send-follow-up= to queue a follow-up from
+Emacs (or customize =ai-code-pi-send-while-busy= to =followup= to make
+=ai-code-pi-send-command= queue follow-ups instead of steering), and
+=M-x ai-code-pi-slash-command= to send slash commands such as =/model=,
+=/thinking=, =/tree=, or =/compact=.
+
+*Recommended manual Gemini setup for Pi:* AI Code never overrides your Pi
+model or credentials automatically.  To use Gemini with Pi, export
+=GEMINI_API_KEY= (Google AI Studio) or configure Vertex AI
+(=GOOGLE_CLOUD_PROJECT=, =GOOGLE_CLOUD_LOCATION=, and Application Default
+Credentials), and optionally configure =~/.pi/agent/settings.json= so
+=Ctrl+P= cycles cleanly between Pro and Flash with Vertex-safe thinking
+levels (avoiding =minimal= on Vertex endpoints):
+
+#+begin_example
+{
+  "defaultProvider": "google",
+  "defaultModel": "gemini-3.1-pro-preview-customtools",
+  "defaultThinkingLevel": "high",
+  "enabledModels": [
+    "google/gemini-3.1-pro-preview-customtools:high",
+    "google/gemini-3-flash-preview:medium",
+    "google/gemini-2.5-pro:high"
+  ]
+}
+#+end_example
+
+** Grok CLI setup
+
+Install [[https://grokcli.io/][grok-cli]] and ensure the =grok= executable is on your PATH.
+Customize =ai-code-grok-cli-program= or =ai-code-grok-cli-program-switches= if you want to
+point at a different binary or pass additional flags (for example,
+selecting a profile). After that, select the backend through
+=ai-code-select-backend= or bind a helper in your config.
+
+** Goose CLI setup
+
+Install [[https://goose-docs.ai/docs/getting-started/installation/][Goose CLI]], ensure =goose= is on Emacs's PATH, and run
+=goose configure= in a terminal to configure a model provider.
+Select =goose= with =ai-code-select-backend= or =(ai-code-set-backend 'goose)=.
+Customize =ai-code-goose-cli-program= and =ai-code-goose-cli-program-switches=
+(options after =goose session=) as needed.  Resume uses =goose session --resume=
+to resume the latest session; with a prefix argument, supply =--session-id=
+followed by the ID or =--name= followed by the session name to choose explicitly.
+Shift+Enter and Ctrl+Enter insert a newline (Ctrl+J by default);
+customize =ai-code-goose-cli-multiline-input-sequence= if you change
+Goose's =GOOSE_CLI_NEWLINE_KEY=.  Multiline prompts use bracketed paste
+by default; if you customized =ai-code-backends-infra-use-paste-backends=,
+include ="goose"= in that list.
+See the [[https://goose-docs.ai/docs/guides/goose-cli-commands/][Goose CLI command reference]].
+
+** CodeBuddy Code CLI setup
+
+Install CodeBuddy Code CLI via npm: =npm install -g @tencent-ai/codebuddy-code=, or via Homebrew: =brew install Tencent-CodeBuddy/tap/codebuddy-code=.
+Ensure the =codebuddy= executable is on your PATH.
+Customize =ai-code-codebuddy-cli-program= or =ai-code-codebuddy-cli-program-switches= if you want to
+point at a different binary or pass additional flags. After that, select the backend through
+=ai-code-select-backend= or bind a helper in your config.
+To resume previous conversations, use =-c= flag (automatically handled by the resume command).
+
+** Antigravity CLI setup
+
+On macOS or Linux, download the [[https://antigravity.google/cli/install.sh][Antigravity installer]], review it, and run it with Bash.
+Ensure the =agy= executable is on your PATH.
+Customize =ai-code-antigravity-cli-program= or =ai-code-antigravity-cli-program-switches= if you want to
+point at a different binary or pass additional flags. After that, select the backend through
+=ai-code-select-backend= or bind a helper in your config.
+The resume command adds =--continue= automatically.
+Emacs MCP tools are wired automatically through a private per-session
+temporary config directory passed via =--add-dir= when this backend is
+enabled in =ai-code-mcp-agent-enabled-backends=.
+
+** Muse Code setup
+
+On macOS or Linux, download the [[https://dev.meta.ai/install.sh][Muse installer]], review it, and run it with Bash. Ensure the =muse=
+executable is available to Emacs through =PATH= and =exec-path=.
+Customize =ai-code-muse-cli-program= or
+=ai-code-muse-cli-program-switches= to use a different executable or pass
+additional startup flags. Select the backend with =ai-code-select-backend=.
+The resume command runs =muse resume=.
+
+** Open Interpreter CLI setup
+
+[[https://github.com/openinterpreter/openinterpreter][Open Interpreter CLI]] uses the Codex-compatible CLI interface. Review the [[https://www.openinterpreter.com/install][installer]] and run it with =sh=.
+Ensure the =interpreter= executable is on your PATH.
+Customize =ai-code-open-interpreter-cli-program= or =ai-code-open-interpreter-cli-program-switches= if needed.
+The backend config command opens =~/.openinterpreter/config.toml=.
+Then select the backend:
+#+begin_src emacs-lisp
+(ai-code-set-backend 'open-interpreter)
+#+end_src
+Resume runs =interpreter resume --last= to reopen the most recent session.
+How to setup [[https://www.openinterpreter.com/docs/terminal/kimi-k3?utm_source=github&utm_medium=referral&utm_campaign=readme&utm_content=kimi_k3_docs][Kimi K3 for Open Interpreter CLI]]
+
+You can add other backends by customizing =ai-code-backends=.
+
+** Add a new AI coding CLI backend
+
+- [[https://github.com/tninja/ai-code-interface.el/pull/2][This PR]] adds github-copilot-cli. It can be an example to add basic support for other AI coding CLI.
+
+To request a backend, [[https://github.com/tninja/ai-code-interface.el/issues][open an issue]] with its executable name. Include
+install, upgrade, and resume commands and the location of its configuration
+file if you know them.

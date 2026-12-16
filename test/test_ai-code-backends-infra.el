@@ -15,6 +15,9 @@
 (require 'ai-code-notifications)
 
 (defvar vterm-copy-mode-hook)
+(defvar vterm-copy-mode-remove-fake-newlines)
+(defvar vterm-mode-map)
+(defvar vterm--redraw-timer)
 (defvar vterm--term)
 (defvar vterm-shell)
 (defvar eat-term-name)
@@ -28,6 +31,23 @@
 (defconst test-ai-code-backends-infra-valid-uuid
   "123e4567-e89b-12d3-a456-426614174000"
   "UUID fixture used by resume command resolution tests.")
+
+(ert-deftest test-ai-code-backends-infra-default-terminal-is-ghostel ()
+  "The standard terminal selection should be Ghostel."
+  (let ((standard (eval (car (get 'ai-code-backends-infra-terminal-backend
+                                 'standard-value)) t)))
+    (should (eq standard 'ghostel))
+    (let ((ai-code-backends-infra-terminal-backend standard)
+          (called nil))
+      (cl-letf (((symbol-function 'ai-code-backends-infra-ghostel-ensure-backend)
+                 (lambda () (setq called t)))
+                ((symbol-function 'ai-code-backends-infra--sync-reflow-filter-advice)
+                 #'ignore))
+        (with-temp-buffer
+          (should (eq (ai-code-backends-infra--current-terminal-backend)
+                      'ghostel))
+          (ai-code-backends-infra--terminal-ensure-backend)
+          (should called))))))
 
 (ert-deftest test-ai-code-backends-infra-ghostel-session-preserves-argv-boundaries ()
   "Ghostel sessions should pass launch arguments to `ghostel-exec' verbatim."
@@ -318,12 +338,14 @@ the platform makes the literal path a symlink, such as /tmp on macOS."
     (should (eq (nth 3 seen) t))))
 
 (ert-deftest test-ai-code-backends-infra-start-cli-session-forwards-options ()
-  "Generic CLI startup should resolve and forward backend options."
+  "Generic CLI startup should forward backend options and defer prepare-launch."
   (let ((process-table (make-hash-table :test 'equal))
         (escape-fn (lambda () nil))
         (cleanup-fn (lambda () nil))
         (post-start-fn (lambda (_buffer _process _instance) nil))
-        captured)
+        (prepare-calls 0)
+        captured
+        captured-preparer)
     (cl-letf (((symbol-function 'ai-code-backends-infra--session-working-directory)
                (lambda (&optional _prompt-p) "/project/"))
               ((symbol-function 'ai-code-backends-infra--resolve-start-command)
@@ -336,7 +358,8 @@ the platform makes the literal path a symlink, such as /tmp on macOS."
                    :argv ("codex" "--quiet"))))
               ((symbol-function 'ai-code-backends-infra--toggle-or-create-session)
                (lambda (&rest args)
-                 (setq captured args))))
+                 (setq captured args
+                       captured-preparer ai-code-backends-infra--launch-preparer))))
       (ai-code-backends-infra--start-cli-session
        (list :program "codex"
              :switches '("--quiet")
@@ -348,6 +371,7 @@ the platform makes the literal path a symlink, such as /tmp on macOS."
              :escape-function escape-fn
              :prepare-launch
              (lambda (working-dir argv)
+               (cl-incf prepare-calls)
                (should (equal working-dir "/project/"))
                (should (equal argv '("codex" "--quiet")))
                (list :argv '("codex" "--quiet" "--mcp")
@@ -355,20 +379,165 @@ the platform makes the literal path a symlink, such as /tmp on macOS."
                      :cleanup-fn cleanup-fn
                      :post-start-fn post-start-fn)))
        'prefix-arg))
+    (should (zerop prepare-calls))
+    (should (functionp captured-preparer))
     (should (equal captured
                    (list "/project/"
                          nil
                          process-table
-                         '("codex" "--quiet" "--mcp")
+                         '("codex" "--quiet")
                          escape-fn
-                         cleanup-fn
+                         nil
                          nil
                          "codex"
                          'prefix-arg
-                         '("AI_CODE_MCP_BEARER_TOKEN=secret"
-                           "TERM_PROGRAM=vscode")
+                         '("TERM_PROGRAM=vscode")
                          "\r\n"
-                         post-start-fn)))))
+                         nil)))
+    (let ((prepared
+           (let ((ai-code-backends-infra--launch-preparer captured-preparer))
+             (ai-code-backends-infra--prepare-new-session-launch
+              "/project/"
+              '("codex" "--quiet")
+              '("TERM_PROGRAM=vscode")
+              nil
+              nil
+              (current-buffer)))))
+      (should (= 1 prepare-calls))
+      (should (equal (plist-get prepared :command) '("codex" "--quiet" "--mcp")))
+      (should (equal (plist-get prepared :env-vars)
+                     '("AI_CODE_MCP_BEARER_TOKEN=secret" "TERM_PROGRAM=vscode")))
+      (should (eq (plist-get prepared :cleanup-fn) cleanup-fn))
+      (should (eq (plist-get prepared :post-start-fn) post-start-fn)))))
+
+(ert-deftest test-ai-code-backends-infra-start-cli-session-skips-prepare-launch-on-reuse ()
+  "Reusing a live session should not invoke `:prepare-launch'."
+  (let* ((working-dir "/tmp/ai-code-reuse-skip-prepare/")
+         (buffer-name "*antigravity[ai-code-reuse-skip-prepare]*")
+         (buffer (get-buffer-create buffer-name))
+         (process-table (make-hash-table :test 'equal))
+         (process 'existing-process)
+         (prepare-calls 0)
+         (reused nil))
+    (unwind-protect
+        (progn
+          (puthash (cons (test-ai-code-backends-infra--session-dir working-dir)
+                         "default")
+                   process process-table)
+          (cl-letf (((symbol-function 'ai-code-backends-infra--session-working-directory)
+                     (lambda (&optional _prompt-p) working-dir))
+                    ((symbol-function 'ai-code-backends-infra--resolve-start-command)
+                     (lambda (&rest _args) '(:argv ("agy"))))
+                    ((symbol-function 'ai-code-backends-infra--resolve-session-target)
+                     (lambda (&rest _args)
+                       (list :instance-name "default"
+                             :buffer-name buffer-name
+                             :session-key
+                             (cons (test-ai-code-backends-infra--session-dir working-dir)
+                                   "default"))))
+                    ((symbol-function 'process-live-p)
+                     (lambda (candidate) (eq candidate process)))
+                    ((symbol-function 'ai-code-backends-infra--reuse-existing-session)
+                     (lambda (&rest _args) (setq reused t))))
+            (ai-code-backends-infra--start-cli-session
+             (list :program "agy"
+                   :label "Antigravity"
+                   :process-table process-table
+                   :session-prefix "antigravity"
+                   :prepare-launch
+                   (lambda (_dir _argv)
+                     (cl-incf prepare-calls)
+                     '(:argv ("agy" "--add-dir" "/tmp/unused"))))
+             nil))
+          (should reused)
+          (should (zerop prepare-calls)))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest test-ai-code-backends-infra-start-cli-session-runs-prepare-launch-on-create ()
+  "Creating a new session should invoke `:prepare-launch' and pass its metadata."
+  (let* ((working-dir "/tmp/ai-code-create-prepare/")
+         (process-table (make-hash-table :test 'equal))
+         (cleanup-fn (lambda () nil))
+         (post-start-fn (lambda (_buffer _process _instance) nil))
+         (prepare-calls 0)
+         captured)
+    (cl-letf (((symbol-function 'ai-code-backends-infra--session-working-directory)
+               (lambda (&optional _prompt-p) working-dir))
+              ((symbol-function 'ai-code-backends-infra--resolve-start-command)
+               (lambda (&rest _args) '(:argv ("agy"))))
+              ((symbol-function 'ai-code-backends-infra--resolve-session-target)
+               (lambda (&rest _args)
+                 (list :instance-name "default"
+                       :buffer-name "*antigravity[ai-code-create-prepare]*"
+                       :session-key
+                       (cons (test-ai-code-backends-infra--session-dir working-dir)
+                             "default"))))
+              ((symbol-function 'ai-code-backends-infra--create-new-session)
+               (lambda (&rest args)
+                 (setq captured args))))
+      (ai-code-backends-infra--start-cli-session
+       (list :program "agy"
+             :label "Antigravity"
+             :process-table process-table
+             :session-prefix "antigravity"
+             :env-vars '("EXTRA=1")
+             :prepare-launch
+             (lambda (dir argv)
+               (cl-incf prepare-calls)
+               (should (equal dir working-dir))
+               (should (equal argv '("agy")))
+               (list :argv '("agy" "--add-dir" "/tmp/agy-cfg")
+                     :env-vars '("AI_CODE_MCP_BEARER_TOKEN=secret")
+                     :cleanup-fn cleanup-fn
+                     :post-start-fn post-start-fn)))
+       nil))
+    (should (= 1 prepare-calls))
+    (should (equal (nth 2 captured) '("agy" "--add-dir" "/tmp/agy-cfg")))
+    (should (equal (nth 3 captured) '("AI_CODE_MCP_BEARER_TOKEN=secret" "EXTRA=1")))
+    (should (eq (nth 9 captured) cleanup-fn))
+    (should (eq (nth 11 captured) post-start-fn))))
+
+(ert-deftest test-ai-code-backends-infra-start-cli-session-composes-post-start-fns ()
+  "Deferred launch preparation should run its post-start hook before options."
+  (let* ((working-dir "/tmp/ai-code-compose-post-start/")
+         (process-table (make-hash-table :test 'equal))
+         (call-order nil)
+         captured-post-start)
+    (cl-letf (((symbol-function 'ai-code-backends-infra--session-working-directory)
+               (lambda (&optional _prompt-p) working-dir))
+              ((symbol-function 'ai-code-backends-infra--resolve-start-command)
+               (lambda (&rest _args) '(:argv ("pi"))))
+              ((symbol-function 'ai-code-backends-infra--resolve-session-target)
+               (lambda (&rest _args)
+                 (list :instance-name "default"
+                       :buffer-name "*pi[ai-code-compose-post-start]*"
+                       :session-key
+                       (cons (test-ai-code-backends-infra--session-dir working-dir)
+                             "default"))))
+              ((symbol-function 'ai-code-backends-infra--create-new-session)
+               (lambda (&rest args)
+                 (setq captured-post-start (nth 11 args)))))
+      (ai-code-backends-infra--start-cli-session
+       (list :program "pi"
+             :label "Pi"
+             :process-table process-table
+             :session-prefix "pi"
+             :post-start-fn
+             (lambda (buffer process instance)
+               (push (list 'options buffer process instance) call-order))
+             :prepare-launch
+             (lambda (_dir argv)
+               (list :argv argv
+                     :post-start-fn
+                     (lambda (buffer process instance)
+                       (push (list 'launch buffer process instance) call-order)))))
+       nil))
+    (should (functionp captured-post-start))
+    (funcall captured-post-start 'buf 'proc "default")
+    (should (equal (nreverse call-order)
+                   '((launch buf proc "default")
+                     (options buf proc "default"))))))
 
 (ert-deftest test-ai-code-backends-infra-start-cli-session-prompts-dir-after-args ()
   "Working directory prompting should happen after CLI args prompting.
@@ -565,6 +734,41 @@ The prefix argument should also force instance-name prompting."
       (when (file-directory-p root)
         (delete-directory root t)))))
 
+(ert-deftest test-ai-code-backends-infra-dim-sgr-extended-colors ()
+  "Treat palette indices and RGB components as data, even across state changes."
+  (should (equal (ai-code-backends-infra--normalize-dim-sgr
+                  "\e[48;2;22;39;0;2mtext" nil)
+                 '("\e[48;2;22;39;0;2;90mtext" . injected)))
+  (should (equal (ai-code-backends-infra--normalize-dim-sgr
+                  "\e[38;5;2mtext\e[22m" 'injected)
+                 '("\e[38;5;2mtext\e[22m" . explicit)))
+  (should (equal (ai-code-backends-infra--normalize-dim-sgr
+                  "\e[39;2mtext\e[22m" 'explicit)
+                 '("\e[39;2;90mtext\e[22;39m"))))
+
+(ert-deftest test-ai-code-backends-infra-dim-sgr-keeps-backend-state-separate ()
+  "Keep injected gray and explicit foregrounds independent across backends."
+  (with-temp-buffer
+    (should (equal (ai-code-backends-infra-ghostel--normalize-dim-sgr "\e[2m")
+                   "\e[2;90m"))
+    (should (equal (ai-code-backends-infra--vterm-normalize-dim-sgr "\e[31m")
+                   "\e[31m"))
+    (should (equal (ai-code-backends-infra-ghostel--normalize-dim-sgr nil) ""))
+    (should (equal (ai-code-backends-infra-ghostel--normalize-dim-sgr "\e[22m")
+                   "\e[22;39m"))
+    (should (equal (ai-code-backends-infra--vterm-normalize-dim-sgr "\e[2m")
+                   "\e[2m"))))
+
+(ert-deftest test-ai-code-backends-infra-dim-sgr-keeps-buffer-state-separate ()
+  "A fresh terminal buffer should never inherit an injected foreground."
+  (dolist (normalize '(ai-code-backends-infra-ghostel--normalize-dim-sgr
+                       ai-code-backends-infra--vterm-normalize-dim-sgr))
+    (with-temp-buffer
+      (should (equal (funcall normalize "\e[2m") "\e[2;90m"))
+      (with-temp-buffer
+        (should (equal (funcall normalize "\e[22m") "\e[22m")))
+      (should (equal (funcall normalize "\e[22m") "\e[22;39m")))))
+
 (ert-deftest test-ai-code-backends-infra-vterm-normalize-dim-sgr-uses-ansi-gray ()
   "SGR dim text without a foreground should use standard ANSI gray."
   (with-temp-buffer
@@ -710,6 +914,261 @@ The prefix argument should also force instance-name prompting."
         (should (= notification-count 1))
         (ai-code-backends-infra--check-response-complete (current-buffer))
         (should (= notification-count 1))))))
+
+(defmacro test-ai-code-backends-infra--with-busy-signal-session (visible &rest body)
+  "Run BODY in a temporary session buffer shown when VISIBLE is non-nil.
+Bind `notifications' to the list of notified backend names and `marked'
+to the attention states set, both most recent first."
+  (declare (indent 1))
+  `(let ((notifications nil)
+         (marked nil))
+     (cl-letf (((symbol-function 'ai-code-backends-infra--buffer-user-visible-p)
+                (lambda (_buffer) ,visible))
+               ((symbol-function 'ai-code-notifications-response-ready)
+                (lambda (&optional backend) (push backend notifications)))
+               ((symbol-function 'ai-code-session-attention-mark)
+                (lambda (_buffer state) (push state marked))))
+       (with-temp-buffer
+         (rename-buffer "*testbackend[test-dir]*" t)
+         ,@body))))
+
+(ert-deftest test-ai-code-backends-infra-busy-signal-ignores-repaint-output ()
+  "Once a session reports its busy state, a repaint is not a response.
+Regression test: a focus event made Claude Code repaint a hidden Ghostel
+session, and the idle timer then reported a finished response."
+  (test-ai-code-backends-infra--with-busy-signal-session nil
+    (let ((ai-code-backends-infra-idle-delay 0.05))
+      (ai-code-backends-infra-note-busy-state (current-buffer) t)
+      (ai-code-backends-infra-note-busy-state (current-buffer) nil)
+      (setq notifications nil marked nil)
+      (ai-code-backends-infra--note-meaningful-output)
+      (should-not ai-code-backends-infra--idle-timer)
+      (sleep-for 0.1)
+      (ai-code-backends-infra--check-response-complete (current-buffer))
+      (should-not notifications)
+      (should-not marked))))
+
+(ert-deftest test-ai-code-backends-infra-busy-signal-idle-notifies-once ()
+  "A hidden session going from busy to idle notifies once."
+  (test-ai-code-backends-infra--with-busy-signal-session nil
+    (ai-code-backends-infra-note-busy-state (current-buffer) t)
+    (should-not notifications)
+    (ai-code-backends-infra-note-busy-state (current-buffer) nil)
+    (should (equal notifications '("testbackend")))
+    (should (equal marked '(done)))
+    (ai-code-backends-infra-note-busy-state (current-buffer) nil)
+    (should (equal notifications '("testbackend")))
+    (ai-code-backends-infra-note-busy-state (current-buffer) t)
+    (ai-code-backends-infra-note-busy-state (current-buffer) nil)
+    (should (equal notifications '("testbackend" "testbackend")))))
+
+(ert-deftest test-ai-code-backends-infra-busy-signal-idle-visible-is-seen ()
+  "A visible session going from busy to idle is seen, not notified."
+  (test-ai-code-backends-infra--with-busy-signal-session t
+    (ai-code-backends-infra-note-busy-state (current-buffer) t)
+    (should-not ai-code-backends-infra--response-seen)
+    (ai-code-backends-infra-note-busy-state (current-buffer) nil)
+    (should ai-code-backends-infra--response-seen)
+    (should-not notifications)
+    (should-not marked)))
+
+(ert-deftest test-ai-code-backends-infra-busy-signal-idle-without-busy ()
+  "A first idle report completes nothing, but output no longer counts.
+Claude Code reports idle at startup; its startup screen is no response."
+  (test-ai-code-backends-infra--with-busy-signal-session nil
+    (let ((ai-code-backends-infra-idle-delay 60))
+      (ai-code-backends-infra--note-meaningful-output)
+      (let ((timer ai-code-backends-infra--idle-timer))
+        (should (timerp timer))
+        (ai-code-backends-infra-note-busy-state (current-buffer) nil)
+        (should-not ai-code-backends-infra--idle-timer)
+        (should-not (memq timer timer-list)))
+      (ai-code-backends-infra--note-meaningful-output)
+      (should-not ai-code-backends-infra--idle-timer)
+      (should-not notifications)
+      (should-not marked)
+      (should (eq ai-code-backends-infra--busy-signal 'idle)))))
+
+(ert-deftest test-ai-code-backends-infra-busy-signal-cancels-idle-timer ()
+  "A busy report replaces a pending idle check and marks the session working."
+  (let (working)
+    (cl-letf (((symbol-function 'ai-code-session-attention-set-working)
+               (lambda (_buffer value) (push value working))))
+      (with-temp-buffer
+        (let ((ai-code-backends-infra-idle-delay 60))
+          (ai-code-backends-infra--note-meaningful-output)
+          (let ((timer ai-code-backends-infra--idle-timer))
+            (should (timerp timer))
+            (ai-code-backends-infra-note-busy-state (current-buffer) t)
+            (should-not ai-code-backends-infra--idle-timer)
+            (should-not (memq timer timer-list))
+            (should (equal working '(t t)))))))))
+
+(defmacro test-ai-code-backends-infra--with-program-status-session (&rest body)
+  "Run BODY in a temporary buffer reading OSC 7501 output.
+Bind `states' to the program states noted for the session, `replies' to
+the strings sent to the process, and `feed' to a function sending its
+argument as output, all lists most recent first."
+  (declare (indent 0))
+  `(let ((states nil)
+         (replies nil))
+     (cl-letf (((symbol-function 'process-live-p) (lambda (_process) t))
+               ((symbol-function 'process-send-string)
+                (lambda (_process string) (push string replies)))
+               ((symbol-function 'ai-code-session-attention-note-program-state)
+                (lambda (buffer state)
+                  (should (eq buffer (current-buffer)))
+                  (push (list 'attention state) states)))
+               ((symbol-function 'ai-code-backends-infra-note-busy-state)
+                (lambda (buffer busy)
+                  (should (eq buffer (current-buffer)))
+                  (push (list 'busy busy) states))))
+       (with-temp-buffer
+         (let ((feed (lambda (output)
+                       (ai-code-backends-infra--note-program-status-output
+                        'fake-process output))))
+           ,@body)))))
+
+(ert-deftest test-ai-code-backends-infra-program-status-working-then-idle ()
+  "OSC 7501 working, then idle, reaches attention and busy state.
+BEL and ST both end a report; a repeated state is noted once."
+  (test-ai-code-backends-infra--with-program-status-session
+    (funcall feed "text\e]7501;state=working\aredraw")
+    (funcall feed "\e]7501;state=working:progress=40\e\\")
+    (funcall feed "\e]7501;state=done:app=codex\e\\\e]7501;state=idle\a")
+    (should (equal (nreverse states)
+                   '((attention working) (busy t)
+                     (attention done) (busy nil)
+                     (attention idle) (busy nil))))
+    (should-not replies)))
+
+(ert-deftest test-ai-code-backends-infra-program-status-one-chunk-turn ()
+  "A turn reported as working then done in one chunk still completes."
+  (test-ai-code-backends-infra--with-program-status-session
+    (funcall feed "\e]7501;state=working\a...\e]7501;state=done\a")
+    (should (equal (nreverse states)
+                   '((attention working) (busy t)
+                     (attention done) (busy nil))))))
+
+(ert-deftest test-ai-code-backends-infra-program-status-split-sequence ()
+  "A report split across output chunks is read once complete."
+  (test-ai-code-backends-infra--with-program-status-session
+    (funcall feed "output\e]75")
+    (should-not states)
+    (funcall feed "01;state=wor")
+    (should-not states)
+    (funcall feed "king\e")
+    (should-not states)
+    (funcall feed "\\more")
+    (should (equal states '((busy t) (attention working))))
+    (should (equal ai-code-backends-infra--program-status-pending ""))))
+
+(ert-deftest test-ai-code-backends-infra-program-status-answers-query ()
+  "The support query gets one reply, even when split across chunks."
+  (test-ai-code-backends-infra--with-program-status-session
+    (funcall feed "\e]7501;?\e\\\e[c")
+    (should (equal replies '("\e]7501;?\e\\")))
+    (funcall feed "\e]7501;")
+    (funcall feed "?\a")
+    (should (equal replies '("\e]7501;?\e\\" "\e]7501;?\e\\")))
+    (funcall feed "\e]7501;?:states=idle,working,done,blocked,error\e\\")
+    (should (equal replies '("\e]7501;?\e\\" "\e]7501;?\e\\")))
+    (should-not states)))
+
+(ert-deftest test-ai-code-backends-infra-program-status-blocked-child-wins ()
+  "A blocked child record wins over a working root, and clear removes it."
+  (test-ai-code-backends-infra--with-program-status-session
+    (funcall feed "\e]7501;state=working\a")
+    (funcall feed "\e]7501;state=blocked:id=tool/1:kind=permission\a")
+    (funcall feed "\e]7501;state=clear:id=tool\a")
+    (funcall feed "\e]7501;state=clear\a")
+    (should (equal (nreverse states)
+                   '((attention working) (busy t)
+                     (attention blocked) (busy nil)
+                     (attention working) (busy t)
+                     (attention nil) (busy nil))))
+    (should-not ai-code-backends-infra--program-status-records)))
+
+(ert-deftest test-ai-code-backends-infra-program-status-ignores-invalid ()
+  "Unknown states, invalid ids, oversized reports and cut-off sequences change nothing."
+  (test-ai-code-backends-infra--with-program-status-session
+    (funcall feed "\e]7501;state=thinking\a")
+    (funcall feed "\e]7501;state=working:id=bad id\a")
+    (funcall feed "\e]7501;state=working:id=bad\nid\a")
+    (funcall feed (concat "\e]7501;state=working:id="
+                          (mapconcat (lambda (_) (make-string 32 ?a))
+                                     (number-sequence 1 5) "/")
+                          "\a"))
+    (funcall feed "\e]7501;state=working\e[0m\a")
+    (funcall feed (concat "\e]7501;state=working:msg=" (make-string 5000 ?A) "\a"))
+    (should-not states)
+    (should-not ai-code-backends-infra--program-status-records)
+    (funcall feed (concat "\e]7501;msg=" (make-string 5000 ?A)))
+    (should (equal ai-code-backends-infra--program-status-pending ""))
+    (should-not states)))
+
+(ert-deftest test-ai-code-backends-infra-program-status-caps-records ()
+  "Retain at most `ai-code-backends-infra--program-status-max-records' entries while preserving root."
+  (test-ai-code-backends-infra--with-program-status-session
+    (let ((ai-code-backends-infra--program-status-max-records 4))
+      (dotimes (i 6)
+        (funcall feed (format "\e]7501;state=working:id=task-%d\a" i)))
+      (should (equal (mapcar #'car ai-code-backends-infra--program-status-records)
+                     '("task-5" "task-4" "task-3" "task-2")))))
+  ;; Evicting child records must not drop an active root record or flip tab-bar badge / notifications.
+  (let ((ai-code-session--sessions (make-hash-table :test 'equal))
+        (ai-code-backends-infra--program-status-max-records 4)
+        (notifications nil)
+        (buffer (get-buffer-create "*claude[test-root-cap]*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'process-live-p) (lambda (_process) t))
+                  ((symbol-function 'ai-code-backends-infra--buffer-user-visible-p)
+                   (lambda (_buffer) nil))
+                  ((symbol-function 'ai-code-notifications-response-ready)
+                   (lambda (&optional backend) (push backend notifications))))
+          (let ((session (ai-code-session-register
+                          :buffer buffer :backend 'claude :repo-root "/tmp/proj"
+                          :metadata '(:status "running"))))
+            (with-current-buffer buffer
+              (ai-code-backends-infra--note-program-status-output
+               'fake-process "\e]7501;state=working\a")
+              (should (eq (ai-code-session-attention--display-state session) 'working))
+              (dotimes (i 6)
+                (ai-code-backends-infra--note-program-status-output
+                 'fake-process (format "\e]7501;state=working:id=task-%d\a" i)))
+              (should (equal (mapcar #'car ai-code-backends-infra--program-status-records)
+                             '("task-5" "task-4" "task-3" "")))
+              (should (eq (ai-code-session-attention--display-state session) 'working))
+              (should-not notifications)
+              (ai-code-backends-infra--note-program-status-output
+               'fake-process "\e]7501;state=done\a")
+              (should (eq (ai-code-session-attention--display-state session) 'done))
+              (should (equal notifications '("claude"))))))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-notification-tracker-reads-program-status ()
+  "Vterm session output is read for OSC 7501 before vterm renders it."
+  (with-temp-buffer
+    (rename-buffer (generate-new-buffer-name "*codex[program-status]*"))
+    (let ((buffer (current-buffer))
+          events)
+      (cl-letf (((symbol-function 'process-buffer) (lambda (_process) buffer))
+                ((symbol-function 'ai-code-backends-infra--note-program-status-output)
+                 (lambda (process output)
+                   (should (eq (current-buffer) buffer))
+                   (push (list 'status process output) events)))
+                ((symbol-function 'ai-code-backends-infra--note-meaningful-output)
+                 #'ignore)
+                ((symbol-function 'ai-code-session-link--schedule-linkify-recent-output)
+                 #'ignore))
+        (ai-code-backends-infra--vterm-notification-tracker
+         (lambda (_process input) (push (list 'render input) events))
+         'fake-process
+         "\e]7501;?\a\e[c")
+        (should (equal (nreverse events)
+                       '((status fake-process "\e]7501;?\a\e[c")
+                         (render "\e]7501;?\a\e[c"))))))))
 
 (ert-deftest test-ai-code-backends-infra-response-hidden-marks-attention-done ()
   "A response that completes while hidden marks the session as done."
@@ -900,6 +1359,8 @@ The prefix argument should also force instance-name prompting."
                 ((symbol-function 'window-resizable)
                  (lambda (_window delta &rest _args) delta))
                 ((symbol-function 'window-preserve-size) #'ignore)
+                ((symbol-function 'ai-code-backends-infra--record-side-window-size)
+                 #'ignore)
                 ((symbol-function 'window-resize)
                  (lambda (window delta horizontal &optional _ignore)
                    (setq resize-call (list window delta horizontal)))))
@@ -1278,6 +1739,96 @@ The prefix argument should also force instance-name prompting."
           (should-not strip-called)
           (should-not note-called)
           (should-not linkify-called))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest test-ai-code-backends-infra-create-terminal-session-eat-filter-reads-program-status ()
+  "Eat filter wrapper reads OSC 7501 before eat renders the output."
+  (let* ((buffer-name "*test-ai-code-eat-program-status*")
+         (buffer (get-buffer-create buffer-name))
+         (ai-code-backends-infra-terminal-backend 'eat)
+         (wrapped-filter nil)
+         (events nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'ai-code-backends-infra--terminal-ensure-backend)
+                   #'ignore)
+                  ((symbol-function 'eat-mode) #'ignore)
+                  ((symbol-function 'eat-exec) #'ignore)
+                  ((symbol-function 'get-buffer-process)
+                   (lambda (_buffer) 'eat-proc))
+                  ((symbol-function 'process-filter)
+                   (lambda (_process)
+                     (lambda (_process output) (push (list 'render output) events))))
+                  ((symbol-function 'set-process-filter)
+                   (lambda (_process filter) (setq wrapped-filter filter)))
+                  ((symbol-function 'ai-code-backends-infra--note-program-status-output)
+                   (lambda (process output)
+                     (should (eq (current-buffer) buffer))
+                     (push (list 'status process output) events)))
+                  ((symbol-function 'ai-code-backends-infra--note-meaningful-output)
+                   #'ignore)
+                  ((symbol-function 'ai-code-session-link--linkify-recent-output)
+                   #'ignore))
+          (ai-code-backends-infra--create-terminal-session
+           buffer-name default-directory "echo hi" nil)
+          (funcall wrapped-filter 'eat-proc "\e]7501;?\a\e[c")
+          (should (equal (nreverse events)
+                         '((status eat-proc "\e]7501;?\a\e[c")
+                           (render "\e]7501;?\a\e[c")))))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest test-ai-code-backends-infra-eat-create-session-resets-program-status-state ()
+  "Reusing an Eat buffer clears stale OSC 7501 and busy state from earlier runs."
+  (let* ((buffer-name "*claude[test-eat-reuse-reset]*")
+         (buffer (get-buffer-create buffer-name))
+         (wrapped-filter nil)
+         (notifications nil)
+         (attention-calls nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'eat-mode) #'ignore)
+                  ((symbol-function 'eat-exec) #'ignore)
+                  ((symbol-function 'get-buffer-process)
+                   (lambda (_buffer) 'eat-proc))
+                  ((symbol-function 'process-live-p) (lambda (_process) t))
+                  ((symbol-function 'process-filter)
+                   (lambda (_process) #'ignore))
+                  ((symbol-function 'set-process-filter)
+                   (lambda (_process filter) (setq wrapped-filter filter)))
+                  ((symbol-function 'ai-code-backends-infra--buffer-user-visible-p)
+                   (lambda (_buffer) nil))
+                  ((symbol-function 'ai-code-notifications-response-ready)
+                   (lambda (&optional backend) (push backend notifications)))
+                  ((symbol-function 'ai-code-session-attention-note-program-state)
+                   (lambda (_buffer state) (push state attention-calls)))
+                  ((symbol-function 'ai-code-session-link--linkify-recent-output)
+                   #'ignore))
+          (with-current-buffer buffer
+            (setq-local major-mode 'eat-mode))
+          (ai-code-backends-infra-eat-create-session
+           buffer-name default-directory '("claude") nil)
+          (funcall wrapped-filter 'eat-proc "\e]7501;state=working\a")
+          (funcall wrapped-filter 'eat-proc "\e]7501;state=blocked:id=tool/1\a")
+          (funcall wrapped-filter 'eat-proc "\e]7501;state=wor")
+          (with-current-buffer buffer
+            ;; Simulate a crash while busy with stale blocked child + pending tail.
+            (setq ai-code-backends-infra--busy-signal 'busy))
+          (setq notifications nil
+                attention-calls nil)
+          ;; Reuse the same Eat buffer for a new process.
+          (ai-code-backends-infra-eat-create-session
+           buffer-name default-directory '("claude") nil)
+          (with-current-buffer buffer
+            (should-not ai-code-backends-infra--busy-signal)
+            (should-not ai-code-backends-infra--program-status-records)
+            (should (equal ai-code-backends-infra--program-status-pending "")))
+          ;; Startup idle does not notify spuriously; working -> done works cleanly.
+          (funcall wrapped-filter 'eat-proc "\e]7501;state=idle\a")
+          (should-not notifications)
+          (funcall wrapped-filter 'eat-proc "\e]7501;state=working\a")
+          (funcall wrapped-filter 'eat-proc "\e]7501;state=done\a")
+          (should (equal (nreverse attention-calls) '(idle working done)))
+          (should (equal notifications '("claude"))))
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
 
@@ -1725,10 +2276,15 @@ The prefix argument should also force instance-name prompting."
   "Ghostel startup should raise a clear error when `ghostel-exec' is unavailable."
   (let* ((buffer-name "*test-ai-code-ghostel-missing-exec*")
          (buffer (get-buffer-create buffer-name))
-         (ai-code-backends-infra-terminal-backend 'ghostel))
+         (ai-code-backends-infra-terminal-backend 'ghostel)
+         (orig-fboundp (symbol-function 'fboundp)))
     (unwind-protect
         (cl-letf (((symbol-function 'ai-code-backends-infra--terminal-ensure-backend)
-                   (lambda () nil)))
+                   (lambda () nil))
+                  ((symbol-function 'fboundp)
+                   (lambda (symbol)
+                     (and (not (eq symbol 'ghostel-exec))
+                          (funcall orig-fboundp symbol)))))
           (should-error
            (ai-code-backends-infra--create-terminal-session
             buffer-name
@@ -2419,6 +2975,27 @@ The prefix argument should also force instance-name prompting."
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
 
+(ert-deftest test-ai-code-backends-infra-reopening-session-preserves-task ()
+  "Opening an existing session from a different task is not a reassignment."
+  (let* ((root temporary-file-directory)
+         (old (expand-file-name ".ai.code.files/old.org" root))
+         (new (expand-file-name ".ai.code.files/new.org" root))
+         (buffer (generate-new-buffer " *reopen-session-task*"))
+         (ai-code-session--sessions (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (ai-code-backends-infra--sync-session-registry buffer root "codex" old)
+          (cl-letf (((symbol-function 'get-buffer-window) (lambda (&rest _) nil))
+                    ((symbol-function 'ai-code-backends-infra--set-session-directory) #'ignore)
+                    ((symbol-function 'ai-code-backends-infra--configure-session-buffer) #'ignore)
+                    ((symbol-function 'ai-code-backends-infra--remember-session-buffer) #'ignore)
+                    ((symbol-function 'ai-code-backends-infra--display-buffer-in-side-window) #'ignore))
+            (ai-code-backends-infra--reuse-session-window buffer root "codex" nil new)
+            (should (equal (ai-code-session-task-file (ai-code-session-get buffer)) old))
+            (with-current-buffer buffer
+              (should (equal ai-code-backends-infra--session-task-file old)))))
+      (kill-buffer buffer))))
+
 (ert-deftest test-ai-code-backends-infra-resolve-session-target-prefers-explicit-instance ()
   "Explicit INSTANCE-NAME should bypass prompting and produce stable target info."
   (let* ((working-dir "/tmp/ai-code-session-target/")
@@ -2639,7 +3216,7 @@ The prefix argument should also force instance-name prompting."
                    nil))))
       (when (buffer-live-p existing-buffer)
         (kill-buffer existing-buffer)))
-    (should (equal seen-prompt "Instance name (existing: default): "))
+    (should (string-match-p "existing: default" seen-prompt))
     (should-not seen-initial-input)
     (should-not seen-default)
     (should (equal (plist-get context :instance-name) "manual-session"))
@@ -2685,6 +3262,97 @@ The prefix argument should also force instance-name prompting."
     (should (equal (plist-get context :instance-name) "feat/source-session"))
     (should (equal (plist-get context :buffer-name)
                    "*codex[ai-code-session-target:feat/source-session]*"))))
+
+(ert-deftest test-ai-code-backends-infra-new-backend-confirms-workspace-label ()
+  "The first instance of a different backend must explicitly confirm its name."
+  (let* ((root (test-ai-code-backends-infra--session-dir "/tmp/ai-code-cross-label/"))
+         (other (generate-new-buffer "*claude[ai-code-cross-label:review]*"))
+         (ai-code-session--sessions (make-hash-table :test 'equal))
+         (prompts nil)
+         (confirmations nil))
+    (unwind-protect
+        (progn
+          (ai-code-session-register :buffer other :backend "claude" :repo-root root)
+          (cl-letf (((symbol-function 'get-buffer-process)
+                     (lambda (buffer) (and (eq buffer other) 'mock-process)))
+                    ((symbol-function 'process-live-p) (lambda (proc) (eq proc 'mock-process)))
+                    ((symbol-function 'magit-get-current-branch) (lambda () "review"))
+                    ((symbol-function 'read-string)
+                     (lambda (prompt &rest _)
+                       (push prompt prompts) "review"))
+                    ((symbol-function 'y-or-n-p)
+                     (lambda (prompt) (push prompt confirmations) t)))
+            (let ((target (ai-code-backends-infra--resolve-session-target
+                           root nil "codex" nil nil)))
+              (should (equal (plist-get target :instance-name) "review"))
+              (should (= 1 (length prompts)))
+              (should (string-match-p "claude:review" (car prompts)))
+              (should (= 1 (length confirmations)))
+              (should (string-match-p "claude" (car confirmations))))
+            ;; Explicit labels are already supplied by the caller, including
+            ;; calls that restore a particular existing session.
+            (ai-code-backends-infra--resolve-session-target
+             root nil "codex" "review" nil)
+            (should (= 1 (length prompts)))
+            (should (= 1 (length confirmations)))))
+      (kill-buffer other))))
+
+(ert-deftest test-ai-code-backends-infra-instance-name-dedicated-history ()
+  "Session label prompts should use their own minibuffer history."
+  (let ((ai-code-session-label-history '("previous-label"))
+        (ai-code-cli-args-history '("--resume"))
+        (minibuffer-history '("unrelated-input")))
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (_prompt &optional initial-input history default-value &rest _)
+                 (should (eq history 'ai-code-session-label-history))
+                 (should (equal (symbol-value history) '("previous-label")))
+                 (should (equal initial-input "branch-label"))
+                 (should (equal default-value "branch-label"))
+                 "previous-label")))
+      (should (equal (ai-code-backends-infra--prompt-for-instance-name
+                      '("active-label") nil "branch-label")
+                     "previous-label")))
+    (should (equal ai-code-cli-args-history '("--resume")))
+    (should (equal minibuffer-history '("unrelated-input")))))
+
+(ert-deftest test-ai-code-backends-infra-cross-label-decline-and-same-backend-conflict ()
+  "Declining cross-backend reuse and same-backend conflicts reprompt."
+  (let ((inputs '("review" "taken" "implementation"))
+        (confirmations 0))
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (&rest _) (pop inputs)))
+              ((symbol-function 'y-or-n-p)
+               (lambda (&rest _) (cl-incf confirmations) nil))
+              ((symbol-function 'sit-for) #'ignore))
+      (should (equal (ai-code-backends-infra--prompt-for-instance-name
+                      '("taken") nil "review" '(("review" . "claude")))
+                     "implementation"))
+      (should (= 1 confirmations))
+      (should-not inputs))))
+
+(ert-deftest test-ai-code-backends-infra-other-labels-ignore-other-workspaces-and-stopped ()
+  "Only active registered sessions in the same canonical workspace count."
+  (let* ((root (test-ai-code-backends-infra--session-dir "/tmp/ai-code-label-scope/"))
+         (buffers (mapcar #'generate-new-buffer
+                          '("*claude[ai-code-label-scope:active]*"
+                            "*claude[ai-code-label-other:foreign]*"
+                            "*gemini[ai-code-label-scope:stopped]*"
+                            "*codex[ai-code-label-scope:own]*")))
+         (ai-code-session--sessions (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (cl-loop for buffer in buffers
+                   for backend in '("claude" "claude" "gemini" "codex")
+                   for directory in (list root "/tmp/ai-code-label-other/" root root)
+                   do (ai-code-session-register :buffer buffer :backend backend
+                                                :repo-root directory))
+          (cl-letf (((symbol-function 'get-buffer-process)
+                     (lambda (buffer) (unless (eq buffer (nth 2 buffers)) 'live)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (proc) (eq proc 'live))))
+            (should (equal (ai-code-backends-infra--other-backend-labels "codex" root)
+                           '(("active" . "claude"))))))
+      (mapc #'kill-buffer buffers))))
 
 (ert-deftest test-ai-code-backends-infra-resolve-session-target-first-session-uses-branch ()
   "First session should use the current branch as its instance name."
@@ -3070,13 +3738,13 @@ The prefix argument should also force instance-name prompting."
         (when (buffer-live-p buf)
           (kill-buffer buf))))))
 
-(ert-deftest test-readme-dependencies-mention-ghostel-as-backend-option ()
-  "README should list Ghostel in the native terminal backend dependency note."
+(ert-deftest test-readme-dependencies-mention-ghostel-as-default-backend ()
+  "README should identify Ghostel as the default native terminal backend."
   (with-temp-buffer
     (insert-file-contents
      (expand-file-name "README.org" default-directory))
     (should (re-search-forward
-             "One of vterm (default), eat, or .*ghostel.* needs to be installed"
+             "One of .*ghostel.* (default), vterm, eat.* needs to be installed"
              nil
              t))))
 
@@ -3831,6 +4499,68 @@ navigation mode."
   (should-not (ai-code-backends-infra--vterm-window-scrolled-away-p nil))
   (should-not (ai-code-backends-infra--vterm-window-scrolled-away-p 'fake-window)))
 
+(ert-deftest test-ai-code-backends-infra-vterm-window-scrolled-away-p-ignores-trailing-newline ()
+  "A window showing every terminal row is not scrolled away.
+vterm ends every row, the last one included, with a newline, so
+`point-max' sits on an empty line below the last row.  When the
+terminal fills the window exactly, as with fullscreen TUIs in a text
+terminal frame, that empty line is off-screen even though the window
+still follows live output (issue #636).  Batch Emacs cannot compute
+real visibility, so the window is modelled as showing everything up to
+VISIBLE-END."
+  (with-temp-buffer
+    (insert "row 0\nrow 1\nrow 2\n")
+    (let* ((window (selected-window))
+           (last-row-end (1- (point-max)))
+           (visible-end last-row-end))
+      (cl-letf (((symbol-function 'pos-visible-in-window-p)
+                 (lambda (pos _window _partially) (<= pos visible-end))))
+        (should-not (ai-code-backends-infra--vterm-window-scrolled-away-p
+                     window))
+        ;; Rows below the window still mean the user scrolled away.
+        (setq visible-end (- last-row-end 6))
+        (should (ai-code-backends-infra--vterm-window-scrolled-away-p
+                 window))))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-window-scrolled-away-p-allows-point-max-viewport ()
+  "A window starting at `point-max' must not be frozen as scrolled away.
+When `window-start' reaches `point-max', `(1- (point-max))' is above the
+top of the window so `pos-visible-in-window-p' returns nil for it while
+returning non-nil for `point-max'.  Treating that state as scrolled away
+traps the viewport at `point-max' forever (issue #662)."
+  (with-temp-buffer
+    (insert "row 0\nrow 1\nrow 2\n")
+    (let ((window (selected-window))
+          (end (point-max)))
+      (cl-letf (((symbol-function 'pos-visible-in-window-p)
+                 (lambda (pos _window _partially) (= pos end))))
+        (should-not (ai-code-backends-infra--vterm-window-scrolled-away-p
+                     window))))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-render-preserving-view-anchors-full-rewrite ()
+  "Rewriting buffer content at `window-start' must not push it to `point-max'.
+When vterm deletes and re-inserts all rows from `point-min', an advancing
+marker would catapult `window-start' to `point-max' (issue #662)."
+  (let ((buffer (generate-new-buffer " *ai-code-vterm-rewrite-anchor*")))
+    (unwind-protect
+        (save-window-excursion
+          (switch-to-buffer buffer)
+          (with-current-buffer buffer
+            (setq-local vterm-copy-mode t)
+            (insert "row 0\nrow 1\nrow 2\n")
+            (set-window-start (selected-window) (point-min))
+            (set-window-point (selected-window) (point-min))
+            (goto-char (point-min))
+            (ai-code-backends-infra--vterm-render-preserving-copy-mode-view
+             (lambda ()
+               (delete-region (point-min) (point-max))
+               (insert "new 0\nnew 1\nnew 2\n")))
+            (should (= (window-start) (point-min)))
+            (should (= (window-point) (point-min)))
+            (should (= (point) (point-min)))))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
 (ert-deftest test-ai-code-backends-infra-vterm-frozen-windows-freezes-all-in-copy-mode ()
   "`vterm-copy-mode' freezes every window, even one showing the buffer end."
   (let ((buffer (generate-new-buffer " *ai-code-vterm-frozen-copy-mode*")))
@@ -4028,6 +4758,107 @@ navigation mode."
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
 
+(ert-deftest test-ai-code-backends-infra-vterm-preserve-viewport-on-resize-skips-initial-sync ()
+  "The initial post-creation resize should not freeze a new session viewport.
+New vterm buffers start at the invoking window's height; shrinking into a
+shorter bottom or top side window must let `vterm--set-size' position the
+initial viewport cleanly, while subsequent resizes still freeze scrolled-away
+windows (issue #662)."
+  (let* ((buffer (generate-new-buffer "*testantigravity[initial-resize]*"))
+         (process (make-pipe-process :name "ai-code-initial-resize-test"
+                                     :buffer buffer :noquery t))
+         (window-adjust-process-window-size-function
+          (lambda (_process _windows) '(100 . 33))))
+    (unwind-protect
+        (save-window-excursion
+          (switch-to-buffer buffer)
+          (with-current-buffer buffer
+            (setq-local vterm-copy-mode nil)
+            (setq-local ai-code-backends-infra--vterm-initial-sync-pending t)
+            (dotimes (line 80)
+              (insert (format "line %02d\n" line)))
+            (goto-char (point-min))
+            (set-window-start (selected-window) (point-min))
+            (set-window-point (selected-window) (point-max))
+            (cl-letf (((symbol-function
+                        'ai-code-backends-infra--vterm-window-scrolled-away-p)
+                       (lambda (_window) t)))
+              ;; Initial sync should let the resize position the viewport.
+              (should
+               (equal
+                (ai-code-backends-infra--vterm-preserve-viewport-on-resize
+                 (lambda (_process _windows)
+                   (goto-char (point-min))
+                   (forward-line 5)
+                   (set-window-start (selected-window) (point))
+                   (set-window-point (selected-window) (point))
+                   '(100 . 33))
+                 process (list (selected-window)))
+                '(100 . 33)))
+              (should-not ai-code-backends-infra--vterm-initial-sync-pending)
+              (let ((settled-start (window-start)))
+                ;; Subsequent resizes must still freeze a scrolled-away window.
+                (setq window-adjust-process-window-size-function
+                      (lambda (_process _windows) '(100 . 20)))
+                (should
+                 (equal
+                  (ai-code-backends-infra--vterm-preserve-viewport-on-resize
+                   (lambda (_process _windows)
+                     (goto-char (point-max))
+                     (set-window-start (selected-window) (point-max))
+                     (set-window-point (selected-window) (point-max))
+                     '(100 . 20))
+                   process (list (selected-window)))
+                  '(100 . 20)))
+                (should (= (window-start) settled-start))))))
+      (delete-process process)
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest test-ai-code-backends-infra-start-cli-session-runs-buffer-init-before-sleep ()
+  "`:buffer-init-fn' should run right after terminal creation, before startup delay."
+  (let* ((working-dir "/tmp/ai-code-buffer-init/")
+         (process-table (make-hash-table :test 'equal))
+         (buffer (generate-new-buffer "*antigravity[ai-code-buffer-init]*"))
+         (process (make-pipe-process :name "ai-code-buffer-init-test"
+                                     :buffer buffer :noquery t))
+         (events nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'ai-code-backends-infra--session-working-directory)
+                   (lambda (&optional _prompt-p) working-dir))
+                  ((symbol-function 'ai-code-backends-infra--resolve-start-command)
+                   (lambda (&rest _args) '(:argv ("agy"))))
+                  ((symbol-function 'ai-code-backends-infra--resolve-session-target)
+                   (lambda (&rest _args)
+                     (list :instance-name "default"
+                           :buffer-name (buffer-name buffer)
+                           :session-key
+                           (cons (test-ai-code-backends-infra--session-dir working-dir)
+                                 "default"))))
+                  ((symbol-function 'ai-code-backends-infra--create-terminal-session)
+                   (lambda (&rest _args)
+                     (push :create events)
+                     (cons buffer process)))
+                  ((symbol-function 'sleep-for)
+                   (lambda (&rest _args) (push :sleep events)))
+                  ((symbol-function 'ai-code-backends-infra--finalize-started-session)
+                   (lambda (&rest _args) (push :finalize events))))
+          (ai-code-backends-infra--start-cli-session
+           (list :program "agy"
+                 :label "Antigravity"
+                 :process-table process-table
+                 :session-prefix "antigravity"
+                 :buffer-init-fn
+                 (lambda (buf)
+                   (should (eq buf buffer))
+                   (push :buffer-init events)))
+           nil)
+          (should (equal (nreverse events)
+                         '(:create :buffer-init :sleep :finalize))))
+      (delete-process process)
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
 (ert-deftest test-ai-code-backends-infra-vterm-preserve-viewport-on-resize-passes-through-other-buffers ()
   "Non-session buffers resize without viewport preservation."
   (let* ((buffer (generate-new-buffer " *ai-code-vterm-plain-resize*"))
@@ -4096,6 +4927,48 @@ line; resizing for that sends SIGWINCH and the CLI repaints its screen."
                     '(80 . 58) nil)
                    '(t (80 . 58) (80 . 58))))))
 
+(ert-deftest test-ai-code-backends-infra-vterm-resize-applies-tab-line-height-change ()
+  "One-row height changes caused by tab-line visibility changes must resize vterm."
+  (let* ((buffer (generate-new-buffer "*testclaude[resize-tab-line]*"))
+         (process (make-pipe-process :name "ai-code-resize-tab-line-test"
+                                     :buffer buffer :noquery t))
+         (ai-code-backends-infra-prevent-reflow-glitch t)
+         (wanted '(80 . 20))
+         (window-adjust-process-window-size-function
+          (lambda (_process _windows) wanted))
+         (resizes nil))
+    (unwind-protect
+        (with-current-buffer buffer
+          ;; Initial sync without tab-line (20 rows).
+          (setq-local tab-line-mode nil)
+          (should (equal (ai-code-backends-infra--vterm-preserve-viewport-on-resize
+                          (lambda (_process _windows) (push wanted resizes) wanted)
+                          process nil)
+                         '(80 . 20)))
+          ;; Enabling tab-line reduces height by 1 row: must resize.
+          (setq-local tab-line-mode t)
+          (setq wanted '(80 . 19))
+          (should (equal (ai-code-backends-infra--vterm-preserve-viewport-on-resize
+                          (lambda (_process _windows) (push wanted resizes) wanted)
+                          process nil)
+                         '(80 . 19)))
+          ;; Transient 1-row jitter while tab-line stays on is still suppressed.
+          (setq wanted '(80 . 18))
+          (should-not (ai-code-backends-infra--vterm-preserve-viewport-on-resize
+                       (lambda (_process _windows) (push wanted resizes) wanted)
+                       process nil))
+          ;; Disabling tab-line restores height by 1 row: must resize.
+          (setq-local tab-line-mode nil)
+          (setq wanted '(80 . 20))
+          (should (equal (ai-code-backends-infra--vterm-preserve-viewport-on-resize
+                          (lambda (_process _windows) (push wanted resizes) wanted)
+                          process nil)
+                         '(80 . 20)))
+          (should (equal (nreverse resizes)
+                         '((80 . 20) (80 . 19) (80 . 20)))))
+      (delete-process process)
+      (kill-buffer buffer))))
+
 (ert-deftest test-ai-code-backends-infra-vterm-resize-applies-jitter-without-glitch-prevention ()
   "Disabling reflow glitch prevention resizes for every height change."
   (let ((ai-code-backends-infra-prevent-reflow-glitch nil))
@@ -4130,6 +5003,70 @@ line; resizing for that sends SIGWINCH and the CLI repaints its screen."
       (should (member (cons 'vterm--delayed-redraw
                             #'ai-code-backends-infra--vterm-preserve-viewport-on-redraw)
                       installed)))))
+
+(ert-deftest test-ai-code-backends-infra-configure-vterm-buffer-installs-safe-copy-mode-exit ()
+  "Configuring a vterm buffer should guard copy-mode exit and cursor reset (#637)."
+  (with-temp-buffer
+    (setq-local ai-code-backends-infra--session-terminal-backend 'vterm)
+    (let ((ai-code-backends-infra--vterm-advices-installed nil)
+          (installed nil))
+      (cl-letf (((symbol-function 'advice-add)
+                 (lambda (symbol _how function &rest _args)
+                   (push (cons symbol function) installed))))
+        (ai-code-backends-infra--configure-vterm-buffer))
+      (should (member (cons 'vterm--exit-copy-mode
+                            #'ai-code-backends-infra--vterm-safe-exit-copy-mode)
+                      installed))
+      (should (member (cons 'vterm-reset-cursor-point
+                            #'ai-code-backends-infra--vterm-safe-reset-cursor-point)
+                      installed)))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-resize-flushes-pending-redraw ()
+  "Resizing a session buffer flushes pending delayed redraws before set-size.
+Flushing drains pending scrollback rows before `vterm--set-size' so
+growing height cannot desynchronize vterm's line count (#637)."
+  (let* ((buffer (generate-new-buffer "*testclaude[resize-flush]*"))
+         (process (make-pipe-process :name "ai-code-resize-flush-test"
+                                     :buffer buffer :noquery t))
+         (window-adjust-process-window-size-function
+          (lambda (_process _windows) '(80 . 40)))
+         (events nil))
+    (unwind-protect
+        (with-current-buffer buffer
+          (setq-local vterm-copy-mode nil)
+          (setq-local vterm--redraw-timer 'mock-redraw-timer)
+          (cl-letf (((symbol-function 'cancel-timer)
+                     (lambda (timer) (push (list :cancel timer) events)))
+                    ((symbol-function 'vterm--delayed-redraw)
+                     (lambda (buf) (push (list :redraw buf) events))))
+            (ai-code-backends-infra--vterm-preserve-viewport-on-resize
+             (lambda (_process _windows)
+               (push :resize events)
+               '(80 . 40))
+             process nil)
+            (should (null vterm--redraw-timer))
+            (should (equal (nreverse events)
+                           (list (list :cancel 'mock-redraw-timer)
+                                 (list :redraw buffer)
+                                 :resize))))
+          ;; Copy mode must not flush redraws during resize checks.
+          (setq events nil
+                vterm-copy-mode t
+                vterm--redraw-timer 'copy-mode-timer)
+          (cl-letf (((symbol-function 'cancel-timer)
+                     (lambda (timer) (push (list :cancel timer) events)))
+                    ((symbol-function 'vterm--delayed-redraw)
+                     (lambda (buf) (push (list :redraw buf) events))))
+            (ai-code-backends-infra--vterm-preserve-viewport-on-resize
+             (lambda (_process _windows)
+               (push :resize events)
+               nil)
+             process nil)
+            (should (eq vterm--redraw-timer 'copy-mode-timer))
+            (should (equal events '(:resize)))))
+      (delete-process process)
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
 
 (ert-deftest test-ai-code-backends-infra-vterm-render-queued-output-skips-dead-process ()
   "Queued output should be dropped when the buffer has no live process."
@@ -4190,21 +5127,37 @@ line; resizing for that sends SIGWINCH and the CLI repaints its screen."
         (should-not ai-code-backends-infra--vterm-render-queue)))))
 
 (ert-deftest test-ai-code-backends-infra-vterm-flush-on-copy-mode-exit ()
-  "Pending render queue is flushed when exiting vterm-copy-mode."
+  "Pending render queue, timer, and sync state are flushed on copy-mode exit."
   (with-temp-buffer
     (rename-buffer "*testclaude[test-dir3]*" t)
     (setq-local ai-code-backends-infra--vterm-render-queue "queued-output")
+    (setq-local ai-code-backends-infra--vterm-render-timer 'mock-timer)
+    (setq-local ai-code-backends-infra--vterm-sync-output-open t)
     (setq-local vterm-copy-mode nil)   ; copy mode is now OFF (just exited)
-    (let* ((flushed-data nil)
+    (let* ((ai-code-backends-infra-vterm-anti-flicker t)
+           (flushed-data nil)
+           (anti-flicker-during-flush :unset)
+           (cancelled-timer nil)
            (mock-process 'mock-proc))
       (cl-letf (((symbol-function 'get-buffer-process)
                  (lambda (_buf) mock-process))
+                ((symbol-function 'process-live-p)
+                 (lambda (proc) (eq proc mock-process)))
+                ((symbol-function 'cancel-timer)
+                 (lambda (timer) (setq cancelled-timer timer)))
                 ((symbol-function 'vterm--filter)
-                 (lambda (_proc data) (setq flushed-data data))))
+                 (lambda (_proc data)
+                   (setq flushed-data data
+                         anti-flicker-during-flush
+                         ai-code-backends-infra-vterm-anti-flicker))))
         (ai-code-backends-infra--vterm-flush-on-copy-mode-exit)
-        ;; Queue should have been flushed.
+        ;; Queue, timer, and DEC 2026 state should all be cleared.
         (should (equal flushed-data "queued-output"))
-        (should (null ai-code-backends-infra--vterm-render-queue))))))
+        (should-not anti-flicker-during-flush)
+        (should (eq cancelled-timer 'mock-timer))
+        (should (null ai-code-backends-infra--vterm-render-queue))
+        (should (null ai-code-backends-infra--vterm-render-timer))
+        (should-not ai-code-backends-infra--vterm-sync-output-open)))))
 
 (ert-deftest test-ai-code-backends-infra-vterm-flush-on-copy-mode-exit-noop-when-active ()
   "Flush function does nothing when vterm-copy-mode is still active."
@@ -4218,6 +5171,165 @@ line; resizing for that sends SIGWINCH and the CLI repaints its screen."
         ;; Still in copy mode: flush should be a no-op.
         (should-not flush-called)
         (should (equal ai-code-backends-infra--vterm-render-queue "queued-output"))))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-exit-copy-mode-recovers-from-reset-error ()
+  "A failed cursor reset on copy-mode exit still restores keymap and output.
+Regression test for issue #637."
+  (with-temp-buffer
+    (rename-buffer "*claude[test-637]*" t)
+    (let ((vterm-mode-map (make-sparse-keymap))
+          (send-start-called nil))
+      (insert "terminal output")
+      (goto-char (point-min))
+      (use-local-map nil)
+      (cl-letf (((symbol-function 'vterm-send-start)
+                 (lambda () (setq send-start-called t)))
+                ((symbol-function 'message) #'ignore))
+        ;; Mimic `vterm--exit-copy-mode': reset point, then restore keymap.
+        (ai-code-backends-infra--vterm-safe-exit-copy-mode
+         (lambda ()
+           (signal 'end-of-buffer nil)
+           (use-local-map vterm-mode-map)
+           (vterm-send-start))))
+      (should (eq (current-local-map) vterm-mode-map))
+      (should send-start-called)
+      (should (= (point) (point-max))))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-exit-copy-mode-passthrough ()
+  "Copy-mode exit runs untouched when the cursor reset succeeds."
+  (with-temp-buffer
+    (rename-buffer "*claude[test-637-ok]*" t)
+    (let ((calls 0))
+      (ai-code-backends-infra--vterm-safe-exit-copy-mode
+       (lambda () (setq calls (1+ calls))))
+      (should (= calls 1)))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-exit-copy-mode-handles-send-start-error ()
+  "Recovery stays intact when `vterm-send-start' also errors, avoiding the trailing newline."
+  (with-temp-buffer
+    (rename-buffer "*claude[test-637-start-err]*" t)
+    (let ((vterm-mode-map (make-sparse-keymap))
+          (logged nil))
+      (insert "row 0\nrow 1\n")
+      (goto-char (point-min))
+      (use-local-map nil)
+      (cl-letf (((symbol-function 'vterm-send-start)
+                 (lambda () (signal 'end-of-buffer nil)))
+                ((symbol-function 'message)
+                 (lambda (fmt &rest args)
+                   (setq logged (apply #'format fmt args)))))
+        (ai-code-backends-infra--vterm-safe-exit-copy-mode
+         (lambda () (signal 'end-of-buffer nil))))
+      (should (eq (current-local-map) vterm-mode-map))
+      (should (= (point) (1- (point-max))))
+      (should (string-match-p "vterm-send-start" logged)))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-exit-copy-mode-preserves-send-start-point-and-flushes ()
+  "Copy-mode exit flushes redraws first and keeps any point set by `vterm-send-start'."
+  (with-temp-buffer
+    (rename-buffer "*claude[test-637-order]*" t)
+    (let ((vterm-mode-map (make-sparse-keymap))
+          (events nil))
+      (insert "row 0\nrow 1\n")
+      (goto-char (point-min))
+      (use-local-map nil)
+      (setq-local vterm--redraw-timer 'exit-redraw-timer)
+      (setq-local vterm-copy-mode-remove-fake-newlines nil)
+      (cl-letf (((symbol-function 'cancel-timer)
+                 (lambda (timer) (push (list :cancel timer) events)))
+                ((symbol-function 'vterm--delayed-redraw)
+                 (lambda (buf) (push (list :redraw buf) events)))
+                ((symbol-function 'vterm-send-start)
+                 (lambda ()
+                   (push (list :send-start (point)) events)
+                   ;; Mimic synchronous redraw placing point at the prompt.
+                   (goto-char 4)))
+                ((symbol-function 'message) #'ignore))
+        (ai-code-backends-infra--vterm-safe-exit-copy-mode
+         (lambda ()
+           (push :orig events)
+           (signal 'end-of-buffer nil))))
+      (should (eq (current-local-map) vterm-mode-map))
+      (should (= (point) 4))
+      (should (equal (nreverse events)
+                     (list (list :cancel 'exit-redraw-timer)
+                           (list :redraw (current-buffer))
+                           :orig
+                           (list :send-start (1- (point-max))))))
+      ;; When fake newlines were removed, do not flush before `orig-fun'.
+      (setq events nil
+            vterm--redraw-timer 'fake-newline-timer
+            vterm-copy-mode-remove-fake-newlines t)
+      (cl-letf (((symbol-function 'cancel-timer)
+                 (lambda (timer) (push (list :cancel timer) events)))
+                ((symbol-function 'vterm--delayed-redraw)
+                 (lambda (buf) (push (list :redraw buf) events))))
+        (ai-code-backends-infra--vterm-safe-exit-copy-mode
+         (lambda () (push :orig events))))
+      (should (eq vterm--redraw-timer 'fake-newline-timer))
+      (should (equal events '(:orig))))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-safe-reset-cursor-point-recovers ()
+  "Session cursor resets recover from `end-of-buffer' and return an integer point."
+  (with-temp-buffer
+    (rename-buffer "*claude[test-637-reset]*" t)
+    (insert "row 0\nrow 1\n")
+    (goto-char (point-min))
+    (let ((result (ai-code-backends-infra--vterm-safe-reset-cursor-point
+                   (lambda () (signal 'end-of-buffer nil)))))
+      (should (integerp result))
+      (should (= result (1- (point-max))))
+      (should (= (point) result))))
+  ;; Plain vterm buffers are left untouched.
+  (with-temp-buffer
+    (rename-buffer " *plain-vterm-reset*" t)
+    (should-error
+     (ai-code-backends-infra--vterm-safe-reset-cursor-point
+      (lambda () (signal 'end-of-buffer nil)))
+     :type 'end-of-buffer)))
+
+(ert-deftest test-ai-code-backends-infra-vterm-safe-reset-cursor-point-flushes-and-retries ()
+  "Cursor reset flushes a pending redraw and retries once before falling back."
+  (with-temp-buffer
+    (rename-buffer "*claude[test-637-retry]*" t)
+    (insert "row 0\n")
+    (setq-local vterm--redraw-timer 'retry-redraw-timer)
+    (setq-local vterm-copy-mode nil)
+    (let ((attempts 0)
+          (redrawn nil))
+      (cl-letf (((symbol-function 'cancel-timer) #'ignore)
+                ((symbol-function 'vterm--delayed-redraw)
+                 (lambda (_buf)
+                   (setq redrawn t)
+                   (save-excursion
+                     (goto-char (point-max))
+                     (insert "prompt> \n")))))
+        (let ((result (ai-code-backends-infra--vterm-safe-reset-cursor-point
+                       (lambda ()
+                         (setq attempts (1+ attempts))
+                         (if (= attempts 1)
+                             (signal 'end-of-buffer nil)
+                           (goto-char 14)
+                           (point))))))
+          (should redrawn)
+          (should (= attempts 2))
+          (should (= result 14))
+          (should (= (point) 14))))
+      ;; If the retry still overshoots, fall back safely instead of signalling.
+      (setq attempts 0
+            redrawn nil
+            vterm--redraw-timer 'retry-still-fails-timer)
+      (cl-letf (((symbol-function 'cancel-timer) #'ignore)
+                ((symbol-function 'vterm--delayed-redraw)
+                 (lambda (_buf) (setq redrawn t))))
+        (let ((result (ai-code-backends-infra--vterm-safe-reset-cursor-point
+                       (lambda ()
+                         (setq attempts (1+ attempts))
+                         (signal 'end-of-buffer nil)))))
+          (should redrawn)
+          (should (= attempts 2))
+          (should (= result (1- (point-max))))
+          (should (= (point) (1- (point-max)))))))))
 
 (ert-deftest test-ai-code-backends-infra-finalize-started-session-configures-and-displays ()
   "Successful startup finalization should wire buffer state and UI updates."
@@ -4569,6 +5681,79 @@ exits with an error must still be reported as abnormal to keep its buffer."
         (should-not ai-code-backends-infra--vterm-render-queue)
         (should-not ai-code-backends-infra--vterm-render-timer)))))
 
+(defmacro test-ai-code-backends-infra--with-vterm-sync-renderer (&rest body)
+  "Run BODY in a fake vterm session buffer with timers recorded.
+BODY can use `rendered' (rendered chunks, newest first), `timers'
+\(delays passed to `run-at-time', newest first), `cancelled' (count of
+cancelled timers), `orig-fun' and `mock-process'."
+  (declare (indent 0) (debug t))
+  `(with-temp-buffer
+     (rename-buffer "*claude[test-sync-frame]*" t)
+     (setq-local ai-code-backends-infra--vterm-render-queue nil)
+     (setq-local ai-code-backends-infra--vterm-render-timer nil)
+     (setq-local ai-code-backends-infra--vterm-sync-output-open nil)
+     (setq-local vterm-copy-mode nil)
+     (let* ((rendered nil)
+            (timers nil)
+            (cancelled 0)
+            (orig-fun (lambda (_process input) (push input rendered)))
+            (mock-process 'mock-proc))
+       (cl-letf (((symbol-function 'process-buffer)
+                  (lambda (_proc) (current-buffer)))
+                 ((symbol-function 'get-buffer-process)
+                  (lambda (_buffer) mock-process))
+                 ((symbol-function 'process-live-p)
+                  (lambda (_proc) t))
+                 ((symbol-function 'run-at-time)
+                  (lambda (delay &rest _args)
+                    (push delay timers)
+                    'mock-timer))
+                 ((symbol-function 'cancel-timer)
+                  (lambda (&rest _args) (cl-incf cancelled))))
+         ,@body))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-smart-renderer-renders-complete-sync-frame ()
+  "A complete DEC 2026 frame renders at once instead of being batched.
+The frame is already whole, so batching would only delay keystroke echo."
+  (test-ai-code-backends-infra--with-vterm-sync-renderer
+    (let ((frame "\e[?2026h\e[1;1Hprompt> ab\e[K\e[?2026l"))
+      (ai-code-backends-infra--vterm-smart-renderer orig-fun mock-process frame)
+      (should (equal rendered (list frame)))
+      (should-not timers)
+      (should-not ai-code-backends-infra--vterm-render-queue)
+      (should-not ai-code-backends-infra--vterm-sync-output-open))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-smart-renderer-holds-split-sync-frame ()
+  "A DEC 2026 frame split across chunks renders in one piece (issue #636).
+libvterm does not hold synchronized frames, so rendering the first chunk
+alone would show half a repaint."
+  (test-ai-code-backends-infra--with-vterm-sync-renderer
+    (let ((head "\e[?2026h\e[1;1Hprompt> a")
+          (tail "b\e[K\e[?2026l"))
+      (ai-code-backends-infra--vterm-smart-renderer orig-fun mock-process head)
+      (should-not rendered)
+      (should (equal ai-code-backends-infra--vterm-render-queue head))
+      (should ai-code-backends-infra--vterm-sync-output-open)
+      (should (equal timers
+                     (list ai-code-backends-infra--vterm-sync-frame-timeout)))
+      (ai-code-backends-infra--vterm-smart-renderer orig-fun mock-process tail)
+      (should (equal rendered (list (concat head tail))))
+      (should (= 1 cancelled))
+      (should-not ai-code-backends-infra--vterm-render-queue)
+      (should-not ai-code-backends-infra--vterm-render-timer)
+      (should-not ai-code-backends-infra--vterm-sync-output-open))))
+
+(ert-deftest test-ai-code-backends-infra-vterm-render-queued-output-closes-stale-sync-frame ()
+  "The hold timeout renders an unterminated frame and forgets it.
+Otherwise a lost end marker would keep batching every later chunk."
+  (test-ai-code-backends-infra--with-vterm-sync-renderer
+    (let ((head "\e[?2026h\e[1;1Hprompt> a"))
+      (ai-code-backends-infra--vterm-smart-renderer orig-fun mock-process head)
+      (ai-code-backends-infra--vterm-render-queued-output
+       orig-fun (current-buffer))
+      (should (equal rendered (list head)))
+      (should-not ai-code-backends-infra--vterm-sync-output-open))))
+
 (ert-deftest test-ai-code-backends-infra-default-instance-name-prefers-branch ()
   "Default instance name should prefer current git branch."
   (with-temp-buffer
@@ -4702,6 +5887,546 @@ exits with an error must still be reported as abnormal to keep its buffer."
                (lambda () (setq called t))))
       (ai-code-backends-infra--terminal-dispatch "install-navigation-cursor-sync")
       (should called))))
+
+(ert-deftest test-ai-code-backends-infra-terminal-reflow-filter-skips-original-when-suppressed ()
+  "Suppressed reflows must not invoke the wrapped resize function."
+  (with-temp-buffer
+    (rename-buffer "*codex[reflow-skip]*" t)
+    (let ((ai-code-backends-infra-prevent-reflow-glitch t)
+          (nav-mode t)
+          (win-width 80)
+          (original-calls 0))
+      (cl-letf (((symbol-function 'window-list)
+                 (lambda (&rest _args) (list 'fake-window)))
+                ((symbol-function 'window-buffer)
+                 (lambda (_window) (current-buffer)))
+                ((symbol-function 'window-width)
+                 (lambda (_window) win-width))
+                ((symbol-function 'window-parameter)
+                 (lambda (_window _param) 80))
+                ((symbol-function 'set-window-parameter)
+                 (lambda (&rest _args) nil))
+                ((symbol-function 'ai-code-backends-infra--terminal-navigation-mode-p)
+                 (lambda () nav-mode)))
+        (let ((resize-fn (lambda (&rest _args)
+                           (setq original-calls (1+ original-calls))
+                           'resized)))
+          ;; Navigation mode suppresses call to original-fn.
+          (should-not (ai-code-backends-infra--terminal-reflow-filter resize-fn 'arg))
+          (should (= original-calls 0))
+          ;; Height-only resize with glitch prevention also suppresses original-fn.
+          (setq nav-mode nil)
+          (should-not (ai-code-backends-infra--terminal-reflow-filter resize-fn 'arg))
+          (should (= original-calls 0))
+          ;; Width change allows pass-through to original-fn.
+          (setq win-width 100)
+          (should (eq (ai-code-backends-infra--terminal-reflow-filter resize-fn 'arg)
+                      'resized))
+          (should (= original-calls 1)))))))
+
+(ert-deftest test-ai-code-backends-infra-terminal-reflow-filter-isolates-windows-and-nav-mode ()
+  "Reflow filter must track width per session buffer and preserve pending width across nav mode."
+  (let ((buf-eat (get-buffer-create "*eat-non-session-reflow*"))
+        (buf-a (get-buffer-create "*claude[reflow-proj-a]*"))
+        (buf-b (get-buffer-create "*claude[reflow-proj-b]*"))
+        (win-params (make-hash-table :test #'equal))
+        (widths '((win-eat . 80) (win-a . 80) (win-b . 80)))
+        (nav-a nil)
+        (ai-code-backends-infra-prevent-reflow-glitch t)
+        (resized nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'window-list)
+                   (lambda (&rest _args) '(win-eat win-a win-b)))
+                  ((symbol-function 'window-buffer)
+                   (lambda (win)
+                     (pcase win
+                       ('win-eat buf-eat)
+                       ('win-a buf-a)
+                       ('win-b buf-b))))
+                  ((symbol-function 'window-width)
+                   (lambda (win) (alist-get win widths)))
+                  ((symbol-function 'window-parameter)
+                   (lambda (win param) (gethash (cons win param) win-params)))
+                  ((symbol-function 'set-window-parameter)
+                   (lambda (win param val) (puthash (cons win param) val win-params)))
+                  ((symbol-function 'ai-code-backends-infra--terminal-navigation-mode-p)
+                   (lambda () (and (eq (current-buffer) buf-a) nav-a))))
+          (let ((resize-fn (lambda (&rest _args)
+                             (push (buffer-name (current-buffer)) resized)
+                             'resized)))
+            ;; Prime initial cached widths.
+            (dolist (buf (list buf-eat buf-a buf-b))
+              (with-current-buffer buf
+                (ai-code-backends-infra--terminal-reflow-filter resize-fn 'arg)))
+            ;; Widen all windows: *eat* and buf-a must not steal buf-b's width update.
+            (setq resized nil
+                  widths '((win-eat . 100) (win-a . 100) (win-b . 100)))
+            (dolist (buf (list buf-eat buf-a buf-b))
+              (with-current-buffer buf
+                (ai-code-backends-infra--terminal-reflow-filter resize-fn 'arg)))
+            (should (equal (nreverse resized)
+                           '("*eat-non-session-reflow*"
+                             "*claude[reflow-proj-a]*"
+                             "*claude[reflow-proj-b]*")))
+            ;; Width change during navigation mode is deferred until navigation mode ends.
+            (setq resized nil
+                  nav-a t
+                  widths '((win-eat . 100) (win-a . 120) (win-b . 100)))
+            (with-current-buffer buf-a
+              (should-not (ai-code-backends-infra--terminal-reflow-filter resize-fn 'arg)))
+            (should-not resized)
+            (setq nav-a nil)
+            (with-current-buffer buf-a
+              (should (eq (ai-code-backends-infra--terminal-reflow-filter resize-fn 'arg)
+                          'resized)))
+            (should (equal resized '("*claude[reflow-proj-a]*")))))
+      (dolist (buf (list buf-eat buf-a buf-b))
+        (when (buffer-live-p buf)
+          (kill-buffer buf))))))
+
+(ert-deftest test-ai-code-backends-infra-terminal-reflow-filter-allows-buffer-and-tab-line-changes ()
+  "Reflow filter allows resize on buffer switch or tab-line toggle in the same window."
+  (let ((buf-a (get-buffer-create "*codex[reflow-tab-a]*"))
+        (buf-b (get-buffer-create "*claude[reflow-tab-b]*"))
+        (win-params (make-hash-table :test #'equal))
+        (current-buf nil)
+        (ai-code-backends-infra-prevent-reflow-glitch t)
+        (resized nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'window-list)
+                   (lambda (&rest _args) '(shared-win)))
+                  ((symbol-function 'window-buffer)
+                   (lambda (_win) current-buf))
+                  ((symbol-function 'window-width)
+                   (lambda (_win) 50))
+                  ((symbol-function 'window-parameter)
+                   (lambda (win param) (gethash (cons win param) win-params)))
+                  ((symbol-function 'set-window-parameter)
+                   (lambda (win param val) (puthash (cons win param) val win-params)))
+                  ((symbol-function 'ai-code-backends-infra--terminal-navigation-mode-p)
+                   (lambda () nil)))
+          (let ((resize-fn (lambda (&rest _args)
+                             (push (buffer-name (current-buffer)) resized)
+                             'resized)))
+            ;; Prime shared-win with buf-a (no tab-line).
+            (setq current-buf buf-a)
+            (with-current-buffer buf-a
+              (setq-local tab-line-mode nil)
+              (should (eq (ai-code-backends-infra--terminal-reflow-filter resize-fn 'arg)
+                          'resized))
+              ;; Same buffer, same width, same tab-line: suppressed.
+              (should-not (ai-code-backends-infra--terminal-reflow-filter resize-fn 'arg))
+              ;; Tab-line enabled on buf-a: allowed.
+              (setq-local tab-line-mode t)
+              (should (eq (ai-code-backends-infra--terminal-reflow-filter resize-fn 'arg)
+                          'resized)))
+            ;; Switching shared-win to buf-b with the same width: allowed.
+            (setq current-buf buf-b)
+            (with-current-buffer buf-b
+              (setq-local tab-line-mode t)
+              (should (eq (ai-code-backends-infra--terminal-reflow-filter resize-fn 'arg)
+                          'resized)))
+            (should (equal (nreverse resized)
+                           '("*codex[reflow-tab-a]*"
+                             "*codex[reflow-tab-a]*"
+                             "*claude[reflow-tab-b]*")))))
+      (dolist (buf (list buf-a buf-b))
+        (when (buffer-live-p buf)
+          (kill-buffer buf))))))
+
+(ert-deftest test-ai-code-backends-infra-sync-terminal-dimensions-eat-uses-native-resize-handler ()
+  "Eat dimension sync should resize both the eat display model and PTY."
+  (let* ((buffer (get-buffer-create "*codex[eat-sync-test]*"))
+         (process (make-pipe-process :name "ai-code-eat-sync-test"
+                                     :buffer buffer :noquery t))
+         (window 'fake-window)
+         (handler-result '(49 . 19))
+         handler-calls
+         pty-calls)
+    (unwind-protect
+        (cl-letf (((symbol-function 'window-live-p)
+                   (lambda (candidate) (eq candidate window)))
+                  ((symbol-function 'get-buffer-window-list)
+                   (lambda (_buffer &rest _args) (list window)))
+                  ((symbol-function 'set-process-window-size)
+                   (lambda (proc height width)
+                     (push (list proc height width) pty-calls)))
+                  ((symbol-function 'ai-code-backends-infra--terminal-resize-handler)
+                   (lambda (&optional backend)
+                     (should (eq backend 'eat))
+                     'mock-eat-resize-handler))
+                  ((symbol-function 'mock-eat-resize-handler)
+                   (lambda (proc windows)
+                     (push (list proc windows) handler-calls)
+                     handler-result)))
+          (with-current-buffer buffer
+            (setq-local ai-code-backends-infra--session-terminal-backend 'eat)
+            (should (equal (ai-code-backends-infra--sync-terminal-dimensions buffer window)
+                           '(49 . 19)))
+            ;; When the resize handler suppresses resizing, do not desync the PTY.
+            (setq handler-result nil)
+            (should-not (ai-code-backends-infra--sync-terminal-dimensions buffer window)))
+          (should (equal (length handler-calls) 2))
+          (should (equal pty-calls `((,process 19 49)))))
+      (when (process-live-p process)
+        (delete-process process))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest test-ai-code-backends-infra-configure-ghostel-buffer-loads-core-when-ime-disabled ()
+  "Ghostel buffer config must load `ghostel' before localizing title vars even with IME disabled."
+  (let ((saved-title-fn
+         (test-ai-code-backends-infra--capture-default-binding
+          'ghostel-set-title-function))
+        (orig-featurep (symbol-function 'featurep))
+        (orig-require (symbol-function 'require))
+        (ai-code-backends-infra-ghostel-enable-ime-integration nil)
+        (ghostel-loaded-before-localizing nil))
+    (unwind-protect
+        (progn
+          (setq-default ghostel-set-title-function #'ignore)
+          (cl-letf (((symbol-function 'featurep)
+                     (lambda (feature &rest args)
+                       (if (eq feature 'ghostel)
+                           nil
+                         (apply orig-featurep feature args))))
+                    ((symbol-function 'require)
+                     (lambda (feature &optional filename noerror)
+                       (if (eq feature 'ghostel)
+                           (progn
+                             (setq ghostel-loaded-before-localizing
+                                   (and (not (local-variable-p 'ghostel-set-title-function
+                                                               (current-buffer)))
+                                        (not (local-variable-p 'ghostel-buffer-name-function
+                                                               (current-buffer)))))
+                             'ghostel)
+                         (funcall orig-require feature filename noerror))))
+                    ((symbol-function 'get-buffer-window)
+                     (lambda (&rest _args) nil))
+                    ((symbol-function 'add-hook)
+                     (lambda (&rest _args) nil)))
+            (with-temp-buffer
+              (ai-code-backends-infra--configure-ghostel-buffer)
+              (should ghostel-loaded-before-localizing)
+              (should-not ghostel-set-title-function)
+              (should (eq (default-value 'ghostel-set-title-function) #'ignore)))))
+      (test-ai-code-backends-infra--restore-default-binding
+       'ghostel-set-title-function
+       saved-title-fn))))
+
+(ert-deftest test-ai-code-backends-infra-kill-buffer-cleans-process-table ()
+  "Killing a finalized session buffer should remove its entry from process-table."
+  (let* ((dir "/tmp/ai-code-kill-proc-test/")
+         (buf-name "*codex[kill-proc-test]*")
+         (buffer (get-buffer-create buf-name))
+         (process-table (make-hash-table :test #'equal))
+         (proc 'mock-proc)
+         (other-proc 'newer-proc)
+         (key (ai-code-backends-infra--session-key dir "default")))
+    (puthash key proc process-table)
+    (unwind-protect
+        (cl-letf (((symbol-function 'set-process-sentinel) (lambda (&rest _args) nil))
+                  ((symbol-function 'ai-code-backends-infra--configure-session-buffer)
+                   (lambda (&rest _args) nil))
+                  ((symbol-function 'ai-code-backends-infra--remember-session-buffer)
+                   (lambda (&rest _args) nil))
+                  ((symbol-function 'ai-code-backends-infra--sync-session-registry)
+                   (lambda (&rest _args) nil))
+                  ((symbol-function 'ai-code-backends-infra--display-buffer-in-side-window)
+                   (lambda (&rest _args) nil))
+                  ((symbol-function 'ai-code-session-unregister) (lambda (&rest _args) nil))
+                  ((symbol-function 'ai-code-backends-infra--forget-session-buffer)
+                   (lambda (&rest _args) nil)))
+          (ai-code-backends-infra--finalize-started-session
+           buffer proc dir buf-name process-table "default" "codex" nil nil nil nil)
+          (kill-buffer buffer)
+          (should-not (gethash key process-table))
+          ;; A newer process already registered under the same key is preserved.
+          (let ((buffer2 (get-buffer-create buf-name)))
+            (puthash key proc process-table)
+            (ai-code-backends-infra--finalize-started-session
+             buffer2 proc dir buf-name process-table "default" "codex" nil nil nil nil)
+            (puthash key other-proc process-table)
+            (kill-buffer buffer2)
+            (should (eq (gethash key process-table) other-proc))))
+      (when (buffer-live-p buffer) (kill-buffer buffer))
+      (when-let* ((b2 (get-buffer buf-name)))
+        (kill-buffer b2)))))
+
+(ert-deftest test-ai-code-backends-infra-evil-normal-dashboard-cycle ()
+  "Z is scoped to configured sessions in Evil normal state only."
+  (skip-unless (require 'evil nil t))
+  (with-temp-buffer
+    (evil-local-mode 1)
+    (evil-normal-state)
+    (should-not (eq (key-binding (kbd "Z")) #'ai-code-cycle-session-dashboard))
+    (ai-code-backends-infra--session-keymap)
+    (evil-normal-state)
+    (should (eq (key-binding (kbd "Z")) #'ai-code-cycle-session-dashboard))
+    (evil-insert-state)
+    (should-not (eq (key-binding (kbd "Z")) #'ai-code-cycle-session-dashboard)))
+  (with-temp-buffer
+    (evil-local-mode 1)
+    (evil-normal-state)
+    (should-not (eq (key-binding (kbd "Z")) #'ai-code-cycle-session-dashboard))))
+
+(ert-deftest test-ai-code-backends-infra-evil-spc-handles-prefix-keymap ()
+  "Evil SPC command should activate prefix keymaps without signaling commandp error."
+  (let ((keymap (make-sparse-keymap))
+        (transient-map nil)
+        (called-cmd nil))
+    (cl-letf (((symbol-function 'set-transient-map)
+               (lambda (map &rest _args) (setq transient-map map)))
+              ((symbol-function 'call-interactively)
+               (lambda (cmd &rest _args) (setq called-cmd cmd))))
+      (with-temp-buffer
+        (let ((ai-code-backends-infra--evil-original-spc-command keymap))
+          (ai-code-backends-infra--evil-spc-command)
+          (should (eq transient-map keymap))
+          (should-not called-cmd))
+        (setq transient-map nil)
+        (let ((ai-code-backends-infra--evil-original-spc-command #'ignore))
+          (ai-code-backends-infra--evil-spc-command)
+          (should (eq called-cmd #'ignore))
+          (should-not transient-map))))))
+
+(ert-deftest test-ai-code-backends-infra-strip-alt-screen-throttles-across-passes ()
+  "Screen-clear and home-erase injections share one throttle per chunk."
+  (with-temp-buffer
+    (rename-buffer "*codex[alt-throttle]*" t)
+    (let ((ai-code-backends-infra-strip-alternate-screen t)
+          (ai-code-backends-infra-scrollback-inject-interval 5.0)
+          (ai-code-backends-infra--last-scrollback-inject-time 0.0))
+      (cl-letf (((symbol-function 'ai-code-backends-infra--scroll-to-scrollback-sequence)
+                 (lambda () "<SCROLL>")))
+        (let ((out (ai-code-backends-infra--strip-alternate-screen-sequences
+                    "\033[2Jmid\033[H\033[J")))
+          (should (equal out "<SCROLL>mid\033[H\033[J")))))))
+
+(ert-deftest test-ai-code-backends-infra-associated-session-rebinds-across-backends ()
+  "Unified file association should rebind across backends and cross-project sessions."
+  (let* ((repo-a "/tmp/ai-code-assoc-repo-a/")
+         (repo-b "/tmp/ai-code-assoc-repo-b/")
+         (source (generate-new-buffer " *ai-code-assoc-source*"))
+         (claude (generate-new-buffer "*claude[assoc-a]*"))
+         (codex (generate-new-buffer "*codex[assoc-a]*"))
+         (foreign (generate-new-buffer "*gemini[assoc-b]*"))
+         (ai-code-backends-infra--file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--directory-buffer-map (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (with-current-buffer source
+            (setq default-directory repo-a
+                  buffer-file-name (expand-file-name "main.el" repo-a)))
+          (with-current-buffer claude
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-prefix "claude")
+            (setq-local ai-code-backends-infra--session-directory repo-a))
+          (with-current-buffer codex
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-prefix "codex")
+            (setq-local ai-code-backends-infra--session-directory repo-a))
+          (with-current-buffer foreign
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-prefix "gemini")
+            (setq-local ai-code-backends-infra--session-directory repo-b))
+          (cl-letf (((symbol-function 'ai-code--session-project-root)
+                     (lambda (&optional _project-only) repo-a))
+                    ((symbol-function 'get-buffer-process)
+                     (lambda (buf)
+                       (and (memq buf (list claude codex foreign)) 'live-proc)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (proc) (eq proc 'live-proc))))
+            (ai-code-backends-infra--remember-file-session-buffer "claude" source claude)
+            (should (eq (ai-code-backends-infra--associated-session-for-buffer source) claude))
+            (ai-code-backends-infra--remember-associated-session source codex)
+            (should (eq (ai-code-backends-infra--associated-session-for-buffer source) codex))
+            (should (eq (gethash (ai-code-backends-infra--session-map-key "codex" repo-a)
+                                 ai-code-backends-infra--directory-buffer-map)
+                        codex))
+            (should (eq (gethash (ai-code-backends-infra--file-session-map-key "codex" source)
+                                 ai-code-backends-infra--file-session-map)
+                        codex))
+            ;; Cross-project rebinding updates unified association and foreign dir memory
+            ;; without writing a mismatched directory entry into per-prefix file-session-map.
+            (ai-code-backends-infra--remember-associated-session source foreign)
+            (should (eq (ai-code-backends-infra--associated-session-for-buffer source) foreign))
+            (should (eq (gethash (ai-code-backends-infra--session-map-key "gemini" repo-b)
+                                 ai-code-backends-infra--directory-buffer-map)
+                        foreign))
+            (should-not (gethash (ai-code-backends-infra--file-session-map-key "gemini" source)
+                                 ai-code-backends-infra--file-session-map))))
+      (mapc #'kill-buffer (list source claude codex foreign)))))
+
+(ert-deftest test-ai-code-backends-infra-associated-session-ignores-non-file-buffers ()
+  "Non-file buffers should not record file associations."
+  (let* ((repo-a "/tmp/ai-code-assoc-nonfile/")
+         (source (generate-new-buffer " *ai-code-nonfile*"))
+         (codex (generate-new-buffer "*codex[nonfile]*"))
+         (ai-code-backends-infra--file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--directory-buffer-map (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (with-current-buffer codex
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-prefix "codex")
+            (setq-local ai-code-backends-infra--session-directory repo-a))
+          (cl-letf (((symbol-function 'get-buffer-process)
+                     (lambda (buf) (and (eq buf codex) 'live-proc)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (proc) (eq proc 'live-proc))))
+            (ai-code-backends-infra--remember-associated-session source codex)
+            (should (= 0 (hash-table-count ai-code-backends-infra--associated-file-session-map)))
+            (should-not (ai-code-backends-infra--associated-session-for-buffer source))
+            (should (eq (gethash (ai-code-backends-infra--session-map-key "codex" repo-a)
+                                 ai-code-backends-infra--directory-buffer-map)
+                        codex))))
+      (mapc #'kill-buffer (list source codex)))))
+
+(ert-deftest test-ai-code-backends-infra-associated-session-evicts-stopped-or-killed ()
+  "Stopped or killed associated sessions should be evicted and return nil."
+  (let* ((repo-a "/tmp/ai-code-assoc-evict/")
+         (source (generate-new-buffer " *ai-code-evict-source*"))
+         (claude (generate-new-buffer "*claude[evict]*"))
+         (live-p t)
+         (ai-code-backends-infra--file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--associated-file-session-map (make-hash-table :test 'equal))
+         (ai-code-backends-infra--directory-buffer-map (make-hash-table :test 'equal)))
+    (unwind-protect
+        (progn
+          (with-current-buffer source
+            (setq default-directory repo-a
+                  buffer-file-name (expand-file-name "evict.el" repo-a)))
+          (with-current-buffer claude
+            (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel)
+            (setq-local ai-code-backends-infra--session-prefix "claude")
+            (setq-local ai-code-backends-infra--session-directory repo-a))
+          (cl-letf (((symbol-function 'ai-code--session-project-root)
+                     (lambda (&optional _project-only) repo-a))
+                    ((symbol-function 'get-buffer-process)
+                     (lambda (buf) (and (eq buf claude) 'proc)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (_proc) live-p)))
+            (ai-code-backends-infra--remember-associated-session source claude)
+            (should (eq (ai-code-backends-infra--associated-session-for-buffer source) claude))
+            (setq live-p nil)
+            (should-not (ai-code-backends-infra--associated-session-for-buffer source))
+            (should (= 0 (hash-table-count ai-code-backends-infra--associated-file-session-map)))
+            ;; Also verify eviction when buffer is killed.
+            (setq live-p t)
+            (ai-code-backends-infra--remember-associated-session source claude)
+            (should (= 1 (hash-table-count ai-code-backends-infra--associated-file-session-map)))
+            (let ((kill-buffer-query-functions nil))
+              (kill-buffer claude))
+            (should-not (ai-code-backends-infra--associated-session-for-buffer source))
+            (should (= 0 (hash-table-count ai-code-backends-infra--associated-file-session-map)))))
+      (when (buffer-live-p source) (kill-buffer source))
+      (when (buffer-live-p claude) (kill-buffer claude)))))
+
+(ert-deftest test-ai-code-backends-infra-rename-rekeys-process-table-and-cleanups ()
+  "Renaming a finalized session rekeys process-table for kill and exit cleanup."
+  (let* ((ai-code-session--sessions (make-hash-table :test 'equal))
+         (ai-code-backends-infra--directory-buffer-map (make-hash-table :test 'equal))
+         (dir "/tmp/ai-code-rename-proc/")
+         (prefix "codex")
+         (buf-name "*codex[ai-code-rename-proc:feature]*")
+         (buffer (get-buffer-create buf-name))
+         (process-table (make-hash-table :test 'equal))
+         (proc 'mock-proc)
+         (installed-sentinel nil)
+         (old-key (ai-code-backends-infra--session-key dir "feature"))
+         (renamed-key (ai-code-backends-infra--session-key dir "Check results"))
+         (default-key (ai-code-backends-infra--session-key dir "default")))
+    (puthash old-key proc process-table)
+    (ai-code-backends-infra--set-session-directory buffer dir)
+    (unwind-protect
+        (cl-letf (((symbol-function 'set-process-sentinel)
+                   (lambda (_process fn) (setq installed-sentinel fn)))
+                  ((symbol-function 'ai-code-backends-infra--configure-session-buffer)
+                   #'ignore)
+                  ((symbol-function 'ai-code-backends-infra--display-buffer-in-side-window)
+                   #'ignore))
+          (ai-code-backends-infra--finalize-started-session
+           buffer proc dir buf-name process-table "feature" prefix nil nil nil nil)
+          (with-current-buffer buffer
+            (cl-letf (((symbol-function 'read-string)
+                       (lambda (&rest _) "Check results")))
+              (ai-code-session-rename-label)))
+          (should (equal (buffer-name buffer)
+                         "*codex[ai-code-rename-proc:Check results]*"))
+          (should-not (gethash old-key process-table))
+          (should (eq (gethash renamed-key process-table) proc))
+          ;; Renaming to "default" omits suffix and rekeys to default-key.
+          (with-current-buffer buffer
+            (cl-letf (((symbol-function 'read-string)
+                       (lambda (&rest _) "default")))
+              (ai-code-session-rename-label)))
+          (should (equal (buffer-name buffer) "*codex[ai-code-rename-proc]*"))
+          (should-not (gethash renamed-key process-table))
+          (should (eq (gethash default-key process-table) proc))
+          ;; Sentinel after rename cleans up the renamed buffer and new process-table key.
+          (funcall installed-sentinel proc "finished\n")
+          (should-not (gethash default-key process-table))
+          (should-not (buffer-live-p buffer))
+          (should-not (ai-code-session-get buffer))
+          ;; Also verify kill-buffer-hook after rename removes the rekeyed entry.
+          (let ((buf2 (get-buffer-create buf-name)))
+            (puthash old-key proc process-table)
+            (ai-code-backends-infra--set-session-directory buf2 dir)
+            (ai-code-backends-infra--finalize-started-session
+             buf2 proc dir buf-name process-table "feature" prefix nil nil nil nil)
+            (with-current-buffer buf2
+              (cl-letf (((symbol-function 'read-string)
+                         (lambda (&rest _) "Check results")))
+                (ai-code-session-rename-label)))
+            (should (eq (gethash renamed-key process-table) proc))
+            (kill-buffer buf2)
+            (should-not (gethash renamed-key process-table))))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest test-ai-code-backends-infra-rename-buffer-collisions-and-other-backends ()
+  "Handle stopped or running buffer-name collisions, cross-backend labels, and stale sessions."
+  (let* ((ai-code-session--sessions (make-hash-table :test 'equal))
+         (dir "/tmp/ai-code-rename-collide/")
+         (active (get-buffer-create "*codex[ai-code-rename-collide:start]*"))
+         (stopped (get-buffer-create "*codex[ai-code-rename-collide:crashed]*"))
+         (busy (get-buffer-create "*codex[ai-code-rename-collide:busy]*")))
+    (dolist (buf (list active stopped busy))
+      (ai-code-backends-infra--set-session-directory buf dir))
+    (unwind-protect
+        (progn
+          (ai-code-session-register :buffer active :backend "codex" :repo-root dir)
+          (cl-letf (((symbol-function 'get-buffer-process)
+                     (lambda (buf) (and (memq buf (list active busy)) 'live-proc)))
+                    ((symbol-function 'process-live-p)
+                     (lambda (_proc) t)))
+            ;; Running unregistered buffer blocks takeover.
+            (with-current-buffer active
+              (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "busy")))
+                (should-error (ai-code-session-rename-label) :type 'user-error)))
+            ;; Stopped buffer is moved aside and cross-backend labels see new name.
+            (with-current-buffer active
+              (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "crashed")))
+                (ai-code-session-rename-label)))
+            (should (equal (buffer-name active)
+                           "*codex[ai-code-rename-collide:crashed]*"))
+            (should (buffer-live-p stopped))
+            (should-not (equal (buffer-name stopped)
+                               "*codex[ai-code-rename-collide:crashed]*"))
+            (should (equal (ai-code-backends-infra--other-backend-labels "claude" dir)
+                           '(("crashed" . "codex"))))
+            ;; Unregistering while prompting aborts cleanly.
+            (with-current-buffer active
+              (cl-letf (((symbol-function 'read-string)
+                         (lambda (&rest _)
+                           (ai-code-session-unregister active)
+                           "after-exit")))
+                (should-error (ai-code-session-rename-label) :type 'user-error)))))
+      (dolist (buf (list active stopped busy))
+        (when (buffer-live-p buf) (kill-buffer buf))))))
 
 (provide 'test_ai-code-backends-infra)
 

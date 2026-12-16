@@ -206,6 +206,95 @@ DIAGNOSTICS is an expression returning a list of mock diagnostic structs."
         (kill-buffer buffer))
       (delete-directory project-dir t))))
 
+(ert-deftest ai-code-test-mcp-token-renews-active-session-across-days ()
+  "Authenticated activity should keep a session usable across several days."
+  (let* ((ai-code-mcp--sessions (make-hash-table :test 'equal))
+         (now (seconds-to-time 1000000))
+         (lifetime 86400)
+         (initial-expiry (time-add now lifetime)))
+    (cl-letf (((symbol-function 'current-time) (lambda () now)))
+      (with-temp-buffer
+        (dolist (id '("active" "idle"))
+          (ai-code-mcp-register-session
+           id default-directory (current-buffer)
+           (list :token id :token-lifetime-seconds lifetime
+                 :expires-at initial-expiry)))
+        (dotimes (_ 3)
+          (setq now (time-add now (* 23 3600)))
+          (should (equal "active"
+                         (car (ai-code-mcp-find-session-by-token "active"))))
+          (should (time-equal-p (time-add now lifetime)
+                         (plist-get (ai-code-mcp-get-session-context "active")
+                                    :expires-at))))
+        (should (time-equal-p initial-expiry
+                       (plist-get (ai-code-mcp-get-session-context "idle")
+                                  :expires-at)))
+        (should-not (ai-code-mcp-find-session-by-token "idle"))))))
+
+(ert-deftest ai-code-test-mcp-token-rejection-does-not-renew ()
+  "Incorrect and expired tokens must not extend authentication expiry."
+  (let* ((ai-code-mcp--sessions (make-hash-table :test 'equal))
+         (now (seconds-to-time 1000000))
+         (expiry (time-add now 86400)))
+    (cl-letf (((symbol-function 'current-time) (lambda () now)))
+      (with-temp-buffer
+        (ai-code-mcp-register-session
+         "idle" default-directory (current-buffer)
+         (list :token "secret" :token-lifetime-seconds 86400
+               :expires-at expiry))
+        (setq now (time-add now 3600))
+        (should-not (ai-code-mcp-find-session-by-token "wrong-token"))
+        (should (time-equal-p expiry
+                       (plist-get (ai-code-mcp-get-session-context "idle")
+                                  :expires-at)))
+        (setq now (time-add expiry 1))
+        (should-not (ai-code-mcp-find-session-by-token "secret"))
+        (should (time-equal-p expiry
+                       (plist-get (ai-code-mcp-get-session-context "idle")
+                                  :expires-at)))))))
+
+(ert-deftest ai-code-test-mcp-token-preserves-fixed-expiry ()
+  "Sessions without a renewal interval should retain their fixed expiry."
+  (let* ((ai-code-mcp--sessions (make-hash-table :test 'equal))
+         (now (seconds-to-time 1000000))
+         (expiry (time-add now 3600)))
+    (cl-letf (((symbol-function 'current-time) (lambda () now)))
+      (with-temp-buffer
+        (ai-code-mcp-register-session
+         "fixed" default-directory (current-buffer)
+         (list :token "fixed-token" :expires-at expiry))
+        (setq now (time-add now 1800))
+        (should (ai-code-mcp-find-session-by-token "fixed-token"))
+        (ai-code-mcp-update-source-context "fixed" (current-buffer))
+        (should (time-equal-p expiry
+                       (plist-get (ai-code-mcp-get-session-context "fixed")
+                                  :expires-at)))
+        (setq now (time-add expiry 1))
+        (should-not (ai-code-mcp-find-session-by-token "fixed-token"))))))
+
+(ert-deftest ai-code-test-mcp-token-prompt-refresh-renews-only-source-session ()
+  "A local prompt should renew its expired session without reviving others."
+  (let* ((ai-code-mcp--sessions (make-hash-table :test 'equal))
+         (now (seconds-to-time 1000000))
+         (expiry (time-add now 86400)))
+    (cl-letf (((symbol-function 'current-time) (lambda () now)))
+      (with-temp-buffer
+        (dolist (id '("prompt" "other"))
+          (ai-code-mcp-register-session
+           id default-directory (current-buffer)
+           (list :token id :state 'ready :token-lifetime-seconds 86400
+                 :expires-at expiry)))
+        (setq now (time-add now (* 3 86400)))
+        (should-not (ai-code-mcp-find-session-by-token "prompt"))
+        (ai-code-mcp-update-source-context "prompt" (current-buffer))
+        (should (ai-code-mcp-find-session-by-token "prompt"))
+        (should (eq 'ready (plist-get (ai-code-mcp-get-session-context "prompt")
+                                     :state)))
+        (should (time-equal-p expiry
+                       (plist-get (ai-code-mcp-get-session-context "other")
+                                  :expires-at)))
+        (should-not (ai-code-mcp-find-session-by-token "other"))))))
+
 (ert-deftest ai-code-test-mcp-builtins-setup-registers-common-tools-once ()
   "Built-in setup should register the common Emacs tools without duplicates."
   (let ((ai-code-mcp-server-tools nil)
@@ -1848,6 +1937,239 @@ the full diagnostics list is intentionally omitted from the response."
       (ai-code-mcp-unregister-session "key-inspection-dead")
       (when (buffer-live-p source) (kill-buffer source)))))
 
+(ert-deftest ai-code-test-mcp-envelope-wraps-record-lists-as-items ()
+  "A list of record alists is not a JSON object; wrap it as items."
+  (let ((ai-code-mcp-server-tools nil))
+    (ai-code-mcp-make-tool
+     :function (lambda () '(((name . "a.el") (modified . :json-false))
+                            ((name . "b.el") (modified . t))))
+     :name "envelope_records"
+     :description "Return a list of records."
+     :args nil)
+    (let* ((result (ai-code-mcp-dispatch
+                    "tools/call"
+                    '((name . "envelope_records") (arguments . ()))))
+           (structured (alist-get 'structuredContent result)))
+      (should (eq t (alist-get 'ok structured)))
+      (should (= 2 (length (alist-get 'items structured))))
+      (should (equal "a.el"
+                     (alist-get 'name
+                                (aref (alist-get 'items structured) 0)))))))
+
+(ert-deftest ai-code-test-mcp-envelope-wraps-plain-text-and-advertises-schema ()
+  "Plain text results become an object envelope with a declared schema."
+  (let ((ai-code-mcp-server-tools nil))
+    (ai-code-mcp-builtins-setup)
+    (let* ((tools (alist-get 'tools (ai-code-mcp-dispatch "tools/list")))
+           (project-tool (seq-find
+                          (lambda (tool)
+                            (equal "project_info" (alist-get 'name tool)))
+                          tools))
+           (schema (alist-get 'outputSchema project-tool)))
+      (should (equal "object" (alist-get 'type schema)))
+      (should (alist-get 'ok (alist-get 'properties schema))))
+    (let* ((result (ai-code-mcp-dispatch
+                    "tools/call"
+                    '((name . "project_info") (arguments . ()))))
+           (structured (alist-get 'structuredContent result)))
+      (should (eq t (alist-get 'ok structured)))
+      (should (stringp (alist-get 'text structured))))))
+
+(ert-deftest ai-code-test-mcp-buffer-query-default-cap-truncates ()
+  "Whole-buffer reads without max_chars use the default cap; ranges do not."
+  (let ((ai-code-mcp-buffer-query-default-max-chars 10))
+    (with-temp-buffer
+      (insert "0123456789ABCDEF\nSECOND LINE\n")
+      (should (equal "0123456789\n[truncated; request a smaller buffer range]"
+                     (ai-code-mcp-buffer-query (buffer-name))))
+      (should (equal "0123456789ABCDEF\nSECOND LINE"
+                     (ai-code-mcp-buffer-query (buffer-name) 1 2)))
+      (should (equal "0123456789ABCDEF"
+                     (ai-code-mcp-buffer-query (buffer-name) 1 nil 0 1 16)))))
+  (let ((ai-code-mcp-buffer-query-default-max-chars 0))
+    (with-temp-buffer
+      (insert "abc")
+      (should-error (ai-code-mcp-buffer-query (buffer-name))
+                    :type 'user-error))))
+
+(ert-deftest ai-code-test-mcp-get-project-files-truncates-with-marker ()
+  "Project file reports are capped with a marker naming the true total."
+  (let* ((project-dir (make-temp-file "ai-code-mcp-project-files-cap-" t))
+         (buffer (generate-new-buffer " *ai-code-mcp-project-files-cap*"))
+         (ai-code-mcp--sessions (make-hash-table :test 'equal))
+         (ai-code-mcp--current-session-id "session-project-files-cap")
+         (ai-code-mcp-project-files-max-report 2))
+    (unwind-protect
+        (progn
+          (dolist (name '("a.el" "b.el" "c.el"))
+            (with-temp-file (expand-file-name name project-dir)
+              (insert "(message \"x\")\n")))
+          (ai-code-mcp-register-session
+           "session-project-files-cap" project-dir buffer)
+          (let ((files (ai-code-mcp-get-project-files)))
+            (should (= 3 (length files)))
+            (should (string-match-p
+                     "\\[truncated: showing 2 of 3 project files\\]"
+                     (car (last files))))))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer))
+      (delete-directory project-dir t))))
+
+(ert-deftest ai-code-test-mcp-project-files-fallback-skips-directory-symlinks ()
+  "The fallback walker must not follow directory symlinks.
+A link back to an ancestor would otherwise recurse until the OS
+symlink limit (exponentially with several links, freezing Emacs),
+and a link to an external tree would count files outside the project."
+  (let* ((project-dir (make-temp-file "ai-code-mcp-symlink-project-" t))
+         (outside-dir (make-temp-file "ai-code-mcp-symlink-outside-" t))
+         (project-find-functions nil))
+    (unwind-protect
+        (progn
+          (make-directory (expand-file-name "sub" project-dir))
+          (dolist (file (list (expand-file-name "a.el" project-dir)
+                              (expand-file-name "sub/b.el" project-dir)
+                              (expand-file-name "x.el" outside-dir)))
+            (with-temp-file file (insert "(message \"x\")\n")))
+          (make-symbolic-link ".." (expand-file-name "sub/up" project-dir))
+          (make-symbolic-link outside-dir
+                              (expand-file-name "ext" project-dir))
+          (should (= 2 (ai-code-mcp--count-project-files project-dir)))
+          (should (equal '("a.el" "b.el")
+                         (sort (mapcar #'file-name-nondirectory
+                                       (ai-code-mcp--project-files
+                                        project-dir))
+                               #'string<))))
+      (delete-directory project-dir t)
+      (delete-directory outside-dir t))))
+
+(ert-deftest ai-code-test-mcp-envelope-wraps-empty-list-as-empty-items ()
+  "An empty list result keeps the items shape instead of a null value."
+  (let ((ai-code-mcp-server-tools nil))
+    (ai-code-mcp-make-tool
+     :function (lambda () nil)
+     :name "envelope_empty"
+     :description "Return no records."
+     :args nil)
+    (let ((structured (alist-get 'structuredContent
+                                 (ai-code-mcp-dispatch
+                                  "tools/call"
+                                  '((name . "envelope_empty")
+                                    (arguments . ()))))))
+      (should (eq t (alist-get 'ok structured)))
+      (should (equal [] (alist-get 'items structured))))))
+
+(ert-deftest ai-code-test-mcp-envelope-treats-unparsable-json-as-text ()
+  "JSON-looking text that fails to parse in any way becomes plain text."
+  (let ((ai-code-mcp-server-tools nil)
+        (truncated "{\"a\": ")
+        (too-deep (concat (make-string 20000 ?\[) (make-string 20000 ?\]))))
+    (ai-code-mcp-make-tool
+     :function (lambda (text) text)
+     :name "envelope_echo"
+     :description "Echo text."
+     :args '((:name "text" :type string :description "Text to echo.")))
+    (dolist (text (list truncated too-deep))
+      (let ((result (ai-code-mcp-dispatch
+                     "tools/call"
+                     `((name . "envelope_echo")
+                       (arguments . ((text . ,text)))))))
+        (should (eq :json-false (alist-get 'isError result)))
+        (should (equal text (alist-get 'text (alist-get 'structuredContent
+                                                        result))))))))
+
+(ert-deftest ai-code-test-mcp-buffer-query-json-buffers-stay-plain-text ()
+  "Reading JSON buffers via buffer_query must not parse buffer text as envelope."
+  (let ((ai-code-mcp-server-tools nil))
+    (ai-code-mcp-builtins-setup)
+    (dolist (payload '("{\"ok\": 1, \"n\": 5}"
+                       "{\"ok\": false, \"error\": \"fixture\"}"))
+      (with-temp-buffer
+        (rename-buffer " *ai-code-mcp-json-fixture*" t)
+        (insert payload)
+        (let* ((result (ai-code-mcp-dispatch
+                        "tools/call"
+                        `((name . "buffer_query")
+                          (arguments . ((buffer_name . ,(buffer-name)))))))
+               (structured (alist-get 'structuredContent result)))
+          (should (eq :json-false (alist-get 'isError result)))
+          (should (eq t (alist-get 'ok structured)))
+          (should (equal payload (alist-get 'text structured))))))))
+
+(ert-deftest ai-code-test-mcp-envelope-normalizes-object-ok-field ()
+  "Object results without a custom schema always carry a boolean ok field."
+  (let ((ai-code-mcp-server-tools nil))
+    (ai-code-mcp-builtins-setup)
+    (ai-code-mcp-make-tool
+     :function (lambda () "{\"ok\": 1, \"n\": 5}")
+     :name "envelope_numeric_ok"
+     :description "Return an object whose ok field is numeric."
+     :args nil)
+    (ai-code-mcp-make-tool
+     :function (lambda () "{}")
+     :name "envelope_empty_object"
+     :description "Return an empty JSON object."
+     :args nil)
+    (let* ((diag-sc (alist-get 'structuredContent
+                               (ai-code-mcp-dispatch
+                                "tools/call"
+                                '((name . "get_diagnostics")
+                                  (arguments . ())))))
+           (num-sc (alist-get 'structuredContent
+                              (ai-code-mcp-dispatch
+                               "tools/call"
+                               '((name . "envelope_numeric_ok")
+                                 (arguments . ())))))
+           (empty-sc (alist-get 'structuredContent
+                                (ai-code-mcp-dispatch
+                                 "tools/call"
+                                 '((name . "envelope_empty_object")
+                                   (arguments . ()))))))
+      (should (eq t (alist-get 'ok diag-sc)))
+      (should (stringp (alist-get 'status diag-sc)))
+      (should (eq t (alist-get 'ok num-sc)))
+      (should (equal 1 (alist-get 'ok (alist-get 'value num-sc))))
+      (should (eq t (alist-get 'ok empty-sc))))))
+
+(ert-deftest ai-code-test-mcp-project-files-scopes-to-subdirectory-session ()
+  "Subdirectory sessions count and list only files inside that subdirectory."
+  (let* ((repo (make-temp-file "ai-code-mcp-mono-" t))
+         (sub (expand-file-name "pkg-a" repo))
+         (other (expand-file-name "pkg-b" repo))
+         (buffer (generate-new-buffer " *ai-code-mcp-mono*"))
+         (ai-code-mcp--sessions (make-hash-table :test 'equal))
+         (ai-code-mcp--current-session-id "session-mono-sub"))
+    (unwind-protect
+        (progn
+          (make-directory sub t)
+          (make-directory other t)
+          (dolist (rel '("root.txt" "pkg-a/a1.el" "pkg-b/b1.el" "pkg-b/b2.el"))
+            (with-temp-file (expand-file-name rel repo)
+              (insert "x\n")))
+          (cl-letf (((symbol-function 'project-current)
+                     (lambda (&optional _maybe-prompt _dir) 'mock-vc-project))
+                    ((symbol-function 'project-root)
+                     (lambda (_project) repo))
+                    ((symbol-function 'project-files)
+                     (lambda (_project &optional dirs)
+                       (let ((all (mapcar (lambda (f) (expand-file-name f repo))
+                                          '("root.txt"
+                                            "pkg-a/a1.el"
+                                            "pkg-b/b1.el"
+                                            "pkg-b/b2.el"))))
+                         (if dirs
+                             (seq-filter
+                              (lambda (f)
+                                (seq-some (lambda (d) (file-in-directory-p f d))
+                                          dirs))
+                              all)
+                           all)))))
+            (ai-code-mcp-register-session "session-mono-sub" sub buffer)
+            (should (= 1 (ai-code-mcp--count-project-files sub)))
+            (should (equal '("a1.el") (ai-code-mcp-get-project-files)))))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer))
+      (delete-directory repo t))))
+
 (ert-deftest ai-code-test-mcp-tool-call-log-records-success-without-values ()
   "Tool calls should be audited with argument names, never values."
   (let ((ai-code-mcp-server-tools nil)
@@ -1999,6 +2321,280 @@ Error messages often embed argument values."
        "tools/call"
        '((name . "audit_trim") (arguments . ()))))
     (should (= 2 (length ai-code-mcp--tool-call-log)))))
+
+(ert-deftest ai-code-test-mcp-get-diagnostics-reverts-clean-stale-buffer-and-rechecks ()
+  "A clean buffer whose disk file changed must revert and recheck before reporting delta."
+  (let* ((project-dir (make-temp-file "ai-code-mcp-disk-sync-" t))
+         (file-path (expand-file-name "sample.el" project-dir))
+         (file-uri (concat "file://" file-path))
+         (session-buffer (generate-new-buffer " *ai-code-mcp-disk-sync*"))
+         (ai-code-mcp-diagnostics-backend 'flymake)
+         (ai-code-mcp-server-tools nil)
+         (ai-code-mcp--sessions (make-hash-table :test 'equal))
+         (ai-code-mcp--diagnostics-baselines (make-hash-table :test 'equal))
+         (ai-code-mcp--current-session-id "session-disk-sync")
+         (rechecked 0)
+         visited-buffer)
+    (unwind-protect
+        (progn
+          (with-temp-file file-path (insert "(defun valid-fn () 1)\n"))
+          (setq visited-buffer (find-file-noselect file-path t))
+          (with-current-buffer visited-buffer
+            (setq-local flymake-mode t))
+          (ai-code-mcp-register-session
+           "session-disk-sync" project-dir session-buffer)
+          (ai-code-test-mcp--with-flymake-diagnostics
+              (when (string-search "BROKEN" (buffer-string))
+                (list (make-ai-code-test-mcp-mock-diagnostic
+                       :beg (point-min)
+                       :end (line-end-position)
+                       :type :error
+                       :backend 'mock-elisp
+                       :text "Syntax error after disk edit")))
+            (cl-letf (((symbol-function 'flymake-running-backends)
+                       (lambda () nil))
+                      ((symbol-function 'flymake-start)
+                       (lambda (&rest _) (setq rechecked (1+ rechecked)))))
+              (let ((base (ai-code-test-mcp--read-json
+                           (ai-code-mcp-diagnostics-baseline))))
+                (should (equal "baseline_recorded" (alist-get 'status base))))
+              (with-temp-file file-path (insert "(defun BROKEN (\n"))
+              (set-file-times file-path (time-add (current-time) 5))
+              (should-not (verify-visited-file-modtime visited-buffer))
+              (let* ((envelope (ai-code-test-mcp--read-json
+                                (ai-code-mcp-get-diagnostics
+                                 file-uri "baseline")))
+                     (freshness (alist-get 'freshness envelope))
+                     (buf-meta (aref (alist-get 'buffers freshness) 0)))
+                (should (= 1 rechecked))
+                (should (verify-visited-file-modtime visited-buffer))
+                (should (equal "regression" (alist-get 'status envelope)))
+                (should (eq t (alist-get 'reverted buf-meta)))
+                (should (eq :json-false (alist-get 'disk_stale buf-meta)))))))
+      (when (buffer-live-p visited-buffer)
+        (kill-buffer visited-buffer))
+      (when (buffer-live-p session-buffer)
+        (kill-buffer session-buffer))
+      (delete-directory project-dir t))))
+
+(ert-deftest ai-code-test-mcp-get-diagnostics-reports-running-when-revert-starts-async-checker ()
+  "When reverting a disk-updated buffer triggers an async checker, report incomplete instead of clean."
+  (let* ((project-dir (make-temp-file "ai-code-mcp-disk-async-" t))
+         (file-path (expand-file-name "sample.el" project-dir))
+         (file-uri (concat "file://" file-path))
+         (session-buffer (generate-new-buffer " *ai-code-mcp-disk-async*"))
+         (ai-code-mcp-diagnostics-backend 'flymake)
+         (ai-code-mcp-server-tools nil)
+         (ai-code-mcp--sessions (make-hash-table :test 'equal))
+         (ai-code-mcp--diagnostics-baselines (make-hash-table :test 'equal))
+         (ai-code-mcp--current-session-id "session-disk-async")
+         (checker-running nil)
+         visited-buffer)
+    (unwind-protect
+        (progn
+          (with-temp-file file-path (insert "(defun valid-fn () 1)\n"))
+          (setq visited-buffer (find-file-noselect file-path t))
+          (with-current-buffer visited-buffer
+            (setq-local flymake-mode t))
+          (ai-code-mcp-register-session
+           "session-disk-async" project-dir session-buffer)
+          (ai-code-test-mcp--with-flymake-diagnostics nil
+            (cl-letf (((symbol-function 'flymake-running-backends)
+                       (lambda () (and checker-running '(eglot-flymake-backend))))
+                      ((symbol-function 'flymake-start)
+                       (lambda (&rest _) (setq checker-running t))))
+              (ai-code-mcp-diagnostics-baseline)
+              (with-temp-file file-path (insert "(defun pending-check () 2)\n"))
+              (set-file-times file-path (time-add (current-time) 5))
+              (let* ((envelope (ai-code-test-mcp--read-json
+                                (ai-code-mcp-get-diagnostics
+                                 file-uri "baseline")))
+                     (coverage (alist-get 'coverage envelope)))
+                (should (equal "incomplete" (alist-get 'status envelope)))
+                (should (= 1 (alist-get 'running_files coverage)))
+                (should (eq :json-false (alist-get 'complete coverage)))))))
+      (when (buffer-live-p visited-buffer)
+        (kill-buffer visited-buffer))
+      (when (buffer-live-p session-buffer)
+        (kill-buffer session-buffer))
+      (delete-directory project-dir t))))
+
+(ert-deftest ai-code-test-mcp-get-diagnostics-rejects-dirty-buffer-with-disk-conflict ()
+  "A buffer with unsaved Emacs edits and newer disk content must not revert or report clean."
+  (let* ((project-dir (make-temp-file "ai-code-mcp-disk-conflict-" t))
+         (file-path (expand-file-name "sample.el" project-dir))
+         (file-uri (concat "file://" file-path))
+         (session-buffer (generate-new-buffer " *ai-code-mcp-disk-conflict*"))
+         (ai-code-mcp-diagnostics-backend 'flymake)
+         (ai-code-mcp-server-tools nil)
+         (ai-code-mcp--sessions (make-hash-table :test 'equal))
+         (ai-code-mcp--diagnostics-baselines (make-hash-table :test 'equal))
+         (ai-code-mcp--current-session-id "session-disk-conflict")
+         visited-buffer)
+    (unwind-protect
+        (progn
+          (with-temp-file file-path (insert "(defun original () 1)\n"))
+          (setq visited-buffer (find-file-noselect file-path t))
+          (with-current-buffer visited-buffer
+            (setq-local flymake-mode t))
+          (ai-code-mcp-register-session
+           "session-disk-conflict" project-dir session-buffer)
+          (ai-code-test-mcp--with-flymake-diagnostics nil
+            (cl-letf (((symbol-function 'flymake-running-backends)
+                       (lambda () nil)))
+              (ai-code-mcp-diagnostics-baseline)
+              (with-current-buffer visited-buffer
+                (goto-char (point-max))
+                (insert ";; unsaved user edit\n"))
+              (with-temp-file file-path (insert "(defun broken-on-disk (\n"))
+              (set-file-times file-path (time-add (current-time) 5))
+              (let* ((envelope (ai-code-test-mcp--read-json
+                                (ai-code-mcp-get-diagnostics
+                                 file-uri "baseline")))
+                     (coverage (alist-get 'coverage envelope))
+                     (unavailable (aref (alist-get 'unavailable coverage) 0))
+                     (freshness (alist-get 'freshness envelope))
+                     (buf-meta (aref (alist-get 'buffers freshness) 0))
+                     (actions (alist-get 'next_actions envelope)))
+                (should (equal "unavailable" (alist-get 'status envelope)))
+                (should (eq :json-false (alist-get 'complete coverage)))
+                (should (equal "disk_modified_buffer_dirty"
+                               (alist-get 'reason unavailable)))
+                (should (eq t (alist-get 'disk_stale buf-meta)))
+                (should (eq :json-false (alist-get 'reverted buf-meta)))
+                (should (string-match-p "unsaved" (aref actions 0)))
+                (with-current-buffer visited-buffer
+                  (should (string-search "unsaved user edit"
+                                         (buffer-string))))))))
+      (when (buffer-live-p visited-buffer)
+        (with-current-buffer visited-buffer
+          (set-buffer-modified-p nil))
+        (kill-buffer visited-buffer))
+      (when (buffer-live-p session-buffer)
+        (kill-buffer session-buffer))
+      (delete-directory project-dir t))))
+
+(ert-deftest ai-code-test-mcp-code-intel-reverts-clean-stale-buffer-and-preserves-dirty ()
+  "Code-intelligence tools should refresh clean stale buffers from disk without clobbering dirty ones."
+  (let* ((project-dir (make-temp-file "ai-code-mcp-intel-sync-" t))
+         (file-path (expand-file-name "symbols.el" project-dir))
+         (session-buffer (generate-new-buffer " *ai-code-mcp-intel-sync*"))
+         (ai-code-mcp--sessions (make-hash-table :test 'equal))
+         (ai-code-mcp--current-session-id "session-intel-sync")
+         visited-buffer)
+    (unwind-protect
+        (progn
+          (with-temp-file file-path (insert "(defun old-symbol () 1)\n"))
+          (setq visited-buffer (find-file-noselect file-path t))
+          (ai-code-mcp-register-session
+           "session-intel-sync" project-dir session-buffer)
+          (should (equal '("symbols.el:1: old-symbol")
+                         (ai-code-mcp-imenu-list-symbols file-path)))
+          (with-temp-file file-path
+            (insert ";; header\n(defun new-symbol () 2)\n"))
+          (set-file-times file-path (time-add (current-time) 5))
+          (should (equal '("symbols.el:2: new-symbol")
+                         (ai-code-mcp-imenu-list-symbols file-path)))
+          (with-current-buffer visited-buffer
+            (goto-char (point-max))
+            (insert "(defun unsaved-local-symbol () 3)\n"))
+          (with-temp-file file-path
+            (insert "(defun disk-symbol-ignored-while-dirty () 4)\n"))
+          (set-file-times file-path (time-add (current-time) 10))
+          (let ((symbols (ai-code-mcp-imenu-list-symbols file-path)))
+            (should (member "symbols.el:3: unsaved-local-symbol" symbols))
+            (should-not (member "symbols.el:1: disk-symbol-ignored-while-dirty"
+                                symbols))))
+      (when (buffer-live-p visited-buffer)
+        (with-current-buffer visited-buffer
+          (set-buffer-modified-p nil))
+        (kill-buffer visited-buffer))
+      (when (buffer-live-p session-buffer)
+        (kill-buffer session-buffer))
+      (delete-directory project-dir t))))
+
+(ert-deftest ai-code-test-mcp-real-flymake-cycle-across-code-intel-and-async-report ()
+  "Real Flymake buffers recheck when reverted by code-intel tools and settle to clean after reporting."
+  (let* ((project-dir (make-temp-file "ai-code-mcp-real-flymake-" t))
+         (file-path (expand-file-name "sample.el" project-dir))
+         (file-uri (concat "file://" file-path))
+         (session-buffer (generate-new-buffer " *ai-code-mcp-real-flymake*"))
+         (ai-code-mcp-diagnostics-backend 'flymake)
+         (ai-code-mcp-server-tools nil)
+         (ai-code-mcp--sessions (make-hash-table :test 'equal))
+         (ai-code-mcp--diagnostics-baselines (make-hash-table :test 'equal))
+         (ai-code-mcp--current-session-id "session-real-flymake")
+         (pending-report nil)
+         (backend-fn nil)
+         visited-buffer)
+    (setq backend-fn
+          (lambda (report-fn &rest _args)
+            (let ((buf (current-buffer)))
+              (setq pending-report
+                    (lambda ()
+                      (with-current-buffer buf
+                        (funcall report-fn
+                                 (if (string-search "BROKEN" (buffer-string))
+                                     (list (flymake-make-diagnostic
+                                            buf (point-min)
+                                            (min (point-max) 10)
+                                            :error "Syntax error after edit"))
+                                   '()))))))))
+    (unwind-protect
+        (progn
+          (with-temp-file file-path (insert "(defun valid-fn () 1)\n"))
+          (setq visited-buffer (find-file-noselect file-path t))
+          (with-current-buffer visited-buffer
+            (emacs-lisp-mode)
+            (setq-local flymake-diagnostic-functions (list backend-fn))
+            (let ((flymake-start-on-flymake-mode nil))
+              (flymake-mode 1))
+            (flymake-start)
+            (funcall pending-report)
+            (setq pending-report nil)
+            (should (flymake-running-backends))
+            (should (flymake-reporting-backends)))
+          (ai-code-mcp-register-session
+           "session-real-flymake" project-dir session-buffer)
+          (let ((base (ai-code-test-mcp--read-json
+                       (ai-code-mcp-diagnostics-baseline))))
+            (should (equal "baseline_recorded" (alist-get 'status base))))
+          ;; Disk edit introduces an error, followed by imenu BEFORE get_diagnostics.
+          (with-temp-file file-path (insert "(defun BROKEN (\n"))
+          (set-file-times file-path (time-add (current-time) 5))
+          (ignore-errors (ai-code-mcp-imenu-list-symbols file-path))
+          (should pending-report)
+          (let* ((in-flight (ai-code-test-mcp--read-json
+                             (ai-code-mcp-get-diagnostics file-uri "baseline")))
+                 (coverage (alist-get 'coverage in-flight)))
+            (should (equal "incomplete" (alist-get 'status in-flight)))
+            (should (= 1 (alist-get 'running_files coverage))))
+          (funcall pending-report)
+          (setq pending-report nil)
+          (let ((after-report (ai-code-test-mcp--read-json
+                               (ai-code-mcp-get-diagnostics file-uri "baseline"))))
+            (should (equal "regression" (alist-get 'status after-report))))
+          ;; Disk fix restores valid code; once reported, status must settle to clean.
+          (with-temp-file file-path (insert "(defun fixed-fn () 2)\n"))
+          (set-file-times file-path (time-add (current-time) 10))
+          (should (equal '("sample.el:1: fixed-fn")
+                         (ai-code-mcp-imenu-list-symbols file-path)))
+          (should pending-report)
+          (funcall pending-report)
+          (setq pending-report nil)
+          (with-current-buffer visited-buffer
+            (should (flymake-running-backends)))
+          (let* ((settled (ai-code-test-mcp--read-json
+                           (ai-code-mcp-get-diagnostics file-uri "baseline")))
+                 (coverage (alist-get 'coverage settled)))
+            (should (equal "clean" (alist-get 'status settled)))
+            (should (= 0 (alist-get 'running_files coverage)))
+            (should (eq t (alist-get 'complete coverage)))))
+      (when (buffer-live-p visited-buffer)
+        (kill-buffer visited-buffer))
+      (when (buffer-live-p session-buffer)
+        (kill-buffer session-buffer))
+      (delete-directory project-dir t))))
 
 (provide 'test_ai-code-mcp-server)
 

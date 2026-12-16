@@ -23,8 +23,8 @@ native module on first use, so a local C/Zig toolchain is normally unnecessary.
 
 * Automatic vterm fallback
 
-The package default remains =vterm= for compatibility with existing users.
-On native Windows, when =vterm= is selected but cannot start,
+The package default is =ghostel=. No explicit selection is required for it.
+On native Windows, when =vterm= is explicitly selected but cannot start,
 =ai-code-interface.el= automatically retries the session with Ghostel.  After a
 successful retry Ghostel becomes the selected terminal backend for subsequent
 AI Code sessions in that Emacs process.

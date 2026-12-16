@@ -192,8 +192,8 @@
                  (lambda () '(:function-name "feature-fn")))
                 ((symbol-function 'completing-read)
                  (lambda (_prompt choices &rest _)
-                   (should (equal (car (last choices))
-                                  "7. Acceptance tests (Verify feature requirements)"))
+                   (should (member "7. Acceptance tests (Verify feature requirements)"
+                                   choices))
                    "7. Acceptance tests (Verify feature requirements)"))
                 ((symbol-function 'ai-code--acceptance-test-stage)
                  (lambda (&rest args) (setq seen args))))
@@ -376,8 +376,8 @@
                      (lambda (_context) ""))
                     ((symbol-function 'ai-code--get-context-files-string)
                      (lambda () ""))
-                    ((symbol-function 'ai-code-read-string)
-                     (lambda (_prompt &optional initial &rest _) initial))
+                    ((symbol-function 'ai-code--read-prompt)
+                     (lambda (_prompt initial &rest _) initial))
                     ((symbol-function 'ai-code--insert-prompt)
                      (lambda (prompt) (setq captured-prompt prompt))))
             (ai-code--run-test-ai-assisted))
@@ -396,8 +396,8 @@
                  (lambda (_context) "Enclosing class: Service"))
                 ((symbol-function 'ai-code--get-context-files-string)
                  (lambda () ""))
-                ((symbol-function 'ai-code-read-string)
-                 (lambda (_prompt &optional initial &rest _) initial))
+                ((symbol-function 'ai-code--read-prompt)
+                 (lambda (_prompt initial &rest _) initial))
                 ((symbol-function 'ai-code--insert-prompt)
                  (lambda (prompt) (setq captured-prompt prompt))))
         (ai-code--run-test-ai-assisted))
@@ -769,7 +769,8 @@
                          "Improve readability and testability"
                          "Reduce complexity"
                          "Remove duplication"
-                         "Clarify naming and responsibilities")))
+                         "Clarify naming and responsibilities"
+                         "Improve architectural coherence")))
         (should (equal captured-selected-description "Reduce complexity"))
         (should (equal captured-read-string-initial-input
                        "Analyze the code context below. Focus on reducing complexity and simplifying control flow. Do not change code logic. Suggest the most impactful refactoring technique and explain why."))
@@ -796,6 +797,158 @@
          nil)
         (should (string-match-p "easy to understand"
                                 captured-read-string-initial-input))))))
+
+(ert-deftest ai-code-test-architectural-coherence-suggestion ()
+  "Coherence analysis keeps editable input concise and appends shared guidance."
+  (with-temp-buffer
+    (let (captured initial)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt candidates &rest _)
+                   (should (member "Improve architectural coherence" candidates))
+                   "Improve architectural coherence"))
+                ((symbol-function 'ai-code-read-string)
+                 (lambda (_prompt &optional value &rest _)
+                   (setq initial value)))
+                ((symbol-function 'ai-code--refactoring-context-files-string)
+                 (lambda (_context) "\nFiles:\n@src/foo.el"))
+                ((symbol-function 'ai-code--insert-prompt)
+                 (lambda (prompt) (setq captured prompt) t)))
+        (ai-code--handle-ask-llm-suggestion
+         '(:region-active t :region-text "(foo)" :current-function "foo")
+         t)
+        (should (< (length initial) 300))
+        (should-not (string-match-p "\n" initial))
+        (dolist (text '("architectural coherence" "future change cost"
+                        "no change"))
+          (should (string-match-p (regexp-quote text) initial)))
+        (dolist (text '("future change cost" "competing models"
+                        "unfinished migrations" "intentional differences"
+                        "guardrails" "actual code" "no change"
+                        "do not edit code"
+                        "Selected code region" "@src/foo.el" "(foo)"
+                        "tests that would verify"))
+          (should (string-match-p (regexp-quote text) captured)))))))
+
+(ert-deftest ai-code-test-coherence-guidance-reused-in-value-simplification ()
+  "Value simplification reuses the same coherence lens and keeps human control."
+  (should (string-match-p
+           (regexp-quote ai-code--architectural-coherence-guidance)
+           ai-code--value-simplification-discussion))
+  (should (string-match-p "Ask ONE high-value question at a time"
+                          ai-code--value-simplification-discussion))
+  (should (string-match-p "user makes the keep/simplify/delete decision"
+                          ai-code--value-simplification-discussion))
+  (should (string-match-p "coherence"
+                          ai-code--refactoring-suggestion-default-instruction)))
+
+(ert-deftest ai-code-test-tdd-cycle-choice-8-dispatches-simplify-tests ()
+  "The new branch-scoped action is appended without renumbering stages."
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (let (called)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt choices &rest _)
+                   (should (equal (car (last choices)) "8. Simplify Test"))
+                   "8. Simplify Test"))
+                ((symbol-function 'ai-code--simplify-tests-stage)
+                 (lambda () (setq called t))))
+        (ai-code-tdd-cycle)
+        (should called)))))
+
+(ert-deftest ai-code-test-simplify-tests-scope-and-prompt-policy ()
+  "Send an editable, merge-base-scoped request without TDD suffixes."
+  (with-temp-buffer
+    (let (sent)
+      (cl-letf (((symbol-function 'ai-code--git-root)
+                 (lambda (&rest _) "/repo/"))
+                ((symbol-function 'magit-get-current-branch)
+                 (lambda () "feature"))
+                ((symbol-function 'ai-code--value-simplification-default-base)
+                 (lambda () "origin/main"))
+                ((symbol-function 'ai-code-read-string)
+                 (lambda (_prompt initial &rest _)
+                   (should (equal initial "origin/main"))
+                   "origin/develop"))
+                ((symbol-function 'magit-rev-verify)
+                 (lambda (ref)
+                   (should (equal ref "origin/develop"))
+                   t))
+                ((symbol-function 'magit-git-string)
+                 (lambda (&rest args)
+                   (should (equal default-directory "/repo/"))
+                   (should (equal args '("merge-base" "origin/develop" "HEAD")))
+                   "abc123"))
+                ((symbol-function 'ai-code--read-prompt)
+                 (lambda (_label prompt &optional _force)
+                   (dolist (needle '("Current branch: feature"
+                                     "Selected base: origin/develop"
+                                     "Merge-base commit: abc123"
+                                     "staged and unstaged"
+                                     "untracked"
+                                     "distinct behaviors"
+                                     "before and after"
+                                     "mutation"
+                                     "pre-existing tests"))
+                     (should (string-search needle prompt)))
+                   "Edited request"))
+                ((symbol-function 'ai-code--insert-prompt)
+                 (lambda (prompt &rest _)
+                   (should ai-code--prompt-project-only)
+                   (should-not ai-code-use-prompt-suffix)
+                   (should-not ai-code-prompt-preprocess-filepaths)
+                   (setq sent prompt))))
+        (let ((ai-code-use-prompt-suffix t)
+              (ai-code-prompt-preprocess-filepaths t))
+          (ai-code--simplify-tests-stage)
+          (should ai-code-use-prompt-suffix)
+          (should ai-code-prompt-preprocess-filepaths))
+        (should (string-prefix-p "Edited request" sent))
+        (should (string-search "abc123" sent))
+        (should (string-search "Do not modify production code" sent))
+        (should (string-search "do not weaken assertions" sent))))))
+
+(ert-deftest ai-code-test-simplify-tests-invalid-scope-does-not-send ()
+  "Reject missing repositories, detached HEAD and invalid comparison bases."
+  (with-temp-buffer
+    (cl-letf (((symbol-function 'ai-code--read-prompt)
+               (lambda (&rest _) (ert-fail "Invalid scope reached prompt")))
+              ((symbol-function 'ai-code--git-root) (lambda (&rest _) nil)))
+      (should-error (ai-code--simplify-tests-stage) :type 'user-error))
+    (cl-letf (((symbol-function 'ai-code--git-root) (lambda (&rest _) "/repo/"))
+              ((symbol-function 'magit-get-current-branch) (lambda () nil))
+              ((symbol-function 'ai-code--read-prompt)
+               (lambda (&rest _) (ert-fail "Detached HEAD reached prompt"))))
+      (should-error (ai-code--simplify-tests-stage) :type 'user-error))
+    (cl-letf (((symbol-function 'ai-code--git-root) (lambda (&rest _) "/repo/"))
+              ((symbol-function 'magit-get-current-branch) (lambda () "feature"))
+              ((symbol-function 'ai-code--value-simplification-default-base)
+               (lambda () nil))
+              ((symbol-function 'ai-code-read-string) (lambda (&rest _) "bad"))
+              ((symbol-function 'magit-rev-verify) (lambda (&rest _) nil))
+              ((symbol-function 'ai-code--read-prompt)
+               (lambda (&rest _) (ert-fail "Invalid base reached prompt"))))
+      (should-error (ai-code--simplify-tests-stage) :type 'user-error))))
+
+(ert-deftest ai-code-test-simplify-tests-no-merge-base-or-cancel ()
+  "No prompt is sent without a merge-base or after cancellation."
+  (with-temp-buffer
+    (let (merge-base)
+      (cl-letf (((symbol-function 'ai-code--git-root) (lambda (&rest _) "/repo/"))
+                ((symbol-function 'magit-get-current-branch) (lambda () "feature"))
+                ((symbol-function 'ai-code--value-simplification-default-base)
+                 (lambda () "main"))
+                ((symbol-function 'ai-code-read-string)
+                 (lambda (_label initial &rest _) initial))
+                ((symbol-function 'magit-rev-verify) (lambda (&rest _) t))
+                ((symbol-function 'magit-git-string)
+                 (lambda (&rest _) merge-base))
+                ((symbol-function 'ai-code--read-prompt)
+                 (lambda (&rest _) nil))
+                ((symbol-function 'ai-code--insert-prompt)
+                 (lambda (&rest _) (ert-fail "Invalid or cancelled request sent"))))
+        (should-error (ai-code--simplify-tests-stage) :type 'user-error)
+        (setq merge-base "abc123")
+        (ai-code--simplify-tests-stage)))))
 
 (provide 'test_ai-code-agile)
 ;;; test_ai-code-agile.el ends here

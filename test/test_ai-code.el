@@ -44,7 +44,7 @@
                                _initial-input _hist def &rest _args)
                  (should (equal prompt "Select terminal: "))
                  (should require-match)
-                 (should (equal collection '("eat" "vterm" "ghostel")))
+                 (should (equal collection '("eat" "ghostel" "vterm" "mistty")))
                  (should (equal def "eat"))
                  "ghostel"))
               ((symbol-function 'ai-code-backends-infra--sync-reflow-filter-advice)
@@ -335,6 +335,28 @@
     (funcall function transient--suffixes
              (transient--make-transient-map))))
 
+(ert-deftest test-ai-code--rename-label-menu-entry-requires-current-session ()
+  "Enable the label rename key only in a registered session buffer."
+  (let ((ai-code-session--sessions (make-hash-table :test 'equal)))
+    (cl-flet ((rename-active-p
+                (prefix)
+                (ai-code-test--call-with-menu-state
+                 prefix
+                 (lambda (suffixes map)
+                   (and (eq (lookup-key map (kbd "L")) 'ai-code-session-rename-label)
+                        (seq-some
+                         (lambda (item)
+                           (and (eq (oref item command) 'ai-code-session-rename-label)
+                                (not (and (slot-exists-p item 'inactive)
+                                          (oref item inactive)))))
+                         suffixes))))))
+      (with-temp-buffer
+        (dolist (prefix '(ai-code-menu-default ai-code-menu-2-columns))
+          (should-not (rename-active-p prefix)))
+        (ai-code-session-register :buffer (current-buffer) :backend "codex")
+        (dolist (prefix '(ai-code-menu-default ai-code-menu-2-columns))
+          (should (rename-active-p prefix)))))))
+
 (ert-deftest test-ai-code--insert-menu-entry-remains-active-without-destination ()
   "The top-level Insert entry should remain visible and active."
   (dolist (prefix '(ai-code-menu-default ai-code-menu-2-columns))
@@ -416,9 +438,10 @@
   (let ((suffix (transient-get-suffix 'ai-code--menu-ai-cli-session "Z")))
     (should suffix)
     (should (eq (plist-get (cdr suffix) :command)
-                'ai-code-session-dashboard))
-    (should (equal (plist-get (cdr suffix) :description)
-                   "Session dashboard"))))
+                'ai-code-cycle-session-dashboard))
+    (should (eq (plist-get (cdr suffix) :description)
+                'ai-code-session-dashboard-description))
+    (should (eq (plist-get (cdr suffix) :transient) t))))
 
 (ert-deftest ai-code-test-menu-ai-cli-session-resume-uses-checkpoint-wrapper ()
   "Test that Resume AI CLI routes through the checkpoint-aware wrapper."
@@ -431,7 +454,7 @@
 
 (ert-deftest ai-code-test-menu-agile-development-includes-debug-emacs-runtime-entry ()
   "Test that the Agile Development menu exposes Emacs runtime debugging."
-  (let ((suffix (transient-get-suffix 'ai-code--menu-agile-development "d")))
+  (let ((suffix (transient-get-suffix 'ai-code--menu-agile-development "j")))
     (should suffix)
     (should (eq (plist-get (cdr suffix) :command)
                 'ai-code-debug-emacs-runtime))
@@ -484,7 +507,8 @@
 
 (ert-deftest ai-code-test-menu-other-tools-removes-session-checkpoint-entry ()
   "Test that session checkpoint no longer owns a dedicated Other Tools key."
-  (should-error (transient-get-suffix 'ai-code--menu-other-tools "P")
+  (should-error (transient-get-suffix 'ai-code--menu-other-tools
+                                      'ai-code-session-checkpoint)
                 :type 'error))
 
 (ert-deftest ai-code-test-handoff-or-checkpoint-dispatches-to-handoff-in-org-buffer ()
@@ -557,7 +581,8 @@
   "Test that every task file action choice runs its command interactively."
   (dolist (case '(("Resume task briefing" . ai-code-task-resume)
                   ("Grow next step" . ai-code-grow-next-step)
-                  ("Design solution" . ai-code-design-solution)
+                  ("Design" . ai-code-design-solution)
+                  ("Implement the design" . ai-code-implement-design)
                   ("Verify branch / PR vs requirements"
                    . ai-code-verify-current-work)
                   ("Handoff / checkpoint"
@@ -571,6 +596,8 @@
                  (lambda () (interactive) (setq called 'ai-code-grow-next-step)))
                 ((symbol-function 'ai-code-design-solution)
                  (lambda () (interactive) (setq called 'ai-code-design-solution)))
+                ((symbol-function 'ai-code-implement-design)
+                 (lambda () (interactive) (setq called 'ai-code-implement-design)))
                 ((symbol-function 'ai-code-verify-current-work)
                  (lambda () (interactive)
                    (setq called 'ai-code-verify-current-work)))
@@ -586,6 +613,18 @@
     (cl-letf (((symbol-function 'completing-read)
                (lambda (&rest _args) "Generate deployment verification document"))
               ((symbol-function 'ai-code-verify-generate-deployment-document)
+               (lambda () (interactive) (setq called t))))
+      (ai-code-task-file-action))
+    (should called)))
+
+(ert-deftest ai-code-test-task-file-action-verifies-section-with-another-agent ()
+  "Expose independent section verification as the last task action."
+  (should (equal (car (last ai-code--task-file-action-choices))
+                 '("Verify with a different agent" . ai-code-verify-org-section)))
+  (let (called)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (&rest _) "Verify with a different agent"))
+              ((symbol-function 'ai-code-verify-org-section)
                (lambda () (interactive) (setq called t))))
       (ai-code-task-file-action))
     (should called)))
@@ -748,6 +787,11 @@
     (should (equal (plist-get (cdr suffix) :description)
                    "Send quick prompt"))))
 
+(ert-deftest ai-code-test-menu-actions-with-context-includes-send-last-prompt ()
+  "Expose the last prompt in the Actions With Context menu."
+  (let ((suffix (transient-get-suffix 'ai-code--menu-actions-with-context "y")))
+    (should (eq (plist-get (cdr suffix) :command) 'ai-code-send-last-prompt))))
+
 (ert-deftest ai-code-test-auto-commit-toggle ()
   "The menu toggle must show nil/t and switch agent commits on and off."
   (let* ((suffix (transient-get-suffix 'ai-code--menu-actions-with-context "C"))
@@ -803,6 +847,158 @@
                 'ai-code-take-notes))
     (should (equal (plist-get (cdr suffix) :description)
                    "Take notes from AI session"))))
+
+
+(ert-deftest ai-code-test-migration-source-excludes-target-cli-aliases ()
+  "Source choices exclude the target and deduplicate wrappers sharing a CLI."
+  (let ((ai-code-backends
+         '((claude-code :label "Claude Code" :cli "claude")
+           (claude-code-ide :label "claude-code-ide.el" :cli "claude")
+           (claude-code-el :label "claude-code.el" :cli "claude")
+           (eca :label "ECA" :cli nil)
+           (gptel-agent :label "GPTel Agent" :cli nil)
+           (codex :label "Codex" :cli "codex")
+           (pi :label "Pi" :cli "pi"))))
+    (cl-letf (((symbol-function 'ai-code--effective-backend)
+               (lambda () 'claude-code-ide))
+              ((symbol-function 'ai-code--load-backends-history)
+               (lambda () nil)))
+      (should (equal (mapcar #'cdr (ai-code--migration-source-choices))
+                     '(eca gptel-agent codex pi))))
+    (cl-letf (((symbol-function 'ai-code--effective-backend)
+               (lambda () 'codex))
+              ((symbol-function 'ai-code--load-backends-history)
+               (lambda () '(claude-code-ide))))
+      (should (equal (mapcar #'cdr (ai-code--migration-source-choices))
+                     '(claude-code-ide eca gptel-agent pi))))))
+
+(ert-deftest ai-code-test-migration-prompt-includes-hints-and-safeguards ()
+  "The migration prompt identifies agents and protects existing settings."
+  (let* ((ai-code-backends
+          '((codex :label "OpenAI Codex CLI" :cli "codex"
+                   :config "~/.codex/config.toml")
+            (pi :label "Pi" :cli "pi"
+                :config "~/.pi/agent/settings.json")))
+         (prompt (ai-code--migration-prompt 'pi 'codex)))
+    (should (string-match-p "from Pi (CLI: pi)" prompt))
+    (should (string-match-p "to OpenAI Codex CLI (CLI: codex)" prompt))
+    (should (string-match-p
+             (regexp-quote "~/.pi/agent/settings.json") prompt))
+    (should (string-match-p
+             (regexp-quote "~/.codex/config.toml") prompt))
+    (should (string-match-p "ask me to approve" prompt))
+    (should (string-match-p "Leave the source untouched" prompt))
+    (should (string-match-p "Do not copy, print, or expose secrets" prompt))))
+
+(ert-deftest ai-code-test-migration-uses-effective-target-and-does-not-switch ()
+  "Selecting a source sends a prompt without changing the selected backend."
+  (let ((ai-code-backends
+         '((codex :label "Codex" :cli "codex")
+           (pi :label "Pi" :cli "pi")))
+        (ai-code-selected-backend 'codex)
+        (ai-code--repo-backend-alist nil)
+        selection-prompt candidates sent-prompt)
+    (cl-letf (((symbol-function 'ai-code--effective-backend)
+               (lambda () 'codex))
+              ((symbol-function 'ai-code--load-backends-history)
+               (lambda () nil))
+              ((symbol-function 'completing-read)
+               (lambda (prompt table _predicate require-match &rest _args)
+                 (setq selection-prompt prompt
+                       candidates (all-completions "" table))
+                 (should require-match)
+                 "Pi"))
+              ((symbol-function 'ai-code--confirm-and-send)
+               (lambda (_label initial-prompt &rest _args)
+                 (should-not ai-code-prompt-preprocess-filepaths)
+                 (should ai-code--prompt-project-only)
+                 (should-not ai-code-use-prompt-suffix)
+                 (should ai-code--suppress-org-summary-prompt)
+                 (setq sent-prompt initial-prompt))))
+      (let ((ai-code-prompt-preprocess-filepaths t)
+            (ai-code--prompt-project-only nil)
+            (ai-code-use-prompt-suffix t)
+            (ai-code--suppress-org-summary-prompt nil))
+        (ai-code-migrate-agent-integrations))
+      (should (equal candidates '("Pi")))
+      (should (equal selection-prompt "Migrate MCP/plugins to Codex from: "))
+      (should (string-match-p "from Pi" sent-prompt))
+      (should (string-match-p "to Codex" sent-prompt))
+      (should (eq ai-code-selected-backend 'codex)))))
+
+(ert-deftest ai-code-test-migration-routes-to-effective-backend-despite-visible-session ()
+  "Migration must dispatch to the effective backend without @-inlining configs.
+An unrelated visible session from another project must not hijack the send."
+  (let* ((temp-home (make-temp-file "ai-code-migrate-home-" t))
+         (source-config (expand-file-name "pi-settings.json" temp-home))
+         (visible (generate-new-buffer " *unrelated-pi-session*"))
+         (ai-code-backends
+          `((codex :label "Codex" :cli "codex")
+            (pi :label "Pi" :cli "pi" :config ,source-config)))
+         (ai-code-selected-backend 'codex)
+         (ai-code--repo-backend-alist nil)
+         (ai-code-prompt-preprocess-filepaths t)
+         (ai-code--prompt-project-only nil)
+         dispatched-prompt
+         hijacked-buffer)
+    (unwind-protect
+        (progn
+          (with-temp-file source-config
+            (insert "{\"apiKey\":\"secret\"}\n"))
+          (cl-letf (((symbol-function 'ai-code--effective-backend)
+                     (lambda () 'codex))
+                    ((symbol-function 'ai-code--load-backends-history)
+                     (lambda () nil))
+                    ((symbol-function 'ai-code--git-root)
+                     (lambda (&optional _dir)
+                       (file-name-as-directory (file-truename temp-home))))
+                    ((symbol-function 'ai-code--get-ai-code-prompt-file-path)
+                     (lambda () nil))
+                    ((symbol-function 'completing-read)
+                     (lambda (_prompt _table _pred _req _init _hist def)
+                       def))
+                    ((symbol-function 'ai-code--read-prompt)
+                     (lambda (_label initial-prompt &optional _force)
+                       initial-prompt))
+                    ((symbol-function 'ai-code--find-visible-session-buffers)
+                     (lambda () (list visible)))
+                    ((symbol-function 'ai-code--find-project-session-buffers)
+                     (lambda () nil))
+                    ((symbol-function 'ai-code--send-prompt-to-session-buffer)
+                     (lambda (_prompt buf)
+                       (setq hijacked-buffer buf)
+                       t))
+                    ((symbol-function 'ai-code-cli-send-command)
+                     (lambda (prompt)
+                       (setq dispatched-prompt prompt)
+                       t))
+                    ((symbol-function 'ai-code-cli-switch-to-buffer)
+                     #'ignore))
+            (ai-code-migrate-agent-integrations)
+            (should-not hijacked-buffer)
+            (should (stringp dispatched-prompt))
+            (should (string-match-p (regexp-quote source-config) dispatched-prompt))
+            (should-not (string-match-p "@pi-settings\.json" dispatched-prompt))))
+      (when (buffer-live-p visible)
+        (kill-buffer visible))
+      (delete-directory temp-home t))))
+
+(ert-deftest ai-code-test-migration-requires-different-source ()
+  "Do not offer migration when only the current agent is configured."
+  (let ((ai-code-backends '((codex :label "Codex" :cli "codex"))))
+    (cl-letf (((symbol-function 'ai-code--effective-backend)
+               (lambda () 'codex))
+              ((symbol-function 'ai-code--load-backends-history)
+               (lambda () nil)))
+      (should-error (ai-code-migrate-agent-integrations)
+                    :type 'user-error))))
+
+(ert-deftest ai-code-test-menu-includes-migrate-agent-integrations ()
+  "Other Tools menu exposes migration from another agent."
+  (let ((suffix (transient-get-suffix 'ai-code--menu-other-tools "P")))
+    (should suffix)
+    (should (eq (plist-get (cdr suffix) :command)
+                'ai-code-migrate-agent-integrations))))
 
 (provide 'test_ai-code)
 

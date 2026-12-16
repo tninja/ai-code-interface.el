@@ -738,6 +738,62 @@ everything is cleaned up afterward."
 
 ;;; Tests for ai-code-context-action with completing-read
 
+(ert-deftest ai-code-test-context-action-tab-bar-link-round-trip ()
+  "Copy and follow an Org link after the original tab is renamed and moved."
+  (let ((old-tabs (frame-parameter nil 'tabs))
+        (tab-bar-show nil)
+        (tab-bar-new-tab-choice nil)
+        (tab-bar-new-tab-to 'rightmost)
+        (tab-bar-history-mode nil)
+        (kill-ring nil)
+        (interprogram-cut-function nil)
+        (interprogram-paste-function nil))
+    (unwind-protect
+        (save-window-excursion
+          (set-frame-parameter nil 'tabs nil)
+          (tab-bar-rename-tab "Original task")
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (_prompt choices &rest _args)
+                       (should (member "Copy current tab-bar link" choices))
+                       "Copy current tab-bar link")))
+            (ai-code-context-action nil))
+          (let ((link (current-kill 0 t)))
+            (should (string-prefix-p "[[ai-code-tab:" link))
+            (should (string-suffix-p "[Tab: Original task]]" link))
+            (ai-code-copy-tab-bar-link)
+            (should (equal (current-kill 0 t) link))
+            (tab-bar-rename-tab "Renamed task")
+            (tab-bar-new-tab)
+            (tab-bar-rename-tab "Other task")
+            (tab-bar-move-tab-to 1)
+            (org-link-open-from-string link)
+            (should (equal (alist-get 'name
+                                      (cdr (assq 'current-tab (tab-bar-tabs))))
+                           "Renamed task"))
+            (should (eq (car (nth 1 (tab-bar-tabs))) 'current-tab))))
+      (set-frame-parameter nil 'tabs old-tabs))))
+
+(ert-deftest ai-code-test-tab-bar-link-missing-does-not-switch ()
+  "A stale tab link must not create or select another tab."
+  (cl-letf (((symbol-function 'tab-bar-select-tab)
+             (lambda (&rest _) (ert-fail "Unexpected tab switch"))))
+    (should-error (ai-code--follow-tab-bar-link "missing-tab-id")
+                  :type 'user-error)))
+
+(ert-deftest ai-code-test-tab-bar-link-ambiguous-does-not-switch ()
+  "Cloned tab IDs must not silently select the wrong tab."
+  (let ((old-tabs (frame-parameter nil 'tabs)))
+    (unwind-protect
+        (progn
+          (set-frame-parameter
+           nil 'tabs '((current-tab (ai-code-tab-id . "duplicate"))
+                       (tab (ai-code-tab-id . "duplicate"))))
+          (cl-letf (((symbol-function 'tab-bar-select-tab)
+                     (lambda (&rest _) (ert-fail "Unexpected tab switch"))))
+            (should-error (ai-code--follow-tab-bar-link "duplicate")
+                          :type 'user-error)))
+      (set-frame-parameter nil 'tabs old-tabs))))
+
 (ert-deftest ai-code-test-copy-file-context-whole-line-excludes-next-line ()
   "A whole-line region should not include the following line in its reference."
   (with-temp-buffer
@@ -832,6 +888,7 @@ everything is cleaned up afterward."
          (source-file (expand-file-name "sample.el" source-dir))
          (expected-actions '("Copy context"
                              "Copy context with full path"
+                             "Copy current tab-bar link"
                              "Add context"
                              "Show context"
                              "Clear context"))

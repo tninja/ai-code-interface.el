@@ -35,6 +35,16 @@
 (defvar ai-code-antigravity-cli--processes (make-hash-table :test 'equal)
   "Hash table mapping Antigravity CLI session keys to processes.")
 
+(defun ai-code-antigravity-cli--configure-session-buffer (buffer)
+  "Configure Antigravity session BUFFER for native alternate-screen handling.
+Antigravity CLI renders its main conversation view in the primary screen
+buffer and uses alternate screen transitions for transient screens such
+as sign-in, onboarding, and modal viewers.  Keeping alternate screen
+sequences intact lets the terminal clear those transient screens cleanly."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq-local ai-code-backends-infra-strip-alternate-screen nil))))
+
 ;;;###autoload
 (defun ai-code-antigravity-cli (&optional arg)
   "Start Antigravity CLI using `ai-code-backends-infra' logic.
@@ -48,6 +58,7 @@ With prefix ARG, prompt for CLI args using
          :process-table ai-code-antigravity-cli--processes
          :session-prefix ai-code-antigravity-cli--session-prefix
          :escape-function #'ai-code-antigravity-cli-send-escape
+         :buffer-init-fn #'ai-code-antigravity-cli--configure-session-buffer
          :prepare-launch
          (lambda (working-dir argv)
            (ai-code-mcp-agent-prepare-launch

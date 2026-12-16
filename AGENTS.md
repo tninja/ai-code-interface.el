@@ -68,8 +68,8 @@ Backend implementations fall into two categories:
 ### Terminal Infrastructure
 
 `ai-code-backends-infra.el` provides a unified abstraction over terminal emulators:
-- **Default**: `vterm` (libvterm-based)
-- **Alternative**: `eat` (Embraced as Terminal)
+- **Default**: `ghostel` (libghostty-vt-based)
+- **Alternatives**: `vterm` (libvterm-based) and `eat` (Embraced as Terminal)
 - Configuration via `ai-code-backends-infra-terminal-backend`
 
 Key infrastructure features:
@@ -84,7 +84,7 @@ The codebase is organized into focused modules:
 
 - **`ai-code.el`**: Main entry point, defines the transient menu (`C-c a`) and top-level commands
 - **`ai-code-backends.el`**: Backend registration and selection system
-- **`ai-code-backends-infra.el`**: Terminal abstraction (vterm/eat) and session management
+- **`ai-code-backends-infra.el`**: Terminal abstraction (ghostel/vterm/eat) and session management
 - **`ai-code-change.el`**: Code manipulation operations (change code, implement TODOs, explain code)
 - **`ai-code-discussion.el`**: Ask questions, explain code functionality
 - **`ai-code-agile.el`**: Refactoring techniques catalog and TDD cycle workflow
@@ -167,7 +167,7 @@ When adding a new backend:
 1. Create `ai-code-<backend-name>.el` following the pattern of existing backends
 2. Implement required functions: `ai-code-<backend>-start`, `ai-code-<backend>-switch-to-buffer`, `ai-code-<backend>-send-command`, `ai-code-<backend>-resume` (optional)
 3. Add backend definition to `ai-code-backends` in `ai-code-backends.el`
-4. Update README.org with backend setup instructions
+4. Update README.org (backend lookup table) and `docs/backends.org` (setup details) with backend instructions; keep `README.org` concise as the front page and update the matching guide under `docs/*.org` when changing workflows or features
 
 ### Testing Conventions
 - Test files: `test_ai-code-<module>.el`
@@ -208,6 +208,7 @@ Each backend requires the corresponding CLI to be installed and available on PAT
 - Opencode: `opencode`
 - Kilo: `kilo`
 - Grok CLI: `grok`
+- Goose CLI: `goose`
 - Cursor CLI: `cursor`
 - Kiro CLI: `kiro`
 - CodeBuddy Code CLI: `codebuddy`

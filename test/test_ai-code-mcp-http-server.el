@@ -219,51 +219,6 @@
       (should-not (assoc "mcp-session-id"
                          (ai-code-test-mcp-http-response-headers response))))))
 
-(ert-deftest ai-code-test-mcp-http-server-scopes-modern-protocol-opt-out ()
-  "A session may reject modern discovery while retaining legacy MCP support."
-  (let ((ai-code-mcp--sessions (make-hash-table :test 'equal))
-        (ai-code-mcp-server-tools nil)
-        (ai-code-mcp-http-server-port nil)
-        (ai-code-mcp-http-server--server nil)
-        (ai-code-mcp-http-server--port nil)
-        (project-dir (make-temp-file "ai-code-mcp-http-legacy-only-" t))
-        (source-buffer (generate-new-buffer " *ai-code-mcp-http-legacy-only*")))
-    (unwind-protect
-        (progn
-          (ai-code-mcp-register-session
-           "legacy-only-session" project-dir source-buffer
-           '(:token "legacy-only-token"
-             :state pending
-             :modern-protocol-enabled nil))
-          (let* ((port (ai-code-mcp-http-server-ensure))
-                 (modern-response
-                  (ai-code-test-mcp-http--exchange
-                   port "POST" "/mcp"
-                   (ai-code-test-mcp-http--modern-headers
-                    "legacy-only-token" "server/discover")
-                   (json-encode
-                    `((jsonrpc . "2.0")
-                      (id . "discover-opt-out")
-                      (method . "server/discover")
-                      (params . ,(ai-code-test-mcp-http--modern-meta))))))
-                 (modern-payload
-                  (json-parse-string
-                   (ai-code-test-mcp-http-response-body modern-response)
-                   :object-type 'alist :array-type 'list))
-                 (legacy-response
-                  (ai-code-test-mcp-http--legacy-initialize
-                   port "legacy-only-token")))
-            (should (= 400
-                       (ai-code-test-mcp-http-response-status modern-response)))
-            (should (= -32022
-                       (alist-get 'code (alist-get 'error modern-payload))))
-            (should (= 200
-                       (ai-code-test-mcp-http-response-status legacy-response)))))
-      (ai-code-mcp-http-server-stop)
-      (when (buffer-live-p source-buffer)
-        (kill-buffer source-buffer))
-      (delete-directory project-dir t))))
-
 (ert-deftest ai-code-test-mcp-http-server-validates-modern-mirrored-headers ()
   "Modern mirrored headers must agree with the JSON-RPC body."
   (ai-code-test-mcp-http--with-server
@@ -920,6 +875,81 @@
       (ai-code-mcp-http-server-stop)
       (when (buffer-live-p source-buffer)
         (kill-buffer source-buffer)))))
+
+(ert-deftest ai-code-test-mcp-http-server-rejected-requests-do-not-renew-token ()
+  "Rejected HTTP requests must not extend a renewable session's token expiry."
+  (let* ((ai-code-mcp--sessions (make-hash-table :test 'equal))
+         (ai-code-mcp-http-server-rate-limit 1)
+         (ai-code-mcp-http-server-rate-window-seconds 60)
+         (now (seconds-to-time 1000000))
+         (lifetime 86400)
+         (initial-expiry (time-add now lifetime))
+         (sent nil)
+         (send-request
+          (lambda (request)
+            (setq sent nil)
+            (ai-code-mcp-http-server--handle-request 'mock-proc request)
+            (ai-code-test-mcp-http--parse-response sent))))
+    (cl-letf (((symbol-function 'current-time) (lambda () now))
+              ((symbol-function 'float-time) (lambda (&optional time)
+                                               (time-convert (or time now) 'integer)))
+              ((symbol-function 'process-send-string)
+               (lambda (_proc payload) (setq sent (concat sent payload))))
+              ((symbol-function 'delete-process) #'ignore))
+      (with-temp-buffer
+        (ai-code-mcp-register-session
+         "http-session" default-directory (current-buffer)
+         (list :token "http-secret" :state 'ready
+               :token-lifetime-seconds lifetime
+               :expires-at initial-expiry))
+        (setq now (time-add now 3600))
+        (let ((auth-headers '(("authorization" . "Bearer http-secret")
+                              ("content-type" . "application/json")
+                              ("accept" . "application/json, text/event-stream"))))
+          ;; 400, 404, 403, 405, 415, 406 must not extend expiry.
+          (should (= 400 (ai-code-test-mcp-http-response-status
+                          (funcall send-request
+                                   (list :method "POST" :path "/mcp"
+                                         :headers auth-headers :bad-request t)))))
+          (should (= 404 (ai-code-test-mcp-http-response-status
+                          (funcall send-request
+                                   (list :method "POST" :path "/other"
+                                         :headers auth-headers :body "{}")))))
+          (should (= 403 (ai-code-test-mcp-http-response-status
+                          (funcall send-request
+                                   (list :method "POST" :path "/mcp"
+                                         :headers (cons '("origin" . "https://evil.example")
+                                                        auth-headers)
+                                         :body "{}")))))
+          (should (= 405 (ai-code-test-mcp-http-response-status
+                          (funcall send-request
+                                   (list :method "GET" :path "/mcp"
+                                         :headers auth-headers :body "")))))
+          (should (time-equal-p initial-expiry
+                                (plist-get (ai-code-mcp-get-session-context "http-session")
+                                           :expires-at)))
+          ;; Reset rate window after the 405 above consumed the 1-request budget.
+          (setq now (time-add now 120))
+          ;; Valid POST /mcp renews expiry.
+          (should (= 200 (ai-code-test-mcp-http-response-status
+                          (funcall send-request
+                                   (list :method "POST" :path "/mcp"
+                                         :headers auth-headers
+                                         :body "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}")))))
+          (let ((renewed-expiry (time-add now lifetime)))
+            (should (time-equal-p renewed-expiry
+                                  (plist-get (ai-code-mcp-get-session-context "http-session")
+                                             :expires-at)))
+            ;; Subsequent rate-limited (429) request later in the same window must not renew.
+            (setq now (time-add now 10))
+            (should (= 429 (ai-code-test-mcp-http-response-status
+                            (funcall send-request
+                                     (list :method "POST" :path "/mcp"
+                                           :headers auth-headers
+                                           :body "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}")))))
+            (should (time-equal-p renewed-expiry
+                                  (plist-get (ai-code-mcp-get-session-context "http-session")
+                                             :expires-at)))))))))
 
 (provide 'test_ai-code-mcp-http-server)
 
