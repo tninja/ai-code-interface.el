@@ -30,6 +30,8 @@ ANCHOR, when non-nil, is bound as `ai-code--org-summary-anchor'."
                  (lambda (question)
                    (should (equal question "Append result summary to current section? "))
                    accept))
+                ((symbol-function 'read-string)
+                 (lambda (_prompt _initial _history default) default))
                 ((symbol-function 'ai-code--git-root)
                  (lambda (&rest _) (ert-fail "No Git snapshot at prompt-send time")))
                 ((symbol-function 'ai-code--write-prompt-to-file-and-send)

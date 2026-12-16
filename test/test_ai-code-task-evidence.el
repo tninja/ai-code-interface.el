@@ -31,6 +31,8 @@
                  (lambda (question)
                    (should (equal question "Append result summary to current section? "))
                    accept))
+                ((symbol-function 'read-string)
+                 (lambda (_prompt _initial _history default) default))
                 ((symbol-function 'ai-code--write-prompt-to-file-and-send)
                  (lambda (text &optional _transport) (setq sent text))))
         (ai-code--insert-prompt "Implement the requirement and check it."))
