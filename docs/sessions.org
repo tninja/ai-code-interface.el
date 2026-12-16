@@ -87,23 +87,37 @@ to return to it. The summary disappears when the last session exits.
   dashboard. Dismiss the menu to stay in your editor.
 - To visit the first pending session directly, run =M-x ai-code-session-jump-to-attention=.
 
-If you use Doom Modeline, look for =AI:= in the =misc-info= section. A fraction such as
-=15/17= next to the Evil state can be a search match counter. Custom mode lines need
-to display =global-mode-string= for the AI menu to appear.
+*** Configure the two displays
 
-To hide the summary, add the following after loading =ai-code=.
+Both switches are global and independent. Frames in the same Emacs process share the
+same counts across projects. Put either line in your =use-package= configuration under
+=:config=. Use =1= to enable a display and =-1= to disable it.
 
 #+begin_src emacs-lisp
-(ai-code-session-mode-line-mode -1)
+(ai-code-session-mode-line-mode 1)  ; Mode line, on by default
+(ai-code-session-attention-mode 1)  ; Tab badges, off by default
+#+end_src
+
+*** If the counts are missing
+
+1. Press =C-c a Z= to check for a live session. Stopped sessions do not count.
+2. In a source buffer, check =C-h v ai-code-session-mode-line-mode=. If it is off,
+   evaluate =(ai-code-session-mode-line-mode 1)=.
+3. Custom mode lines must display =global-mode-string=. In Doom Modeline, look for
+   =AI:= in the =misc-info= segment. The =15/17= next to the Evil state in the screenshot
+   is the search match counter.
+4. If Doom Modeline shows the counts only in the active window, enable the following
+   option. It affects all information in the =misc-info= segment.
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'doom-modeline
+  (setq doom-modeline-display-misc-in-all-mode-lines t))
 #+end_src
 
 *** Optional tab badges
 
-Enable =ai-code-session-attention-mode= to see each session's status on its window tab, even when the Emacs tab bar is hidden. For example, =◐ Codex= and =? Claude= mean Codex is working and Claude needs your input.
-
-#+begin_src emacs-lisp
-(ai-code-session-attention-mode 1)
-#+end_src
+Tab badges show each session's status on its window tab, even when the Emacs tab bar is
+hidden. For example, =◐ Codex= and =? Claude= mean Codex is working and Claude needs your input.
 
 | Badge | State | Meaning |
 |-------+-------+---------|
