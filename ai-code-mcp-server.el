@@ -2331,11 +2331,19 @@ the tool supplies its own richer object schema and result shape.")
          (and (stringp right) (file-remote-p right))))
 
 (defun ai-code-mcp--path-in-project-p (path project-dir)
-  "Return non-nil when PATH is inside PROJECT-DIR on the same host."
+  "Return non-nil when PATH is inside PROJECT-DIR on the same host.
+Remote paths are compared lexically because same-host TRAMP
+`file-in-directory-p' costs one remote `file-truename' per PATH."
   (and (stringp path)
        (stringp project-dir)
        (ai-code-mcp--same-host-p path project-dir)
-       (file-in-directory-p path project-dir)))
+       (if (file-remote-p project-dir)
+           ;; ponytail: lexical check ignores remote symlinks; switch to
+           ;; `file-in-directory-p' if symlinked remote projects matter.
+           (string-prefix-p
+            (file-name-as-directory (expand-file-name project-dir))
+            (file-name-as-directory (expand-file-name path)))
+         (file-in-directory-p path project-dir))))
 
 (defun ai-code-mcp--session-base-directory ()
   "Return the active session `:project-dir', or `default-directory'."
