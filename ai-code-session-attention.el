@@ -70,14 +70,11 @@ Symbols mark states that need the user; circles are ambient status.")
    (ai-code-session-buffer session)
    (append (list :attention state :attention-since (and state (float-time)))
            (unless state (list :quiet-since (float-time)))))
-  (ai-code-session-attention--redraw t))
+  (ai-code-session-attention--redraw))
 
-(defun ai-code-session-attention--redraw (&optional pending-changed)
-  "Refresh tab badges and, when PENDING-CHANGED, the mode line."
-  ;; Working/idle flips alone never affect the summary.  Avoid forcing
-  ;; global redisplay then, as it can resize terminal windows.
-  (when (or ai-code-session-attention-mode
-            (and pending-changed ai-code-session-mode-line-mode))
+(defun ai-code-session-attention--redraw ()
+  "Refresh enabled session displays after a state change."
+  (when (or ai-code-session-attention-mode ai-code-session-mode-line-mode)
     (force-mode-line-update t)))
 
 (defun ai-code-session-attention-mark (buffer state)
@@ -110,14 +107,15 @@ on without working.  A visible session is left with no state."
 
 (defun ai-code-session-attention-set-working (buffer working)
   "Record whether the session in BUFFER is WORKING.
-The tab bar is redrawn only when the state changes."
+Redraw only when the displayed state changes."
   (when-let* ((session (ai-code-session-get buffer))
               ((not (eq (and working t)
                         (plist-get (ai-code-session-metadata session) :working)))))
     (ai-code-session-update-metadata
      buffer (list :working (and working t)
                   (if working :working-since :quiet-since) (float-time)))
-    (ai-code-session-attention--redraw)))
+    (unless (ai-code-session-attention--state session)
+      (ai-code-session-attention--redraw))))
 
 (defun ai-code-session-attention-note-program-state (buffer state)
   "Update the session in BUFFER from the program's reported STATE.
@@ -269,29 +267,27 @@ working: the question was answered or dismissed."
   "Mouse bindings for the session counts.")
 
 (defun ai-code-session-attention--summary ()
-  "Return global pending counts, or nil when no session needs attention."
+  "Return live session counts in menu order, or nil if none are running."
   ;; Redisplay needs neither the activity sort nor a Git metadata refresh.
-  (let ((waiting 0) (done 0))
-    (maphash
-     (lambda (_id session)
-       (when-let* ((state (ai-code-session-attention--state session))
-                   ((equal (ai-code-session--status session) "running")))
-         (pcase state
-           ('waiting (cl-incf waiting))
-           ('done (cl-incf done)))))
-     ai-code-session--sessions)
-    (when (> (+ waiting done) 0)
-      (propertize
-       (concat " AI:"
-               (when (> waiting 0)
-                 (concat " " (ai-code-session-attention--marker 'waiting)
-                         (number-to-string waiting)))
-               (when (> done 0)
-                 (concat " " (ai-code-session-attention--marker 'done)
-                         (number-to-string done))))
-       'help-echo "Waiting / unseen. Click to choose an AI session"
-       'mouse-face 'mode-line-highlight
-       'keymap ai-code-session-attention--mode-line-map))))
+  (when (> (hash-table-count ai-code-session--sessions) 0)
+    (let ((counts (make-vector (length ai-code-session-attention--markers) 0)))
+      (maphash
+       (lambda (_id session)
+         (when (equal (ai-code-session--status session) "running")
+           (let ((state (ai-code-session-attention--display-state session)))
+             (cl-incf (aref counts (ai-code-session-attention--rank state))))))
+       ai-code-session--sessions)
+      (when-let* ((parts
+                   (cl-loop for (state) in ai-code-session-attention--markers
+                            for count across counts
+                            when (> count 0)
+                            collect (concat (ai-code-session-attention--marker state)
+                                            (number-to-string count)))))
+        (propertize
+         (concat " AI: " (string-join parts " "))
+         'help-echo "? needs input, ✓ unseen, ◐ working, ○ idle. Click to choose a session"
+         'mouse-face 'mode-line-highlight
+         'keymap ai-code-session-attention--mode-line-map)))))
 
 (defun ai-code-session-attention--sync-visibility-hook ()
   "Clear seen badges while either attention display is active."
@@ -303,9 +299,9 @@ working: the question was answered or dismissed."
 
 ;;;###autoload
 (define-minor-mode ai-code-session-mode-line-mode
-  "Show counts of waiting (?) and unseen (✓) sessions across projects.
+  "Show counts of live AI sessions across projects.
 The summary uses `global-mode-string' independently of tab badges.
-Showing a session clears its badge and removes it from the count."
+Each session counts once as waiting (?), unseen (✓), working (◐) or idle (○)."
   :global t
   :init-value t
   :group 'ai-code-session-attention

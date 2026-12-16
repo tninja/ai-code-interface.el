@@ -242,28 +242,36 @@ which resizes terminal windows and makes AI CLIs repaint their screen."
                    (list #'tab-bar-tab-name-format-face)))))
 
 (ert-deftest ai-code-test-attention-mode-line-counts-live-sessions ()
-  "Show only pending live sessions, and drop zero counts."
+  "Count each running session once, including working and idle sessions."
   (ai-code-test-attention--with-sessions (a b c d)
     (dolist (buffer (list a b c))
       (set-process-query-on-exit-flag
        (make-pipe-process :name "attention" :buffer buffer) nil))
     (ai-code-session-attention-set-working a t)
     (ai-code-session-attention-mark d 'waiting)
-    (should-not (ai-code-session-attention--summary))
+    (should (equal (ai-code-session-attention--summary) " AI: ◐1 ○2"))
     (ai-code-session-attention-mark a 'done)
-    (should (equal (ai-code-session-attention--summary) " AI: ✓1"))
+    (should (equal (ai-code-session-attention--summary) " AI: ✓1 ○2"))
     (ai-code-session-attention-mark b 'waiting)
     (ai-code-session-attention-mark c 'waiting)
     (should (equal (ai-code-session-attention--summary) " AI: ?2 ✓1"))
     (set-window-buffer (selected-window) a)
     (ai-code-session-attention--clear-visible)
-    (should (equal (ai-code-session-attention--summary) " AI: ?2"))
+    (should (equal (ai-code-session-attention--summary) " AI: ?2 ◐1"))
     (ai-code-session-unregister b)
     (delete-process (get-buffer-process c))
+    (should (equal (ai-code-session-attention--summary) " AI: ◐1"))
+    (ai-code-session-attention-set-working a nil)
+    (let ((idle (ai-code-session-attention--summary)))
+      (should (equal idle " AI: ○1"))
+      (should (eq (lookup-key (get-text-property 5 'keymap idle)
+                              [mode-line down-mouse-1])
+                  #'ai-code-session-attention-menu)))
+    (ai-code-session-unregister a)
     (should-not (ai-code-session-attention--summary))))
 
 (ert-deftest ai-code-test-attention-mode-line-default ()
-  "Display counts by default without forcing redraw on every working flip."
+  "Refresh counts on transitions but never for repeated output."
   (should ai-code-session-mode-line-mode)
   (should (member '(:eval (ai-code-session-attention--summary)) global-mode-string))
   (ai-code-test-attention--with-sessions (a)
@@ -273,9 +281,10 @@ which resizes terminal windows and makes AI CLIs repaint their screen."
                  (lambda (&rest _) (cl-incf redraws))))
         (ai-code-session-attention-set-working a t)
         (ai-code-session-attention-set-working a nil)
-        (should (zerop redraws))
+        (ai-code-session-attention-set-working a nil)
+        (should (= redraws 2))
         (ai-code-session-attention-mark a 'done)
-        (should (= redraws 1))))))
+        (should (= redraws 3))))))
 
 (ert-deftest ai-code-test-attention-mode-line-independent ()
   "Either display can keep the visibility hook active on its own."

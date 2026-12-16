@@ -71,15 +71,16 @@ When two or more live AI sessions belong to the same branch/worktree, native Ema
 
 *** Mode line and quick navigation
 
-While editing code, =AI: ?2 ✓1= means two sessions need input and one finished out of view.
-The summary is on by default across projects. Zero counts disappear. If nothing needs attention,
-the entire summary disappears and you can still browse sessions with =C-c a Z=.
+The mode line counts live sessions across projects by default. For example, =AI: ?2 ✓1 ◐1 ○1=
+means two sessions need input, one finished out of view, one is working and one is idle.
+Each session counts once. Zero counts disappear. With only one idle session, click =AI: ○1=
+to return to it. The summary disappears when the last session exits.
 
 [[file:../session_mode_line.png]]
 
 /Doom Modeline with a simulated search counter on the left and five example AI sessions on the right./
 
-- Click anywhere on =AI: ?2 ✓1= to list live sessions in priority order. Requests for input come first,
+- Click anywhere on the =AI:= summary to list live sessions in priority order. Requests for input come first,
   followed by unseen results, working sessions, and idle sessions. The oldest alerts in
   each group come first. Use the branch, agent, label, and session ID to tell similar entries apart.
 - Choose a session to visit it and its associated task using the same window rules as the
