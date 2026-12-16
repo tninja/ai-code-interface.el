@@ -87,22 +87,25 @@ to return to it. The summary disappears when the last session exits.
   dashboard. Dismiss the menu to stay in your editor.
 - To visit the first pending session directly, run =M-x ai-code-session-jump-to-attention=.
 
-*** Configure the two displays
+*** One switch for counts and badges
 
-Both switches are global and independent. Frames in the same Emacs process share the
-same counts across projects. Put either line in your =use-package= configuration under
-=:config=. Use =1= to enable a display and =-1= to disable it.
+Mode-line counts and tab badges are on by default. Frames in the same Emacs process
+share the counts. To hide both displays, put this in the =:config= section of your
+=use-package= declaration. Use =1= to turn them back on.
 
 #+begin_src emacs-lisp
-(ai-code-session-mode-line-mode 1)  ; Mode line, on by default
-(ai-code-session-attention-mode 1)  ; Tab badges, off by default
+(ai-code-session-attention-mode -1)
 #+end_src
+
+This setting leaves the session tabs and dashboard available. It does not turn on
+Emacs's tab bar. The earlier command =ai-code-session-mode-line-mode= now controls
+both displays too.
 
 *** If the counts are missing
 
 1. Press =C-c a Z= to check for a live session. Stopped sessions do not count.
-2. In a source buffer, check =C-h v ai-code-session-mode-line-mode=. If it is off,
-   evaluate =(ai-code-session-mode-line-mode 1)=.
+2. In a source buffer, check =C-h v ai-code-session-attention-mode=. If it is off,
+   evaluate =(ai-code-session-attention-mode 1)=.
 3. Custom mode lines must display =global-mode-string=. In Doom Modeline, look for
    =AI:= in the =misc-info= segment. The =15/17= next to the Evil state in the screenshot
    is the search match counter.
@@ -114,7 +117,7 @@ same counts across projects. Put either line in your =use-package= configuration
   (setq doom-modeline-display-misc-in-all-mode-lines t))
 #+end_src
 
-*** Optional tab badges
+*** Tab badges
 
 Tab badges show each session's status on its window tab, even when the Emacs tab bar is
 hidden. For example, =◐ Codex= and =? Claude= mean Codex is working and Claude needs your input.

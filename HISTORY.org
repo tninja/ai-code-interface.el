@@ -2,7 +2,7 @@
 * Release history
 
 ** Main branch change
-- Feat: Show live AI sessions in the mode line with a priority menu (#692, #699)
+- Feat: Enable the mode-line session menu and tab badges together by default (#692, #699)
 - Refactor: Remove the branch/worktree scope from the session dashboard, cycling between project and all projects (#684, #687)
 - Feat: Ground Grill Me in project docs and record agreed design decisions and glossary terms (#689, #690)
 - Refactor: Share ANSI dim text SGR handling between Ghostel and vterm (#688)

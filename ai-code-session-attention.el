@@ -9,8 +9,8 @@
 ;; Signals come from the terminal layer, so this works for every AI coding
 ;; CLI backend.  The session dashboard shows the same state.
 ;;
-;; Global counts appear by default.  Click them to visit a session.
-;; Enable tab badges separately with (ai-code-session-attention-mode 1).
+;; Click the global counts to visit a session.  To hide both the counts
+;; and tab badges, use (ai-code-session-attention-mode -1).
 
 ;;; Code:
 
@@ -20,7 +20,6 @@
 
 (defvar tab-bar-tab-name-format-functions)
 (defvar ai-code-session-attention-mode)
-(defvar ai-code-session-mode-line-mode)
 
 (defgroup ai-code-session-attention nil
   "Show AI sessions that need the user's attention."
@@ -74,7 +73,7 @@ Symbols mark states that need the user; circles are ambient status.")
 
 (defun ai-code-session-attention--redraw ()
   "Refresh enabled session displays after a state change."
-  (when (or ai-code-session-attention-mode ai-code-session-mode-line-mode)
+  (when ai-code-session-attention-mode
     (force-mode-line-update t)))
 
 (defun ai-code-session-attention-mark (buffer state)
@@ -289,50 +288,40 @@ working: the question was answered or dismissed."
          'mouse-face 'mode-line-highlight
          'keymap ai-code-session-attention--mode-line-map)))))
 
-(defun ai-code-session-attention--sync-visibility-hook ()
-  "Clear seen badges while either attention display is active."
-  (if (or ai-code-session-attention-mode ai-code-session-mode-line-mode)
-      (add-hook 'window-buffer-change-functions
-                #'ai-code-session-attention--clear-visible)
-    (remove-hook 'window-buffer-change-functions
-                 #'ai-code-session-attention--clear-visible)))
-
 ;;;###autoload
-(define-minor-mode ai-code-session-mode-line-mode
-  "Show counts of live AI sessions across projects.
-The summary uses `global-mode-string' independently of tab badges.
-Each session counts once as waiting (?), unseen (✓), working (◐) or idle (○)."
+(define-minor-mode ai-code-session-attention-mode
+  "Show session counts in the mode line and badges on session and frame tabs.
+Click the counts to choose a session.  The states are ? waiting for input,
+✓ finished while hidden, ◐ working and ○ idle.  Visiting clears ✓ and ?.
+This global mode is on by default and does not turn on the tab bar."
   :global t
   :init-value t
   :group 'ai-code-session-attention
   (let ((entry '(:eval (ai-code-session-attention--summary))))
-    (if ai-code-session-mode-line-mode
-        (add-to-list 'global-mode-string entry t)
-      (setq global-mode-string (delete entry global-mode-string))))
-  (ai-code-session-attention--sync-visibility-hook)
+    (if ai-code-session-attention-mode
+        (progn
+          (add-to-list 'global-mode-string entry t)
+          (add-hook 'window-buffer-change-functions
+                    #'ai-code-session-attention--clear-visible)
+          ;; Load tab-bar before extending its default formatters.
+          (when (and (require 'tab-bar nil t)
+                     (boundp 'tab-bar-tab-name-format-functions))
+            (add-hook 'tab-bar-tab-name-format-functions
+                      #'ai-code-session-attention--tab-name-format)))
+      (setq global-mode-string (delete entry global-mode-string))
+      (remove-hook 'window-buffer-change-functions
+                   #'ai-code-session-attention--clear-visible)
+      (when (boundp 'tab-bar-tab-name-format-functions)
+        (remove-hook 'tab-bar-tab-name-format-functions
+                     #'ai-code-session-attention--tab-name-format))))
   (force-mode-line-update t))
 
+;; Keep existing init files working without a second mode variable.
 ;;;###autoload
-(define-minor-mode ai-code-session-attention-mode
-  "Show session state on window tabs and in the tab bar.
-○ idle, ◐ working, ✓ finished while hidden, ? waiting for input.
-Showing a session clears ✓ and ?."
-  :global t
-  :group 'ai-code-session-attention
-  (ai-code-session-attention--sync-visibility-hook)
-  (if ai-code-session-attention-mode
-      ;; Load tab-bar before extending its default formatters.
-      (when (and (require 'tab-bar nil t)
-                 (boundp 'tab-bar-tab-name-format-functions))
-        (add-hook 'tab-bar-tab-name-format-functions
-                  #'ai-code-session-attention--tab-name-format))
-    (when (boundp 'tab-bar-tab-name-format-functions)
-      (remove-hook 'tab-bar-tab-name-format-functions
-                   #'ai-code-session-attention--tab-name-format)))
-  (force-mode-line-update t))
+(defalias 'ai-code-session-mode-line-mode #'ai-code-session-attention-mode)
 
-(when ai-code-session-mode-line-mode
-  (ai-code-session-mode-line-mode 1))
+(when ai-code-session-attention-mode
+  (ai-code-session-attention-mode 1))
 
 (provide 'ai-code-session-attention)
 

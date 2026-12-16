@@ -138,9 +138,8 @@ Revert also affects buffers outside AI Code. Uncomment the other options as need
   ;; Use your installed terminal. Ghostel is the default.
   ;; (setq ai-code-backends-infra-terminal-backend 'vterm)  ; or 'eat
 
-  ;; Session displays are independent. Use -1 to disable either one.
-  ;; (ai-code-session-mode-line-mode 1)  ; Mode line, on by default
-  ;; (ai-code-session-attention-mode 1)  ; Optional tab badges
+  ;; Optional: hide both the mode-line counts and session tab badges.
+  ;; (ai-code-session-attention-mode -1)
 
   ;; Review generated prompts in an editable buffer before sending.
   ;; (setq ai-code-use-compose-buffer t)
@@ -359,7 +358,8 @@ is a search counter. The session states are simulated./
 
 Press =C-c a Z= to cycle through the current project, all projects, and hidden.
 In the dashboard, use =RET= or double-click to visit a session, =D= for Magit, and =q= to close.
-Enable =(ai-code-session-attention-mode 1)= to show the same status symbols on tabs.
+Mode-line counts and tab badges are both on by default. To hide both, use
+=(ai-code-session-attention-mode -1)=.
 
 If a visible session differs from the one associated with the source file, choose =Visible=
 or =Associated= before sending. See [[file:./docs/sessions.org][sessions and worktrees]] for routing, keyboard navigation,
