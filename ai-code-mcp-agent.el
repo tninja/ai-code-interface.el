@@ -168,9 +168,11 @@ Each entry is `(TOOL-OR-PATTERN . EXPOSURE)', where EXPOSURE is one of
 
 (defun ai-code-mcp-agent--ensure-server-for-launch (remote-p remote-port)
   "Ensure the local HTTP server is running and return advertised port.
-When REMOTE-P is non-nil, advertise REMOTE-PORT."
+When REMOTE-P is non-nil, advertise REMOTE-PORT.  Local launches reuse a
+live server on any port; only remote tunnels need the configured port."
   (if (not remote-p)
-      (ai-code-mcp-http-server-ensure)
+      (or (ai-code-mcp-http-server-live-p)
+          (ai-code-mcp-http-server-ensure))
     (if (ai-code-mcp-http-server--valid-port-p ai-code-mcp-http-server-port)
         (ai-code-mcp-http-server-ensure)
       (let ((ai-code-mcp-http-server-port remote-port))

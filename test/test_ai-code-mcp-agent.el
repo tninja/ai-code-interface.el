@@ -745,6 +745,48 @@
                 (should-error (ai-code-mcp-http-server-ensure) :type 'user-error)))))
       (ai-code-mcp-http-server-stop))))
 
+(ert-deftest ai-code-test-mcp-agent-port-change-blocks-only-remote-launches ()
+  "Changing the fixed port mid-session should not block local launches."
+  (defvar ai-code-mcp-agent-remote-port)
+  (let ((ai-code-mcp-agent-enabled-backends '(codex))
+        (ai-code-mcp-agent--active-cleanups (make-hash-table :test 'equal))
+        (ai-code-mcp--sessions (make-hash-table :test 'equal))
+        (ai-code-mcp-http-server--server nil)
+        (ai-code-mcp-http-server--port nil)
+        (ai-code-mcp-http-server-port nil)
+        (ai-code-mcp-agent-remote-port 'auto)
+        first-launch
+        second-launch)
+    (unwind-protect
+        (cl-letf (((symbol-function 'ai-code-mcp-builtins-setup) #'ignore))
+          (setq first-launch
+                (ai-code-mcp-agent-prepare-launch
+                 'codex default-directory '("codex")))
+          (let* ((live-port ai-code-mcp-http-server--port)
+                 (ai-code-mcp-http-server-port
+                  (if (= live-port 18765) 18766 18765)))
+            ;; Local agent accepts any port: reuse the live server.
+            (setq second-launch
+                  (ai-code-mcp-agent-prepare-launch
+                   'codex default-directory '("codex")))
+            (should (= live-port ai-code-mcp-http-server--port))
+            (should (equal (format "http://127.0.0.1:%d/mcp" live-port)
+                           (plist-get second-launch :mcp-server-url)))
+            ;; Remote tunnel targets the configured port: still fail closed.
+            (cl-letf (((symbol-function 'file-remote-p)
+                       (lambda (path &rest _args)
+                         (and (stringp path)
+                              (string-prefix-p "/ssh:" path)
+                              "/ssh:example:"))))
+              (should-error
+               (ai-code-mcp-agent-prepare-launch
+                'codex "/ssh:example:/repo/" '("codex"))
+               :type 'user-error))))
+      (dolist (launch (list first-launch second-launch))
+        (when-let* ((cleanup (plist-get launch :cleanup-fn)))
+          (funcall cleanup)))
+      (ai-code-mcp-http-server-stop))))
+
 (defun ai-code-test-mcp-agent--with-mock-remote-fs (fn)
   "Call FN with `(PREFIX ROOT SET-CONNECTED-FN)' backed by a local temp dir."
   (let* ((root (directory-file-name (make-temp-file "ai-code-mockssh-" t)))
