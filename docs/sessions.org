@@ -77,17 +77,19 @@ the entire summary disappears and you can still browse sessions with =C-c a Z=.
 
 [[file:../session_mode_line.png]]
 
-/Emacs with five example sessions and simulated states./
+/Doom Modeline with a simulated search counter on the left and five example AI sessions on the right./
 
-- Click the counts to list live sessions in priority order. Requests for input come first,
+- Click anywhere on =AI: ?2 ✓1= to list live sessions in priority order. Requests for input come first,
   followed by unseen results, working sessions, and idle sessions. The oldest alerts in
   each group come first. Use the branch, agent, label, and session ID to tell similar entries apart.
 - Choose a session to visit it and its associated task using the same window rules as the
   dashboard. Dismiss the menu to stay in your editor.
-- Press =C-c a N= (=M-x ai-code-session-jump-to-attention=) to visit the first pending
-  session directly. This skips working and idle sessions and works with the summary hidden.
+- To visit the first pending session directly, run =M-x ai-code-session-jump-to-attention=.
 
-Custom mode lines need to include =global-mode-string= to display the counts.
+If you use Doom Modeline, look for =AI:= in the =misc-info= section. A fraction such as
+=15/17= next to the Evil state can be a search match counter. Custom mode lines need
+to display =global-mode-string= for the AI menu to appear.
+
 To hide the summary, add the following after loading =ai-code=.
 
 #+begin_src emacs-lisp
