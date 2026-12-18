@@ -2337,6 +2337,63 @@ detection regexp must stitch those rows back together."
     ai-code-session-link--file-url-image-regexp
     (concat "file:" (make-string 64 ?a)))))
 
+(defun ai-code-session-link-test--listing-previews (scanner)
+  "Return previews SCANNER makes for a Claude Code listing of three images.
+Each preview is a list of its image file name and its display text.
+Claude Code prints the first row of a tool result after `⎿' and a
+no-break space, and the other rows indented below it."
+  (let ((root (make-temp-file "ai-code-session-image-listing-" t)))
+    (unwind-protect
+        (progn
+          (dolist (file '("img/one.png" "img/two.png" "img/three.jpg"))
+            (setq file (expand-file-name file root))
+            (make-directory (file-name-directory file) t)
+            (with-temp-file file
+              (insert "fake image bytes")))
+          (cl-letf (((symbol-function 'display-images-p)
+                     (lambda (&optional _display) t))
+                    ((symbol-function 'create-image)
+                     (lambda (data &rest args)
+                       (list :image data :args args))))
+            (with-temp-buffer
+              (setq default-directory (file-name-as-directory root))
+              (setq-local ai-code-backends-infra--session-directory root)
+              (setq-local ai-code-backends-infra--session-terminal-backend
+                          'ghostel)
+              (insert "● Bash(ls img/*)\n"
+                      "  ⎿ \u00a0img/one.png\n"
+                      "     img/two.png\n"
+                      "     img/three.jpg\n"
+                      "     … +8 lines (ctrl+o to expand)\n")
+              (setq buffer-read-only t)
+              (funcall scanner (point-min) (point-max))
+              (sort
+               (mapcar
+                (lambda (overlay)
+                  (list (file-name-nondirectory
+                         (overlay-get overlay 'ai-code-session-image-file))
+                        (overlay-get overlay
+                                     'ai-code-session-image-display-text)))
+                (cl-remove-if-not
+                 (lambda (overlay)
+                   (overlay-get overlay 'ai-code-session-image-preview))
+                 (overlays-in (point-min) (point-max))))
+               (lambda (left right)
+                 (string< (car left) (car right)))))))
+      (delete-directory root t))))
+
+(ert-deftest ai-code-session-link-test-ghostel-image-preview-listing-rows-apart ()
+  "Image paths listed on consecutive rows should each get their own preview.
+A row that already ends in an image extension is a complete path, not
+the first part of a path wrapped onto the next row."
+  (should
+   (equal (ai-code-session-link-test--listing-previews
+           (lambda (start end)
+             (ai-code-session-link--linkify-file-region start end t)))
+          '(("one.png" "img/one.png")
+            ("three.jpg" "img/three.jpg")
+            ("two.png" "img/two.png")))))
+
 (ert-deftest ai-code-session-link-test-ghostel-image-preview-strict-visible-wrap-bare-path ()
   "Strict visible scanning should rejoin a wrapped BARE absolute path.
 Regression: `ai-code-session-link--strict-previous-line-prefix' used a

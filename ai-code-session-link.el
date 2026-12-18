@@ -1676,9 +1676,17 @@ When ALLOW-LOCAL-PROBING is nil, only syntactic checks are used."
           (while (re-search-forward (car pattern) end t)
             (let* ((capture (cadr pattern))
                    (match-start (match-beginning capture))
-                   (match-end (match-end capture))
-                   (link-text (match-string-no-properties capture)))
-              (add-link match-start match-end link-text))))
+                   (capture-end (match-end capture))
+                   (match-end
+                    (ai-code-session-link--image-row-end
+                     match-start capture-end)))
+              (when (< match-end capture-end)
+                ;; Search the following rows again: they hold paths of
+                ;; their own.
+                (goto-char match-end))
+              (add-link match-start match-end
+                        (buffer-substring-no-properties
+                         match-start match-end)))))
         (dolist (pattern ai-code-session-link--file-patterns)
           (goto-char start)
           (while (re-search-forward (car pattern) end t)
@@ -1691,6 +1699,22 @@ When ALLOW-LOCAL-PROBING is nil, only syntactic checks are used."
                path
                (and (nth 2 pattern) t)))))))
     (ai-code-session-link--sort-and-prune-links file-links)))
+
+(defun ai-code-session-link--image-row-end (start end)
+  "Return where the image reference from START to END really ends.
+A reference may continue on the next terminal rows, where a long path
+wraps.  A row that already ends in an image extension is a complete
+path, though, and the next row holds another one, as in a listing of
+image files.  Return the end of the first such row before END, or END."
+  (save-excursion
+    (goto-char start)
+    (let ((case-fold-search t))
+      (if (re-search-forward
+           (concat "\\.\\(?:" ai-code-session-link--image-extension-regexp
+                   "\\)\n")
+           end t)
+          (1- (point))
+        end))))
 
 (defun ai-code-session-link--trim-url-end (start end)
   "Return URL end from START to END without terminal punctuation."
