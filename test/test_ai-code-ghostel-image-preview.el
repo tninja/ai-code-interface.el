@@ -206,6 +206,191 @@ image path."
       (ai-code-ghostel-image-preview--reset-settle-state)
       (should-not ai-code-ghostel-image-preview--settle-rows))))
 
+(ert-deftest test-ai-code-ghostel-image-preview--settle-timer-previews-spaced-and-long-listings ()
+  "Settled live rows should preview spaced paths and listings over eight items."
+  (let* ((root (make-temp-file "ai-code-ghostel-settle-full-" t))
+         (quoted (expand-file-name "generated images/My Image.png" root))
+         (escaped (expand-file-name "generated images/Escaped Image.png" root))
+         (now 100.0))
+    (unwind-protect
+        (progn
+          (dolist (file (list quoted escaped))
+            (make-directory (file-name-directory file) t)
+            (with-temp-file file
+              (insert "fake image bytes")))
+          (dotimes (index 10)
+            (let ((file (expand-file-name
+                         (format "img/item-%02d.png" index) root)))
+              (make-directory (file-name-directory file) t)
+              (with-temp-file file
+                (insert "fake image bytes"))))
+          (cl-letf (((symbol-function 'display-images-p)
+                     (lambda (&optional _display) t))
+                    ((symbol-function 'create-image)
+                     (lambda (data &rest args)
+                       (list :image data :args args)))
+                    ((symbol-function 'float-time)
+                     (lambda (&optional _time) now))
+                    ((symbol-function 'run-at-time)
+                     (lambda (&rest _args) (list 'fake-timer)))
+                    ((symbol-function 'timerp)
+                     (lambda (object) (eq (car-safe object) 'fake-timer)))
+                    ((symbol-function 'cancel-timer) #'ignore)
+                    ((symbol-function 'ghostel--viewport-start)
+                     (lambda () (point-min))))
+            (with-temp-buffer
+              (setq default-directory (file-name-as-directory root))
+              (setq-local ai-code-backends-infra--session-directory root)
+              (setq-local ai-code-backends-infra--session-terminal-backend
+                          'ghostel)
+              (ai-code-ghostel-image-preview-enable)
+              (insert (format "Saved to: \"%s\"\n" quoted)
+                      (format "Copied to: %s\n"
+                              (replace-regexp-in-string " " "\\\\ " escaped))
+                      "● Bash(ls img/item-*.png)\n")
+              (dotimes (index 10)
+                (insert (format "     img/item-%02d.png\n" index)))
+              (insert "❯ \n")
+              (setq-local ghostel--cursor-char-pos (1- (point-max)))
+              (ai-code-session-link--linkify-session-region
+               (point-min) (point-max))
+              (should-not
+               (cl-remove-if-not
+                (lambda (overlay)
+                  (overlay-get overlay 'ai-code-session-image-preview))
+                (overlays-in (point-min) (point-max))))
+              (setq now 102.0)
+              (ai-code-ghostel-image-preview--settle-timer-fire
+               (current-buffer))
+              (should
+               (= 12
+                  (length
+                   (cl-remove-if-not
+                    (lambda (overlay)
+                      (overlay-get overlay 'ai-code-session-image-preview))
+                    (overlays-in (point-min) (point-max)))))))))
+      (delete-directory root t))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--settle-timer-retries-when-inhibited ()
+  "The settle timer should reschedule instead of dropping while inhibited."
+  (let* ((root (make-temp-file "ai-code-ghostel-settle-inhibit-" t))
+         (image-file (expand-file-name "shot.png" root))
+         (now 100.0)
+         (inhibited nil)
+         (scheduled nil))
+    (unwind-protect
+        (progn
+          (with-temp-file image-file
+            (insert "fake image bytes"))
+          (cl-letf (((symbol-function 'display-images-p)
+                     (lambda (&optional _display) t))
+                    ((symbol-function 'create-image)
+                     (lambda (data &rest args)
+                       (list :image data :args args)))
+                    ((symbol-function 'float-time)
+                     (lambda (&optional _time) now))
+                    ((symbol-function 'run-at-time)
+                     (lambda (delay _repeat function &rest args)
+                       (let ((token (list 'fake-timer delay function args)))
+                         (push token scheduled)
+                         token)))
+                    ((symbol-function 'timerp)
+                     (lambda (object) (eq (car-safe object) 'fake-timer)))
+                    ((symbol-function 'cancel-timer) #'ignore)
+                    ((symbol-function 'ghostel--viewport-start)
+                     (lambda () (point-min))))
+            (with-temp-buffer
+              (setq default-directory (file-name-as-directory root))
+              (setq-local ai-code-backends-infra--session-directory root)
+              (setq-local ai-code-backends-infra--session-terminal-backend
+                          'ghostel)
+              (ai-code-ghostel-image-preview-enable)
+              (add-hook 'ai-code-session-link-inhibit-functions
+                        (lambda (_buffer) inhibited) nil t)
+              (insert "  shot.png\n❯ \n")
+              (setq-local ghostel--cursor-char-pos (1- (point-max)))
+              (ai-code-ghostel-image-preview--refresh-render-region)
+              (setq now 101.6
+                    inhibited t
+                    scheduled nil)
+              (ai-code-ghostel-image-preview--settle-timer-fire
+               (current-buffer))
+              (should ai-code-ghostel-image-preview--settle-timer)
+              (should (= 1 (length scheduled)))
+              (setq inhibited nil)
+              (ai-code-ghostel-image-preview--settle-timer-fire
+               (current-buffer))
+              (should-not ai-code-ghostel-image-preview--settle-timer)
+              (should
+               (= 1
+                  (length
+                   (cl-remove-if-not
+                    (lambda (overlay)
+                      (overlay-get overlay 'ai-code-session-image-preview))
+                    (overlays-in (point-min) (point-max)))))))))
+      (delete-directory root t))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--resize-rebuild-keeps-settled-live-preview ()
+  "A settled live-screen preview should remain visible across a resize rebuild."
+  (let* ((root (make-temp-file "ai-code-ghostel-settle-resize-" t))
+         (image-file (expand-file-name "shot.png" root))
+         (now 100.0))
+    (unwind-protect
+        (progn
+          (with-temp-file image-file
+            (insert "fake image bytes"))
+          (cl-letf (((symbol-function 'display-images-p)
+                     (lambda (&optional _display) t))
+                    ((symbol-function 'create-image)
+                     (lambda (data &rest args)
+                       (list :image data :args args)))
+                    ((symbol-function 'float-time)
+                     (lambda (&optional _time) now))
+                    ((symbol-function 'run-at-time)
+                     (lambda (&rest _args) (list 'fake-timer)))
+                    ((symbol-function 'timerp)
+                     (lambda (object) (eq (car-safe object) 'fake-timer)))
+                    ((symbol-function 'cancel-timer) #'ignore)
+                    ((symbol-function 'ghostel--viewport-start)
+                     (lambda () (point-min))))
+            (with-temp-buffer
+              (setq default-directory (file-name-as-directory root))
+              (setq-local ai-code-backends-infra--session-directory root)
+              (setq-local ai-code-backends-infra--session-terminal-backend
+                          'ghostel)
+              (ai-code-ghostel-image-preview-enable)
+              (let ((ai-code-session-link-ghostel-image-preview-max-width 800))
+                (insert "● Bash(ls)     \n  shot.png   \n❯ \n")
+                (setq-local ghostel--cursor-char-pos (1- (point-max)))
+                (ai-code-ghostel-image-preview--refresh-render-region)
+                (setq now 102.0)
+                (ai-code-ghostel-image-preview--settle-timer-fire
+                 (current-buffer))
+                (should
+                 (= 1
+                    (length
+                     (cl-remove-if-not
+                      (lambda (overlay)
+                        (overlay-get overlay 'ai-code-session-image-preview))
+                      (overlays-in (point-min) (point-max)))))))
+              (setq now 110.0)
+              (let ((ai-code-session-link-ghostel-image-preview-max-width 1000))
+                (ai-code-ghostel-image-preview--call-atomic
+                 (current-buffer)
+                 (lambda ()
+                   (erase-buffer)
+                   (insert "● Bash(ls)          \n  shot.png        \n❯ \n")
+                   (setq-local ghostel--cursor-char-pos (1- (point-max))))
+                 t t)
+                (should
+                 (= 1
+                    (length
+                     (cl-remove-if-not
+                      (lambda (overlay)
+                        (overlay-get overlay 'ai-code-session-image-preview))
+                      (overlays-in (point-min) (point-max))))))))))
+      (delete-directory root t))))
+
 (ert-deftest test-ai-code-ghostel-image-preview--toggle-disables-and-enables-sessions ()
   "Toggling should clear previews in Ghostel sessions, then re-enable them."
   (let ((session (generate-new-buffer " *ai-code-toggle-session*"))
