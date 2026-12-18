@@ -1927,10 +1927,12 @@ ALLOW-LOCAL-PROBING controls local existence checks and image previews."
   (let ((start match-start)
         (end match-end)
         (min-start (line-beginning-position)))
+    ;; Claude Code prints a no-break space between `⎿' and the first row
+    ;; of a tool result.
     (while (and (> start min-start)
                 (not (memq (char-before start)
-                           '(?\s ?\t ?\n ?\r ?\" ?' ?` ?< ?> ?\( ?\)
-                             ?\[ ?\] ?{ ?}))))
+                           '(?\s ?\t ?\n ?\r ?\N{NO-BREAK SPACE}
+                             ?\" ?' ?` ?< ?> ?\( ?\) ?\[ ?\] ?{ ?}))))
       (setq start (1- start)))
     (when (and (< start end)
                (<= (- end start)

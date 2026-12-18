@@ -2394,6 +2394,15 @@ the first part of a path wrapped onto the next row."
             ("three.jpg" "img/three.jpg")
             ("two.png" "img/two.png")))))
 
+(ert-deftest ai-code-session-link-test-ghostel-image-preview-strict-after-no-break-space ()
+  "Strict scanning should preview a path printed after a no-break space."
+  (should
+   (equal (ai-code-session-link-test--listing-previews
+           #'ai-code-session-link--linkify-strict-image-preview-region)
+          '(("one.png" "img/one.png")
+            ("three.jpg" "img/three.jpg")
+            ("two.png" "img/two.png")))))
+
 (ert-deftest ai-code-session-link-test-ghostel-image-preview-strict-visible-wrap-bare-path ()
   "Strict visible scanning should rejoin a wrapped BARE absolute path.
 Regression: `ai-code-session-link--strict-previous-line-prefix' used a
