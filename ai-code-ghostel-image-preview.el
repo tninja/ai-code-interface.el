@@ -95,6 +95,19 @@
   :type 'number
   :group 'ai-code-backends-infra)
 
+(defcustom ai-code-ghostel-image-preview-settle-delay 1.5
+  "Seconds an image path on the live terminal screen waits before its preview.
+
+An AI CLI keeps redrawing the rows of its live screen: it streams a
+command's output in a short tail, then collapses it.  A preview shown
+for such a row would appear and vanish again, and each time the window
+scrolls to keep the cursor visible.  A path row there is previewed only
+once it has stayed unchanged for this many seconds.  Rows in the
+scrollback are final and are previewed at once.  Zero previews every
+row at once."
+  :type 'number
+  :group 'ai-code-backends-infra)
+
 (defcustom ai-code-ghostel-image-preview-prefer-ultra-scroll t
   "Use `ultra-scroll' for wheel events over local image previews.
 
@@ -112,6 +125,18 @@ ordinary pixel-scroll command."
 
 (defvar-local ai-code-ghostel-image-preview--transaction-active nil
   "Non-nil while this buffer is reconciling an image-preview transaction.")
+
+(defconst ai-code-ghostel-image-preview--settle-row-limit 64
+  "Maximum number of image path rows remembered while they settle.")
+
+(defvar-local ai-code-ghostel-image-preview--settle-rows nil
+  "Image path rows seen on the live screen, newest first.
+Each entry is ((START . END) ROW-TEXT . FIRST-SEEN): the link text runs
+from START to END, ROW-TEXT runs from START to the end of END's line,
+and FIRST-SEEN is the `float-time' at which ROW-TEXT was first seen.")
+
+(defvar-local ai-code-ghostel-image-preview--settle-timer nil
+  "Timer that rescans the live screen once waiting rows have settled.")
 
 (defconst ai-code-ghostel-image-preview--start-row-text-limit 200
   "Maximum characters compared to recognize a window's first row.")
@@ -375,15 +400,128 @@ at OVERLAY itself would start it in the middle of that line, and
                       (min (point-max) ghostel--cursor-char-pos)))
       (line-beginning-position))))
 
-(defun ai-code-ghostel-image-preview--position-allowed-p (start _end)
+(defun ai-code-ghostel-image-preview--live-screen-start ()
+  "Return the start of Ghostel's live terminal screen, or nil."
+  (when (fboundp 'ghostel--viewport-start)
+    (let ((start (ignore-errors (ghostel--viewport-start))))
+      (and (integer-or-marker-p start) start))))
+
+(defun ai-code-ghostel-image-preview--row-text (start end)
+  "Return the row text from START to the end of the line holding END."
+  (buffer-substring-no-properties
+   start
+   (save-excursion
+     (goto-char end)
+     (line-end-position))))
+
+(defun ai-code-ghostel-image-preview--row-owned-by-preview-p (start end)
+  "Return non-nil when a live preview already belongs to the link at START.
+END is the end of the link text."
+  (let ((row-end (save-excursion
+                   (goto-char end)
+                   (min (point-max) (1+ (line-end-position))))))
+    (cl-some
+     (lambda (overlay)
+       (and (eql (overlay-get overlay 'ai-code-session-image-link-start)
+                 start)
+            (ai-code-session-link--live-image-preview-overlay-p overlay)))
+     (ai-code-ghostel-image-preview--overlays-in-region start row-end))))
+
+(defun ai-code-ghostel-image-preview--forget-changed-rows ()
+  "Forget waiting rows whose text is no longer in the buffer at their start."
+  (setq ai-code-ghostel-image-preview--settle-rows
+        (cl-remove-if-not
+         (lambda (entry)
+           (let* ((start (car (car entry)))
+                  (text (cadr entry))
+                  (end (+ start (length text))))
+             (and (<= (point-min) start)
+                  (<= end (point-max))
+                  (string= text
+                           (buffer-substring-no-properties start end))
+                  (or (= end (point-max))
+                      (eq (char-after end) ?\n)))))
+         ai-code-ghostel-image-preview--settle-rows)))
+
+(defun ai-code-ghostel-image-preview--settled-p (start end)
+  "Return non-nil when the image path row at START has stayed unchanged.
+END is the end of the link text.  A row seen for the first time, or
+whose text changed since, is remembered and waits
+`ai-code-ghostel-image-preview-settle-delay' seconds."
+  (ai-code-ghostel-image-preview--forget-changed-rows)
+  (let* ((key (cons start end))
+         (text (ai-code-ghostel-image-preview--row-text start end))
+         (entry (assoc key ai-code-ghostel-image-preview--settle-rows)))
+    (if (and entry (string= (cadr entry) text))
+        (>= (- (float-time) (cddr entry))
+            ai-code-ghostel-image-preview-settle-delay)
+      (setq ai-code-ghostel-image-preview--settle-rows
+            (cons (cons key (cons text (float-time)))
+                  (cl-remove key ai-code-ghostel-image-preview--settle-rows
+                             :key #'car :test #'equal)))
+      (when (> (length ai-code-ghostel-image-preview--settle-rows)
+               ai-code-ghostel-image-preview--settle-row-limit)
+        (setcdr (nthcdr (1- ai-code-ghostel-image-preview--settle-row-limit)
+                        ai-code-ghostel-image-preview--settle-rows)
+                nil))
+      (ai-code-ghostel-image-preview--arm-settle-timer)
+      nil)))
+
+(defun ai-code-ghostel-image-preview--arm-settle-timer ()
+  "Arm the settle timer for the earliest row still waiting, if any."
+  (unless (timerp ai-code-ghostel-image-preview--settle-timer)
+    (let ((now (float-time))
+          wait)
+      (dolist (entry ai-code-ghostel-image-preview--settle-rows)
+        (let ((remaining (- (+ (cddr entry)
+                               ai-code-ghostel-image-preview-settle-delay)
+                            now)))
+          (when (> remaining 0)
+            (setq wait (if wait (min wait remaining) remaining)))))
+      (when wait
+        (setq ai-code-ghostel-image-preview--settle-timer
+              (run-at-time (+ wait 0.05) nil
+                           #'ai-code-ghostel-image-preview--settle-timer-fire
+                           (current-buffer)))))))
+
+(defun ai-code-ghostel-image-preview--settle-timer-fire (buffer)
+  "Rescan BUFFER's live screen and visible rows for rows that have settled.
+The whole live screen is scanned, not only the visible rows: the first
+settled preview can push the other settled rows out of view."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq ai-code-ghostel-image-preview--settle-timer nil)
+      (when ai-code-ghostel-image-preview-mode
+        (ai-code-ghostel-image-preview--call-atomic
+         buffer #'ai-code-ghostel-image-preview--refresh-render-region)
+        (ai-code-ghostel-image-preview--arm-settle-timer)))))
+
+(defun ai-code-ghostel-image-preview--reset-settle-state ()
+  "Cancel the settle timer and forget every waiting row."
+  (when (timerp ai-code-ghostel-image-preview--settle-timer)
+    (cancel-timer ai-code-ghostel-image-preview--settle-timer))
+  (setq ai-code-ghostel-image-preview--settle-timer nil
+        ai-code-ghostel-image-preview--settle-rows nil))
+
+(defun ai-code-ghostel-image-preview--position-allowed-p (start end)
   "Return non-nil when an image preview may begin at START.
+END is the end of the link text.
+
 Rows from the live cursor row down hold the TUI's input box, its file
 completion menu, and its status lines, so file names there are not
-previewed."
-  (if-let* ((input-start
-             (ai-code-ghostel-image-preview--input-row-start)))
-      (< start input-start)
-    t))
+previewed.  Above it, a row on the live terminal screen is previewed
+once it has settled, see `ai-code-ghostel-image-preview-settle-delay'.
+A row that already has its preview keeps it."
+  (and (if-let* ((input-start
+                  (ai-code-ghostel-image-preview--input-row-start)))
+           (< start input-start)
+         t)
+       (or (<= ai-code-ghostel-image-preview-settle-delay 0)
+           (when-let* ((live-start
+                        (ai-code-ghostel-image-preview--live-screen-start)))
+             (< start live-start))
+           (ai-code-ghostel-image-preview--row-owned-by-preview-p start end)
+           (ai-code-ghostel-image-preview--settled-p start end))))
 
 (defun ai-code-ghostel-image-preview--overlays-in-region (start end)
   "Return image preview overlays touching START through END."
@@ -1431,6 +1569,7 @@ the global `mwheel-scroll-down-function'."
               #'ai-code-ghostel-image-preview--wheel-scroll-down)
   (setq ai-code-ghostel-image-preview--captured-sources nil
         ai-code-ghostel-image-preview--output-tail "")
+  (ai-code-ghostel-image-preview--reset-settle-state)
   (add-hook 'ghostel-inhibit-anchor-functions
             #'ai-code-ghostel-image-preview--inhibit-anchor-p nil t)
   (add-hook 'window-scroll-functions
@@ -1444,6 +1583,7 @@ the global `mwheel-scroll-down-function'."
 (defun ai-code-ghostel-image-preview-disable ()
   "Disable stable Ghostel image previews in the current buffer."
   (ai-code-ghostel-image-preview--cancel-all-linkify-timers)
+  (ai-code-ghostel-image-preview--reset-settle-state)
   (remove-hook 'ghostel-inhibit-anchor-functions
                #'ai-code-ghostel-image-preview--inhibit-anchor-p t)
   (remove-hook 'window-scroll-functions

@@ -41,7 +41,8 @@
 (ert-deftest test-ai-code-ghostel-image-preview--input-row-allows-unbound-cursor ()
   "Input-row filtering should tolerate Ghostel not binding its cursor yet."
   (with-temp-buffer
-    (let ((was-bound (boundp 'ghostel--cursor-char-pos))
+    (let ((ai-code-ghostel-image-preview-settle-delay 0)
+          (was-bound (boundp 'ghostel--cursor-char-pos))
           (saved (and (boundp 'ghostel--cursor-char-pos)
                       ghostel--cursor-char-pos)))
       (unwind-protect
@@ -56,6 +57,7 @@
 (ert-deftest test-ai-code-ghostel-image-preview--completion-menu-not-allowed ()
   "File names completed below the input row should not be previewed."
   (with-temp-buffer
+    (setq-local ai-code-ghostel-image-preview-settle-delay 0)
     (insert "Saved shot.png\n"
             "❯ @sh\n"
             "  shot.png\n"
@@ -72,6 +74,137 @@
       (should-not (allowed-p "@sh"))
       (should-not (allowed-p "  shot.png"))
       (should-not (allowed-p "sheet.png")))))
+
+(defmacro test-ai-code-ghostel-image-preview--with-live-screen
+    (live-start-line &rest body)
+  "Run BODY in a temporary session buffer with a fake clock and timers.
+Ghostel's live screen starts at line LIVE-START-LINE.  BODY can set the
+variable `now', read `timers', and call `allowed-p' with the text of an
+image path."
+  (declare (indent 1))
+  `(with-temp-buffer
+     (let ((ai-code-ghostel-image-preview-settle-delay 1.5)
+           (now 100.0)
+           (timers nil))
+       (ignore now timers)
+       (insert "● Bash(ls assets/*)\n"
+               "  ⎿  assets/old.png\n"
+               "  ⎿  assets/shot.png\n"
+               "❯ \n")
+       (setq-local ghostel--cursor-char-pos (1- (point-max)))
+       (cl-letf (((symbol-function 'float-time)
+                  (lambda (&optional _time) now))
+                 ((symbol-function 'run-at-time)
+                  (lambda (delay _repeat function &rest args)
+                    (push (list delay function args) timers)
+                    (list 'fake-timer)))
+                 ((symbol-function 'timerp)
+                  (lambda (object)
+                    (eq (car-safe object) 'fake-timer)))
+                 ((symbol-function 'cancel-timer) #'ignore)
+                 ((symbol-function 'ghostel--viewport-start)
+                  (lambda ()
+                    (save-excursion
+                      (goto-char (point-min))
+                      (forward-line (1- ,live-start-line))
+                      (point)))))
+         (cl-flet ((allowed-p (text)
+                     (goto-char (point-min))
+                     (search-forward text)
+                     (ai-code-ghostel-image-preview--position-allowed-p
+                      (match-beginning 0) (match-end 0))))
+           ,@body)))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--live-row-waits-to-settle ()
+  "A path row on the live screen should be previewed only once settled."
+  (test-ai-code-ghostel-image-preview--with-live-screen 1
+    (should-not (allowed-p "assets/shot.png"))
+    (should (= 1 (length timers)))
+    (should (< 1.5 (car (car timers)) 2.0))
+    (setq now 101.0)
+    (should-not (allowed-p "assets/shot.png"))
+    (setq now 101.5)
+    (should (allowed-p "assets/shot.png"))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--changed-row-restarts-wait ()
+  "A live row whose text changes should wait the full delay again."
+  (test-ai-code-ghostel-image-preview--with-live-screen 1
+    (should-not (allowed-p "assets/shot.png"))
+    (goto-char (point-min))
+    (search-forward "assets/shot.png")
+    (insert " (2 files)")
+    (setq-local ghostel--cursor-char-pos (1- (point-max)))
+    (setq now 101.0)
+    (should-not (allowed-p "assets/shot.png"))
+    (setq now 102.0)
+    (should-not (allowed-p "assets/shot.png"))
+    (setq now 102.5)
+    (should (allowed-p "assets/shot.png"))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--candidates-sharing-start-wait-apart ()
+  "Two candidates beginning at one position should not restart each other."
+  (test-ai-code-ghostel-image-preview--with-live-screen 1
+    (goto-char (point-min))
+    (search-forward "assets/old.png")
+    (let* ((start (match-beginning 0))
+           (end (match-end 0))
+           (joined-end (progn (search-forward "assets/shot.png")
+                              (match-end 0))))
+      (should-not (ai-code-ghostel-image-preview--settled-p start end))
+      (should-not (ai-code-ghostel-image-preview--settled-p start joined-end))
+      (setq now 101.5)
+      (should (ai-code-ghostel-image-preview--settled-p start end))
+      (should (ai-code-ghostel-image-preview--settled-p start joined-end)))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--scrollback-row-at-once ()
+  "A path row above the live screen should be previewed at once."
+  (test-ai-code-ghostel-image-preview--with-live-screen 3
+    (should (allowed-p "assets/old.png"))
+    (should-not timers)
+    (should-not (allowed-p "assets/shot.png"))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--zero-delay-at-once ()
+  "A zero settle delay should preview live rows at once."
+  (test-ai-code-ghostel-image-preview--with-live-screen 1
+    (setq ai-code-ghostel-image-preview-settle-delay 0)
+    (should (allowed-p "assets/shot.png"))
+    (should-not timers)))
+
+(ert-deftest test-ai-code-ghostel-image-preview--existing-preview-kept ()
+  "A live row that already has its preview should keep it."
+  (test-ai-code-ghostel-image-preview--with-live-screen 1
+    (goto-char (point-min))
+    (search-forward "assets/shot.png")
+    (let ((overlay (make-overlay (line-end-position)
+                                 (1+ (line-end-position)))))
+      (overlay-put overlay 'ai-code-session-image-preview t)
+      (overlay-put overlay 'ai-code-session-image-link-start
+                   (match-beginning 0))
+      (cl-letf (((symbol-function
+                  'ai-code-session-link--live-image-preview-overlay-p)
+                 (lambda (candidate) (eq candidate overlay))))
+        (should (allowed-p "assets/shot.png"))
+        (should-not timers)))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--settle-timer-rescans-live-screen ()
+  "The settle timer should rescan the session's live screen."
+  (test-ai-code-ghostel-image-preview--with-live-screen 1
+    (setq-local ai-code-ghostel-image-preview-mode t)
+    (let ((buffer (current-buffer))
+          (scans 0))
+      (should-not (allowed-p "assets/shot.png"))
+      (should ai-code-ghostel-image-preview--settle-timer)
+      (setq now 101.6)
+      (cl-letf (((symbol-function
+                  'ai-code-ghostel-image-preview--refresh-render-region)
+                 (lambda ()
+                   (should (eq (current-buffer) buffer))
+                   (setq scans (1+ scans)))))
+        (ai-code-ghostel-image-preview--settle-timer-fire buffer))
+      (should (= scans 1))
+      (should-not ai-code-ghostel-image-preview--settle-timer)
+      (ai-code-ghostel-image-preview--reset-settle-state)
+      (should-not ai-code-ghostel-image-preview--settle-rows))))
 
 (ert-deftest test-ai-code-ghostel-image-preview--toggle-disables-and-enables-sessions ()
   "Toggling should clear previews in Ghostel sessions, then re-enable them."
