@@ -2403,6 +2403,144 @@ the first part of a path wrapped onto the next row."
             ("three.jpg" "img/three.jpg")
             ("two.png" "img/two.png")))))
 
+(ert-deftest ai-code-session-link-test-ghostel-image-preview-listing-padded-rows-apart ()
+  "Right-padded terminal rows should keep each listed image preview intact."
+  (let ((root (make-temp-file "ai-code-session-image-listing-padded-" t)))
+    (unwind-protect
+        (progn
+          (dolist (file '("img/one.png" "img/two.png" "img/three.jpg"))
+            (setq file (expand-file-name file root))
+            (make-directory (file-name-directory file) t)
+            (with-temp-file file
+              (insert "fake image bytes")))
+          (cl-letf (((symbol-function 'display-images-p)
+                     (lambda (&optional _display) t))
+                    ((symbol-function 'create-image)
+                     (lambda (data &rest args)
+                       (list :image data :args args))))
+            (with-temp-buffer
+              (setq default-directory (file-name-as-directory root))
+              (setq-local ai-code-backends-infra--session-directory root)
+              (setq-local ai-code-backends-infra--session-terminal-backend
+                          'ghostel)
+              (insert "● Bash(ls img/*)          \n"
+                      "  ⎿ \u00a0img/one.png          \n"
+                      "     img/two.png          \n"
+                      "     img/three.jpg        \n")
+              (setq buffer-read-only t)
+              (ai-code-session-link--linkify-strict-image-preview-region
+               (point-min) (point-max))
+              (ai-code-session-link--linkify-session-region
+               (point-min) (point-max))
+              (should
+               (equal
+                (sort
+                 (mapcar
+                  (lambda (overlay)
+                    (list (file-name-nondirectory
+                           (overlay-get overlay 'ai-code-session-image-file))
+                          (overlay-get overlay 'ai-code-session-image-link-text)))
+                  (cl-remove-if-not
+                   (lambda (overlay)
+                     (overlay-get overlay 'ai-code-session-image-preview))
+                   (overlays-in (point-min) (point-max))))
+                 (lambda (left right)
+                   (string< (car left) (car right))))
+                '(("one.png" "img/one.png")
+                  ("three.jpg" "img/three.jpg")
+                  ("two.png" "img/two.png")))))))
+      (delete-directory root t))))
+
+(ert-deftest ai-code-session-link-test-ghostel-image-preview-spaced-path-after-no-break-space ()
+  "Full linkification should preview a spaced image path after a no-break space."
+  (let ((root (make-temp-file "ai-code-session-image-listing-spaced-" t)))
+    (unwind-protect
+        (progn
+          (dolist (file '("img/my one.png" "img/my two.png" "img/my three.jpg"))
+            (setq file (expand-file-name file root))
+            (make-directory (file-name-directory file) t)
+            (with-temp-file file
+              (insert "fake image bytes")))
+          (cl-letf (((symbol-function 'display-images-p)
+                     (lambda (&optional _display) t))
+                    ((symbol-function 'create-image)
+                     (lambda (data &rest args)
+                       (list :image data :args args))))
+            (with-temp-buffer
+              (setq default-directory (file-name-as-directory root))
+              (setq-local ai-code-backends-infra--session-directory root)
+              (setq-local ai-code-backends-infra--session-terminal-backend
+                          'ghostel)
+              (insert "● Bash(ls img/*)\n"
+                      "  ⎿ \u00a0img/my one.png\n"
+                      "     img/my two.png\n"
+                      "     img/my three.jpg\n")
+              (setq buffer-read-only t)
+              (ai-code-session-link--linkify-file-region
+               (point-min) (point-max) t)
+              (should
+               (equal
+                (sort
+                 (mapcar
+                  (lambda (overlay)
+                    (list (file-name-nondirectory
+                           (overlay-get overlay 'ai-code-session-image-file))
+                          (overlay-get overlay
+                                       'ai-code-session-image-display-text)))
+                  (cl-remove-if-not
+                   (lambda (overlay)
+                     (overlay-get overlay 'ai-code-session-image-preview))
+                   (overlays-in (point-min) (point-max))))
+                 (lambda (left right)
+                   (string< (car left) (car right))))
+                '(("my one.png" "img/my one.png")
+                  ("my three.jpg" "img/my three.jpg")
+                  ("my two.png" "img/my two.png")))))))
+      (delete-directory root t))))
+
+(ert-deftest ai-code-session-link-test-ghostel-image-preview-strict-wrap-after-no-break-space ()
+  "Strict scanning should rejoin a bare path wrapped after a no-break space."
+  (let* ((root (make-temp-file
+                "ai-code-session-image-preview-nbsp-wrap-" t))
+         (dir (expand-file-name
+               "generated/2d806356-90b2-4e71-82fa-30359ee62190" root))
+         (image-file (expand-file-name "ghostel-wrapped-nbsp-image.png" dir))
+         (split-index (- (length image-file)
+                         (length (file-name-nondirectory image-file)))))
+    (unwind-protect
+        (progn
+          (make-directory dir t)
+          (with-temp-file image-file
+            (insert "fake image bytes"))
+          (cl-letf (((symbol-function 'display-images-p)
+                     (lambda (&optional _display) t))
+                    ((symbol-function 'create-image)
+                     (lambda (data &rest args)
+                       (list :image data :args args))))
+            (with-temp-buffer
+              (setq-local ai-code-backends-infra--session-directory root)
+              (setq-local ai-code-backends-infra--session-terminal-backend
+                          'ghostel)
+              (insert "● Bash(ls)\n  ⎿ \u00a0")
+              (insert (substring image-file 0 split-index))
+              (insert "\n     ")
+              (insert (substring image-file split-index))
+              (insert "\n")
+              (setq buffer-read-only t)
+              (ai-code-session-link--linkify-strict-image-preview-region
+               (point-min) (point-max))
+              (let ((preview-overlays
+                     (cl-remove-if-not
+                      (lambda (overlay)
+                        (overlay-get overlay 'ai-code-session-image-preview))
+                      (overlays-in (point-min) (point-max)))))
+                (should (= (length preview-overlays) 1))
+                (should (equal (overlay-get (car preview-overlays)
+                                            'ai-code-session-image-file)
+                               image-file))))))
+      (when (file-directory-p root)
+        (delete-directory root t)))))
+
 (ert-deftest ai-code-session-link-test-ghostel-image-preview-strict-visible-wrap-bare-path ()
   "Strict visible scanning should rejoin a wrapped BARE absolute path.
 Regression: `ai-code-session-link--strict-previous-line-prefix' used a

@@ -391,7 +391,8 @@ Tolerates Ghostel hard-wrapping via
                  ai-code-session-link--image-extension-regexp
                  "\\)\\)\\(?:\\]\\[[^]\n\r]*\\)?\\]\\]")
          1)
-   (list (concat "\\(?:^\\|[ \t:]\\)\\(" ai-code-session-link--local-image-path-regexp "\\)")
+   (list (concat "\\(?:^\\|[ \t:\N{NO-BREAK SPACE}]\\)\\("
+                 ai-code-session-link--local-image-path-regexp "\\)")
          1))
   "Patterns used to detect image file references with looser path syntax.")
 
@@ -1703,17 +1704,18 @@ When ALLOW-LOCAL-PROBING is nil, only syntactic checks are used."
 (defun ai-code-session-link--image-row-end (start end)
   "Return where the image reference from START to END really ends.
 A reference may continue on the next terminal rows, where a long path
-wraps.  A row that already ends in an image extension is a complete
-path, though, and the next row holds another one, as in a listing of
-image files.  Return the end of the first such row before END, or END."
+wraps.  A row that already ends in an image extension (ignoring trailing
+spaces) is a complete path, though, and the next row holds another one,
+as in a listing of image files.  Return the end of the first such path
+before END, or END."
   (save-excursion
     (goto-char start)
     (let ((case-fold-search t))
       (if (re-search-forward
-           (concat "\\.\\(?:" ai-code-session-link--image-extension-regexp
-                   "\\)\n")
+           (concat "\\(\\.\\(?:" ai-code-session-link--image-extension-regexp
+                   "\\)\\)[ \t]*\n")
            end t)
-          (1- (point))
+          (match-end 1)
         end))))
 
 (defun ai-code-session-link--trim-url-end (start end)
@@ -1990,11 +1992,15 @@ suffix candidate and returns nil."
            ai-code-session-link--visible-image-preview-max-line-width)
        (string-match-p "\\`[-[:alnum:]_./~%+:\\\\]+\\'" line)))
 
+(defconst ai-code-session-link--strict-bare-absolute-path-regexp
+  "\\(?:\\`\\|[ \t\N{NO-BREAK SPACE}]\\)\\(/[^] \t\n\r\N{NO-BREAK SPACE}\"'`<>(){}[]+\\)\\'"
+  "Regexp matching a trailing bare absolute path fragment on a terminal row.")
+
 (defun ai-code-session-link--strict-absolute-path-suffix (line)
   "Return an absolute path suffix from LINE, or nil."
   (when (and (stringp line)
              (string-match
-              "\\(?:\\`\\|[ \t]\\)\\(/[^] \t\n\r\"'`<>(){}[]+\\)\\'"
+              ai-code-session-link--strict-bare-absolute-path-regexp
               line))
     (match-string 1 line)))
 
@@ -2038,7 +2044,7 @@ suffix candidate and returns nil."
                         (concat (substring line (match-beginning 0))
                                 suffix))))
            ((string-match
-             "\\(?:\\`\\|[ \t]\\)\\(/[^] \t\n\r\"'`<>(){}[]+\\)\\'"
+             ai-code-session-link--strict-bare-absolute-path-regexp
              line)
             (setq result
                   (cons (+ content-start (match-beginning 1))
