@@ -289,7 +289,9 @@
     (goto-char (point-min))
 
     (let (captured-prompt)
-      (cl-letf (((symbol-function 'ai-code-read-string)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt choices &rest _) (car choices)))
+                ((symbol-function 'ai-code-read-string)
                  (lambda (_label input &optional _candidate-list) input))
                 ((symbol-function 'ai-code--get-clipboard-text) (lambda () nil))
                 ((symbol-function 'ai-code--get-context-files-string) (lambda () ""))

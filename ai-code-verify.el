@@ -178,8 +178,9 @@ The observation is kept only until this buffer or Emacs is closed."
     status))
 
 (defun ai-code-verify--requirement-context (&optional anchor-summary)
-  "Return the selected text or enclosing Org section as problem context.
-A nonblank region takes precedence; Org section contents are used otherwise.
+  "Return selected text or Org scope as problem context.
+Return `none' when the user explicitly skips editor context.
+A nonblank region takes precedence over the Org scope picker.
 When ANCHOR-SUMMARY is non-nil, remember the selected Org section for an
 optional, user-approved result summary.  No task states are changed."
   (let ((selected (when (use-region-p)
@@ -194,23 +195,32 @@ optional, user-approved result summary.  No task states are changed."
               (line-number-at-pos (region-end))
               selected))
      ((and (derived-mode-p 'org-mode) buffer-file-name)
-    (when-let ((info (ai-code--implement-todo--get-org-todo-section-info t t)))
-      (when anchor-summary
-        (setq ai-code--org-summary-anchor
-              (list :name (replace-regexp-in-string
-                           "\\`\\*+[[:space:]]*" ""
-                           (plist-get info :heading-line))
-                    :end-line (plist-get info :end-line-number))))
-      (concat
-       (format "Org section from %s at line %d:\n%s"
-               (expand-file-name buffer-file-name)
-               (plist-get info :line-number)
-               (ai-code--implement-todo--format-org-section-block info))
-       (unless (plist-get info :inlined)
-         (format "\nRead the full section in %s at lines %d-%d."
-                 (expand-file-name buffer-file-name)
-                 (plist-get info :line-number)
-                 (plist-get info :end-line-number))))))
+      (when-let* ((info (ai-code--implement-todo--get-org-todo-section-info t t)))
+        (pcase (plist-get info :scope)
+          ('none 'none)
+          ('file
+           (if (plist-get info :inlined)
+               (format "Whole Org file %s:\n%s"
+                       (expand-file-name buffer-file-name) (plist-get info :content))
+             (format "Read the whole Org file %s for the requirements."
+                     (expand-file-name buffer-file-name))))
+          (_
+           (when anchor-summary
+             (setq ai-code--org-summary-anchor
+                   (list :name (replace-regexp-in-string
+                                "\\`\\*+[[:space:]]*" ""
+                                (plist-get info :heading-line))
+                         :end-line (plist-get info :end-line-number))))
+           (concat
+            (format "Org section from %s at line %d:\n%s"
+                    (expand-file-name buffer-file-name)
+                    (plist-get info :line-number)
+                    (ai-code--implement-todo--format-org-section-block info))
+            (unless (plist-get info :inlined)
+              (format "\nRead the full section in %s at lines %d-%d."
+                      (expand-file-name buffer-file-name)
+                      (plist-get info :line-number)
+                      (plist-get info :end-line-number))))))))
      (t nil))))
 
 (defun ai-code-verify--target-scope (target &optional pr-url)
@@ -248,10 +258,11 @@ optional, user-approved result summary.  No task states are changed."
         "Review the precise head, not an unrelated local branch.")))
     (_ (error "Unknown verification target: %S" target))))
 
-(defun ai-code-verify--prompt (target-scope requirements context)
+(defun ai-code-verify--prompt (target-scope requirements context &optional omit-repo-context)
   "Build a discussion-first verification brief.
 TARGET-SCOPE identifies the change; REQUIREMENTS are the user's problem
-description, and CONTEXT is selected editor text or an Org subtree."
+description, and CONTEXT is selected editor text or Org content.
+OMIT-REPO-CONTEXT skips stored repository context."
   (ai-code--compose-question-brief
    :goal
    (concat
@@ -261,7 +272,7 @@ description, and CONTEXT is selected editor text or an Org subtree."
    :scope target-scope
    :context
    (concat
-    (or (ai-code--format-repo-context-info) "")
+    (unless omit-repo-context (ai-code--format-repo-context-info))
     (when (and context (not (string-blank-p context)))
       (concat "\n\nSelected task/requirements context (may include original references and AI-generated notes):\n" context)))
    :boundaries
@@ -415,7 +426,8 @@ before sending; cancel without sending.  Continue discussing evidence
 without changing code, PR metadata, or Org task state."
   (interactive)
   (let* ((ai-code--org-summary-anchor nil)
-         (context (ai-code-verify--requirement-context t))
+         (editor-context (ai-code-verify--requirement-context t))
+         (context (and (stringp editor-context) editor-context))
          (target-choice
           (completing-read "Verify changes in: "
                            '("Current branch" "GitHub PR")
@@ -440,7 +452,7 @@ without changing code, PR metadata, or Org task state."
     ;; permitted write, and only after the user concludes the discussion.
     (ai-code-with-prompt-policy (:org-summary t)
       (ai-code-verify--confirm-and-send
-       (ai-code-verify--prompt target-scope requirements context)
+       (ai-code-verify--prompt target-scope requirements context (eq editor-context 'none))
        (when (eq target 'branch)
          (ai-code-verify--capture-code-state (ai-code--git-root)))
        nil nil "Verify with session: "))))
@@ -479,8 +491,10 @@ Ask for context or references if neither is available.  Reuse Verify's
 editable prompt and optional Org summary without observing Git state."
   (interactive)
   (let* ((ai-code--org-summary-anchor nil)
-         (context (ai-code-verify--requirement-context t))
-         (repo-context (ai-code--format-repo-context-info))
+         (editor-context (ai-code-verify--requirement-context t))
+         (context (and (stringp editor-context) editor-context))
+         (repo-context (unless (eq editor-context 'none)
+                         (ai-code--format-repo-context-info)))
          (manual (when (and (string-blank-p (or context ""))
                             (string-blank-p (or repo-context "")))
                    (ai-code-verify--read-optional
@@ -629,7 +643,7 @@ requirements or the enclosing Org task section, the Verify Compose
 flow and its optional result summary.  Do not perform deployment actions."
   (interactive)
   (let* ((ai-code--org-summary-anchor nil)
-         (context (ai-code-verify--requirement-context t))
+         (editor-context (ai-code-verify--requirement-context t))
          (url (ai-code-verify--read-change-url initial-url))
          (environment (ai-code-verify--read-optional
                        "Target deployment environment / hosts: ")))
@@ -649,7 +663,7 @@ flow and its optional result summary.  Do not perform deployment actions."
             ('gh-cli "gh CLI")
             (_ "GitHub MCP or gh CLI"))
           " when available. Use the actual merged and deployed revisions.")
-         nil context)
+         nil (and (stringp editor-context) editor-context) (eq editor-context 'none))
         ai-code-verify--mandatory-deployment-rule)
        nil ai-code-verify--mandatory-deployment-rule))))
 
@@ -721,7 +735,8 @@ named verify.org) and, optionally, the target environment.  Cases come
 from the AI coding session, the selected region or current Org task
 section when available, and an optional list of documents (RET to skip)."
   (interactive)
-  (let* ((context (ai-code-verify--requirement-context))
+  (let* ((editor-context (ai-code-verify--requirement-context))
+         (context (and (stringp editor-context) editor-context))
          (dir (read-directory-name
                "Directory for verify.org: "
                (if buffer-file-name

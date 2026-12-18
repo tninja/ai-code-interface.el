@@ -13,6 +13,19 @@ session can check its work against them.
 From the task, use =C-c a K= for [[file:./verification.org][branch, PR or independent verification]].
 Use [[file:./sessions.org][the dashboard]] to see which sessions are associated with the task.
 
+** Choose Org Context
+
+When a code change, TODO action, or Verify starts inside an eligible Org
+section, =Select Org section scope= defaults to that section. You can also
+choose an ancestor, =Whole Org file=, or =None (no context)=. A selected
+region takes precedence over the picker.
+
+=Whole Org file= includes the preamble and all sections, even in a narrowed
+buffer. Long saved scopes can be passed by reference. Unsaved edits are
+included in the prompt. =None (no context)= lets you enter the request
+without attaching Org text or other automatic editor context. You can
+separately opt in to appending a result summary under an Org heading.
+
 ** Portable Agent Handoff via Task Files
 
 Choose =Handoff / checkpoint= under =C-c a K= (=ai-code-agent-handoff-or-checkpoint=).

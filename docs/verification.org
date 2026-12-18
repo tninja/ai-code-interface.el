@@ -23,9 +23,10 @@ have requirements or another agent's results to verify.
 
 Select the requirement or place point in the relevant Org subtree, including
 a completed one. Press =C-c a K= and choose =Verify branch / PR vs requirements=
-(=ai-code-verify-current-work=). The command uses the selection first, then
-the enclosing task section. It asks for a problem statement only when neither
-is available.
+(=ai-code-verify-current-work=). Verify uses selected text first. Without a
+selection, [[file:tasks.org::*Choose Org Context][choose the Org context]] from the enclosing section, an ancestor,
+or the whole file. Choose =None (no context)= to supply a problem statement
+without attaching editor context.
 
 - *Current branch* needs a requirement. The agent identifies the comparison base, asks if it is ambiguous, and reviews committed changes separately from staged and unstaged edits.
 - *GitHub PR* needs a URL. You can leave the problem statement blank to have the agent trace the original issue. It uses GitHub MCP or =gh= when available to inspect the base, head, diff, surrounding code, discussion, and CI. A local checkout is optional.
