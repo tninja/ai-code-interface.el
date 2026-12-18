@@ -724,19 +724,44 @@ not already exist, so the backend has a concrete document to create or update."
                                   final-prompt)))))
 
 (defun ai-code--pr-learning-target (url)
-  "Return canonical PR URL and guide file name for URL.
-Accept GitHub-style PR URLs, including links to files or comments."
-  (save-match-data
-    (unless (string-match
-             (concat "\\`\\(https?://[[:alnum:].:-]+/"
-                     "\\([[:alnum:]_.-]+\\)/\\([[:alnum:]_.-]+\\)"
-                     "/pull/\\([0-9]+\\)\\)\\(?:[/?#][^[:space:]]*\\)?\\'")
-             url)
-      (user-error "Provide a GitHub pull request URL"))
-    (list (match-string 1 url)
-          (format "pr-learning-%s-%s-%s.org"
-                  (match-string 2 url) (match-string 3 url)
-                  (match-string 4 url)))))
+  "Return canonical PR reference and guide file name for URL.
+GitHub PR URLs, including links to files or comments, are canonicalized.
+Any other non-empty reference (GitLab MR, Gerrit change, PR number...)
+is kept verbatim and a stable file name is derived from it."
+  (let ((url (and (stringp url) (string-trim url))))
+    (save-match-data
+      (cond
+       ((or (null url) (string-empty-p url))
+        (user-error "Provide a pull request URL or reference"))
+       ((string-match
+         (concat "\\`\\(https?://[[:alnum:].:-]+/"
+                 "\\([[:alnum:]_.-]+\\)/\\([[:alnum:]_.-]+\\)"
+                 "/pull/\\([0-9]+\\)\\)\\(?:[/?#][^[:space:]]*\\)?\\'")
+         url)
+        (list (match-string 1 url)
+              (format "pr-learning-%s-%s-%s.org"
+                      (match-string 2 url) (match-string 3 url)
+                      (match-string 4 url))))
+       (t
+        (let* ((raw-slug (string-trim
+                          (downcase
+                           (replace-regexp-in-string
+                            "[^A-Za-z0-9]+" "-"
+                            (replace-regexp-in-string "\\`https?://" "" url)))
+                          "-+" "-+"))
+               (short-slug (string-trim-right
+                            (truncate-string-to-width raw-slug 64)
+                            "-+"))
+               (digest (substring
+                        (secure-hash 'sha256
+                                     (encode-coding-string url 'utf-8))
+                        0 12)))
+          (list url
+                (format "pr-learning-%s-%s.org"
+                        (if (string-empty-p short-slug)
+                            "reference"
+                          short-slug)
+                        digest))))))))
 
 (defun ai-code--pr-learning-boundary (url output)
   "Return the document-only write boundary for URL and OUTPUT."

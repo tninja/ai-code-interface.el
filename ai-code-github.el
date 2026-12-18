@@ -383,13 +383,8 @@ Merge Conflict Resolution Steps:
 (defun ai-code--build-pr-value-simplification-init-prompt (review-source pr-url)
   "Build a discussion-only simplification prompt for REVIEW-SOURCE and PR-URL."
   (let ((pr-url (and (stringp pr-url) (string-trim pr-url))))
-    (unless (and pr-url
-                 (string-match-p
-                  (concat "\\`https?://[[:alnum:].:-]+/"
-                          "[[:alnum:]_.-]+/[[:alnum:]_.-]+/pull/[0-9]+"
-                          "\\(?:[/?#][^[:space:]]*\\)?\\'")
-                  pr-url))
-      (user-error "Provide a GitHub pull request URL"))
+    (when (or (null pr-url) (string-empty-p pr-url))
+      (user-error "Provide a pull request URL or reference"))
     (require 'ai-code-agile)
     (concat
      ai-code--value-simplification-discussion

@@ -2,10 +2,11 @@
 
 ;; Author: Kang Tu <tninja@gmail.com>
 ;; Assisted-by:
-;; - CodexCLI:GPT-5.5
+;; - CodexCLI:GPT-6.2
+;; - AntigravityCLI:Gemini-4-Neon
+;; - ClaudeCode:Opus-5.5
+;; - PI:Gemini-4-Carbon
 ;; - GithubCopilotCLI:GPT-5.4
-;; - AntigravityCLI:Gemini-Flash-3.7
-;; - ClaudeCode:Opus-4.8
 ;; - MuseCode:Muse-Spark-1.2
 ;; - GeminiCLI:gemini-flash-3.5
 ;;

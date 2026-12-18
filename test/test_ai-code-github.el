@@ -1116,11 +1116,18 @@ branch as the PR base."
              (regexp-quote "Pull request: https://github.com/acme/demo/pull/42\n")
              prompt))))
 
-(ert-deftest ai-code-test-pr-value-simplification-rejects-non-pr-url ()
-  "A blank URL or issue URL cannot start a PR-only discussion."
-  (dolist (url '("" "   " "https://github.com/acme/demo/issues/42"))
+(ert-deftest ai-code-test-pr-value-simplification-rejects-blank-reference ()
+  "A blank PR reference cannot start a PR discussion."
+  (dolist (url '(nil "" "   "))
     (should-error (ai-code--build-pr-init-prompt 'gh-cli url 'value-simplify-pr)
                   :type 'user-error)))
+
+(ert-deftest ai-code-test-pr-value-simplification-accepts-non-github-reference ()
+  "Non-GitHub PR references are passed to the prompt verbatim."
+  (let ((url "https://gitlab.com/acme/demo/-/merge_requests/12"))
+    (should (string-search (concat "Pull request: " url "\n")
+                           (ai-code--build-pr-init-prompt
+                            'gh-cli (concat " " url " ") 'value-simplify-pr)))))
 
 (ert-deftest ai-code-test-pr-review-prompt-checks-verification-and-gate-integrity ()
   "PR review should guard against test/gate gaming, bad deps, and counterexamples."
