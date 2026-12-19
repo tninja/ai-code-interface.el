@@ -189,6 +189,15 @@ buffer name, or nil when BUFFER does not use managed session naming."
                 (ai-code-backends-infra--unique-session-buffer-name
                  prefix dir new-instance)
               candidate)))
+      (when-let* ((dir dir)
+                  (table (buffer-local-value
+                          'ai-code-backends-infra--session-process-table buffer))
+                  (owner (gethash (ai-code-backends-infra--session-key dir new-instance)
+                                  table))
+                  ((not (eq owner (buffer-local-value
+                                   'ai-code-backends-infra--session-process buffer))))
+                  ((process-live-p owner)))
+        (user-error "Session label '%s' is already running" label))
       (when-let* ((existing (get-buffer target-name))
                   ((not (eq existing buffer))))
         (if-let* ((proc (get-buffer-process existing))
@@ -204,13 +213,12 @@ buffer name, or nil when BUFFER does not use managed session naming."
                           buffer)))
         (let ((old-key (ai-code-backends-infra--session-key dir old-instance))
               (new-key (ai-code-backends-infra--session-key dir new-instance))
-              (proc (or (get-buffer-process buffer)
-                        (buffer-local-value
-                         'ai-code-backends-infra--session-process buffer))))
+              (proc (or (buffer-local-value
+                         'ai-code-backends-infra--session-process buffer)
+                        (get-buffer-process buffer))))
           (unless (equal old-key new-key)
             (when (and proc (eq (gethash old-key table) proc))
-              (remhash old-key table))
-            (when proc
+              (remhash old-key table)
               (puthash new-key proc table)))))
       target-name)))
 
@@ -229,102 +237,80 @@ buffer name, or nil when BUFFER does not use managed session naming."
       (when (eq existing buffer)
         (remhash key ai-code-backends-infra--directory-buffer-map)))))
 
-(defun ai-code-backends-infra--cleanup-session (directory buffer-name process-table
-                                                          &optional instance-name prefix event)
-  "Clean up a session for DIRECTORY using BUFFER-NAME and PROCESS-TABLE.
-INSTANCE-NAME and PREFIX identify the session map entry to remove.
-EVENT is the process sentinel event string.  When EVENT is non-nil and does
-not start with \"finished\", the buffer is preserved so the user can inspect
-any error output left behind by the CLI."
-  (let* ((resolved-instance (or instance-name
-                                (and prefix
-                                     (ai-code-backends-infra--session-instance-name
-                                      buffer-name
-                                      prefix))
-                                 "default"))
-         (key (ai-code-backends-infra--session-key directory resolved-instance)))
-    (remhash key process-table))
-  (when-let* ((buffer (get-buffer buffer-name)))
+(defun ai-code-session-lifecycle--release (buffer process table prefix directory)
+  "Release PROCESS entries in TABLE and detach its BUFFER for PREFIX and DIRECTORY.
+Return non-nil if BUFFER still belongs to this session.  Match by object
+identity even if a rename changed the key or a new session reused the name."
+  (when (and table process)
+    (maphash (lambda (key owner)
+               (when (eq process owner) (remhash key table)))
+             table))
+  (when (and (buffer-live-p buffer)
+             (or (null process)
+                 (eq process (buffer-local-value
+                              'ai-code-backends-infra--session-process buffer))))
     (ai-code-backends-infra--forget-session-buffer prefix directory buffer)
     (ai-code-session-unregister buffer)
-    (when (buffer-live-p buffer)
-      (when (or (null event)
-                (string-prefix-p "finished" event))
-        (kill-buffer buffer)))))
+    t))
 
-(defun ai-code-backends-infra--install-session-sentinel (process working-dir buffer-name
-                                                                 process-table resolved-instance
-                                                                 prefix cleanup-fn &optional buffer)
-  "Install exit cleanup sentinel on PROCESS, preserving backend sentinels.
-WORKING-DIR, BUFFER-NAME, PROCESS-TABLE, RESOLVED-INSTANCE, PREFIX,
-CLEANUP-FN, and optional BUFFER identify the session resources to clean
-up when PROCESS exits."
-  (let ((previous-sentinel
-         (ignore-errors
-           (or (process-get process 'ai-code-backends-infra--ghostel-sentinel)
-               (process-get process 'ai-code-backends-infra--mistty-sentinel))))
-        (mistty-sentinel (ignore-errors
-                           (process-get process 'ai-code-backends-infra--mistty-sentinel))))
+(defun ai-code-backends-infra--cleanup-session
+    (directory buffer-name process-table &optional instance-name prefix event process buffer)
+  "Clean up the session in DIRECTORY and PROCESS-TABLE after EVENT.
+Use the original PROCESS and BUFFER for asynchronous cleanup.  Synchronous
+callers without a process use BUFFER-NAME, INSTANCE-NAME and PREFIX.
+Keep abnormal exits visible for diagnostics."
+  (unless process
+    (setq buffer (get-buffer buffer-name))
+    (remhash (ai-code-backends-infra--session-key
+              directory (or instance-name
+                            (and prefix (ai-code-backends-infra--session-instance-name
+                                         buffer-name prefix))))
+             process-table))
+  (when (and (ai-code-session-lifecycle--release
+              buffer process process-table prefix directory)
+             (or (null event) (string-prefix-p "finished" event))
+             (buffer-live-p buffer))
+    (kill-buffer buffer)))
+
+(defun ai-code-backends-infra--install-session-sentinel
+    (process working-dir buffer-name process-table resolved-instance prefix
+             cleanup-fn &optional buffer)
+  "Chain the native sentinel and run CLEANUP-FN once on PROCESS exit.
+Capture BUFFER at installation, using BUFFER-NAME as a fallback.
+WORKING-DIR, PROCESS-TABLE, RESOLVED-INSTANCE and PREFIX describe the launch."
+  (let* ((target (or buffer (get-buffer buffer-name)))
+         (mistty (ignore-errors
+                   (process-get process 'ai-code-backends-infra--mistty-sentinel)))
+         (native (or (ignore-errors
+                       (process-get process 'ai-code-backends-infra--ghostel-sentinel))
+                     mistty))
+         finished)
     (set-process-sentinel
      process
      (lambda (proc event)
-       (when (or (not mistty-sentinel)
-                 (memq (process-status proc) '(exit signal failed closed)))
-         (when previous-sentinel
-           (ignore-errors
-             (funcall previous-sentinel proc event)))
-         (let* ((target-buffer
-                 (or (and (buffer-live-p buffer) buffer)
-                     (let ((proc-buf (and (processp proc) (process-buffer proc))))
-                       (and (buffer-live-p proc-buf) proc-buf))))
-                (current-name (if target-buffer
-                                  (buffer-name target-buffer)
-                                buffer-name))
-                (current-instance
-                 (or (and target-buffer prefix
-                          (ai-code-backends-infra--session-instance-name
-                           current-name prefix))
-                     resolved-instance)))
-           (ai-code-backends-infra--cleanup-session
-            working-dir
-            current-name
-            process-table
-            current-instance
-            prefix
-            (ai-code-backends-infra-ghostel-child-exit-event proc event)))
-         (when cleanup-fn
-           (funcall cleanup-fn)))))))
+       (let ((exited (memq (ignore-errors (process-status proc))
+                           '(exit signal failed closed nil))))
+         (unless finished
+           (setq finished exited)
+           (when (and native (or exited (not mistty)))
+             (ignore-errors (funcall native proc event)))
+           (when exited
+             (unwind-protect
+                 (ai-code-backends-infra--cleanup-session
+                  working-dir buffer-name process-table resolved-instance prefix
+                  (ai-code-backends-infra-ghostel-child-exit-event proc event)
+                  proc target)
+               (when cleanup-fn (funcall cleanup-fn))))))))))
 
-(defun ai-code-backends-infra--install-session-kill-hook (buffer process working-dir buffer-name
-                                                                  process-table resolved-instance
-                                                                  prefix)
-  "Install buffer-local `kill-buffer-hook' in BUFFER to clean session state.
-Removes the `process-table' entry only if it still points to PROCESS, using
-WORKING-DIR, BUFFER-NAME, PROCESS-TABLE, RESOLVED-INSTANCE, and PREFIX."
+(defun ai-code-backends-infra--install-session-kill-hook
+    (buffer process working-dir _buffer-name process-table _resolved-instance prefix)
+  "Release PROCESS in PROCESS-TABLE when BUFFER is killed.
+Forget the selection for WORKING-DIR and PREFIX only if BUFFER owns it."
   (with-current-buffer buffer
     (add-hook 'kill-buffer-hook
               (lambda ()
-                (when process-table
-                  (let ((key (ai-code-backends-infra--session-key
-                              working-dir
-                              (or (and prefix
-                                       (ai-code-backends-infra--session-instance-name
-                                        (buffer-name (current-buffer))
-                                        prefix))
-                                  resolved-instance
-                                  (and prefix
-                                       (ai-code-backends-infra--session-instance-name
-                                        buffer-name
-                                        prefix))
-                                  "default"))))
-                    ;; Only remove if the table still points to this buffer's process.
-                    (when (eq (gethash key process-table) process)
-                      (remhash key process-table))))
-                (ai-code-session-unregister (current-buffer))
-                (ai-code-backends-infra--forget-session-buffer
-                 prefix
-                 working-dir
-                 (current-buffer)))
+                (ai-code-session-lifecycle--release
+                 (current-buffer) process process-table prefix working-dir))
               nil t)))
 
 (defun ai-code-backends-infra--finalize-started-session (buffer process
@@ -356,12 +342,14 @@ behavior."
    buffer working-dir prefix task-file)
   (ai-code-backends-infra--display-buffer-in-side-window buffer))
 
-(defun ai-code-backends-infra--handle-session-start-failure
-    (buffer session-key process-table &optional prefix command working-dir)
+(cl-defun ai-code-backends-infra--handle-session-start-failure
+    (buffer session-key process-table &optional prefix command working-dir
+            (failed-process (gethash session-key process-table)))
   "Handle startup failure for BUFFER and SESSION-KEY in PROCESS-TABLE.
-PREFIX, COMMAND, and WORKING-DIR identify the failed launch."
-  (let ((process (gethash session-key process-table)))
-    (remhash session-key process-table)
+PREFIX, COMMAND, and WORKING-DIR identify the launch of FAILED-PROCESS."
+  (let ((process failed-process))
+    (when (eq process (gethash session-key process-table))
+      (remhash session-key process-table))
     (ai-code-startup-diagnostics-report
      buffer process
      (or prefix

@@ -1985,7 +1985,7 @@ TASK-FILE and SOURCE-BUFFER preserve file-to-session binding."
            process-table
            prefix
            command
-           working-dir)
+           working-dir process)
         (ai-code-backends-infra--cleanup-failed-launch cleanup-fn)))))
 
 (defun ai-code-backends-infra--toggle-or-create-session (working-dir buffer-name process-table command

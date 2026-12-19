@@ -52,5 +52,37 @@
       (should (eq reported 'old))
       (should (eq (gethash 'key table) 'new)))))
 
+(ert-deftest ai-code-lifecycle-real-pipe-retains-diagnostics ()
+  "Ignore live notifications, then detach a failed pipe exactly once."
+  (let* ((buffer (generate-new-buffer "*codex[pipe]*"))
+         (proc (make-pipe-process :name "ai-code-exit" :buffer buffer :noquery t))
+         (table (make-hash-table :test 'equal))
+         (key (ai-code-backends-infra--session-key "/tmp/" "default"))
+         (count 0))
+    (unwind-protect
+        (progn
+          (puthash key proc table)
+          (with-current-buffer buffer
+            (setq-local ai-code-backends-infra--session-process proc))
+          (ai-code-session-register :buffer buffer :backend "codex" :repo-root "/tmp/")
+          (ai-code-backends-infra--install-session-sentinel
+           proc "/tmp/" (buffer-name buffer) table "default" "codex"
+           (lambda () (cl-incf count)) buffer)
+          (let ((callback (process-sentinel proc)))
+            (funcall callback proc "open\n")
+            (should (eq (gethash key table) proc))
+            (should (zerop count))
+            ;; A Ghostel pipe reports "finished" even for a failed child.
+            (process-put proc 'ghostel--exit-status 1)
+            (delete-process proc)
+            (funcall callback proc "failed\n")
+            (should (= count 1))
+            (should-not (gethash key table))
+            (should-not (ai-code-session-get buffer))
+            (should (buffer-live-p buffer))))
+      (when (process-live-p proc) (delete-process proc))
+      (ai-code-session-unregister buffer)
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
 (provide 'test_ai-code-session-lifecycle)
 ;;; test_ai-code-session-lifecycle.el ends here
