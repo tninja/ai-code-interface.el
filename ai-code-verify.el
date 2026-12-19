@@ -385,14 +385,17 @@ SOURCE-RULE replaces the default code-specific source rule when non-nil.
 SELECT-SESSION-PROMPT, when non-nil, offers to pick a live session when
 multiple sessions are running."
   (let* ((origin (current-buffer))
+         (observation (when code-state
+                        (concat "\n\nInitial code observation before Compose:\n"
+                                (ai-code-verify--code-state-text code-state))))
          current
          (sent
           (ai-code--confirm-and-send
            "Edit Verify prompt (read-only rule appended)"
-           (concat prompt
-                   (when code-state
-                     (concat "\n\nInitial code observation before Compose:\n"
-                             (ai-code-verify--code-state-text code-state))))
+           (concat prompt observation)
+           :transient-context observation
+           :constraints (concat extra-rule ai-code-verify--mandatory-read-only-suffix
+                                (or source-rule ai-code-verify--mandatory-source-rule))
            :force-compose t
            :select-session-prompt select-session-prompt
            :after-edit
@@ -404,10 +407,7 @@ multiple sessions are running."
                        (concat "\n\nCurrent code observation after Compose (supersedes the initial observation):\n"
                                (unless (ai-code-verify--same-code-state-p code-state current)
                                  "Code changed while Compose was open, or its identity is unavailable.\n")
-                               (ai-code-verify--code-state-text current)))
-                     extra-rule
-                     ai-code-verify--mandatory-read-only-suffix
-                     (or source-rule ai-code-verify--mandatory-source-rule))))))
+                               (ai-code-verify--code-state-text current))))))))
     ;; Sending selects the session window, so store in the invoking buffer.
     ;; A nil result means missing-session recovery was declined.
     (when (and sent current (buffer-live-p origin))
@@ -597,12 +597,13 @@ the original subtree.  No other agent writes are requested."
         (unless (string-blank-p edited)
           (let ((reviewer (ai-code-send--select-session "Verify with session: "))
                 (ai-code--prompt-already-edited t)
-                (ai-code--prompt-before-send-additions edited))
+                (ai-code--prompt-request
+                 (make-ai-code-prompt-request :draft edited :constraints rule)))
             (when (or (buffer-modified-p)
                       (not (equal reference (ai-code-verify--org-section-reference))))
               (user-error "Org section changed; restart verification"))
             (ai-code--insert-prompt
-             (concat edited rule)
+             (ai-code-prompt-request-text ai-code--prompt-request)
              (lambda (text)
                (ai-code--send-prompt-to-session-buffer text reviewer)))))))))
 

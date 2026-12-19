@@ -10,6 +10,7 @@
 
 ;;; Code:
 
+(require 'ai-code-prompt-request)
 (require 'cl-lib)
 (require 'org)
 (require 'magit)
@@ -124,12 +125,6 @@ This controls prompt additions, not agent permissions or filesystem access."
 
 (defvar ai-code--prompt-already-edited nil
   "Non-nil when the complete prompt has already been edited for this send.")
-
-(defvar ai-code--last-sent-prompt nil
-  "Draft of the last successfully submitted AI Code prompt.")
-
-(defvar ai-code--prompt-before-send-additions nil
-  "Edited draft before any send-time additions for the current prompt.")
 
 (defun ai-code-prompt-context-memoize (context key producer)
   "Return the cached value for KEY in CONTEXT, calling PRODUCER once."
@@ -616,11 +611,9 @@ Return t when sent, nil when the user cancelled."
 (defun ai-code--send-and-remember-prompt (prompt draft &optional send-function)
   "Dispatch PROMPT via SEND-FUNCTION and remember DRAFT on success.
 Use the ordinary AI Code transport when SEND-FUNCTION is nil."
-  (let ((draft (substring-no-properties draft)))
-    (when-let* ((sent (funcall (or send-function #'ai-code--send-prompt) prompt)))
-      (unless (string-blank-p draft)
-        (setq ai-code--last-sent-prompt draft))
-      sent)))
+  (when-let* ((sent (funcall (or send-function #'ai-code--send-prompt) prompt)))
+    (ai-code-prompt-request-remember draft)
+    sent))
 
 (defun ai-code--write-prompt-to-file-and-send (prompt-text &optional send-function)
   "Prepare PROMPT-TEXT, record the final text, and send it to the AI.
@@ -647,7 +640,10 @@ are reported but do not prevent sending."
       (message "No writable prompt history directory; sending without history"))
     (let ((default-directory original-default-directory))
       (ai-code--send-and-remember-prompt
-       full-prompt (or ai-code--prompt-before-send-additions prompt-text)
+       full-prompt
+       (if ai-code--prompt-request
+           (ai-code-prompt-request-draft ai-code--prompt-request)
+         prompt-text)
        send-function))))
 
 (defun ai-code--process-word-for-filepath (word git-root-truename)
@@ -945,8 +941,9 @@ use the command path when no alternate transport is supplied."
                             (ai-code--org-summary-instruction
                              (ai-code--resolve-org-summary-anchor)))
                   processed-prompt))
-               (ai-code--prompt-before-send-additions
-                (or ai-code--prompt-before-send-additions prompt-text)))
+               (ai-code--prompt-request
+                (or ai-code--prompt-request
+                    (make-ai-code-prompt-request :draft prompt-text))))
           (if send-function
               (ai-code--write-prompt-to-file-and-send final-prompt send-function)
             (ai-code--write-prompt-to-file-and-send final-prompt)))))))

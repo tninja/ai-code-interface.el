@@ -11,6 +11,7 @@
 
 ;;; Code:
 
+(require 'ai-code-prompt-request)
 (require 'cl-lib)  ; For `cl-subseq`
 (require 'imenu)
 (require 'magit)
@@ -84,11 +85,14 @@ Return nil when compose is cancelled."
 
 (cl-defun ai-code--confirm-and-send (prompt-label initial-prompt
                                                   &key force-compose after-edit
+                                                  constraints transient-context
                                                   remember-after-edit
                                                   select-session-prompt)
   "Edit INITIAL-PROMPT with PROMPT-LABEL, then send to AI once.
 FORCE-COMPOSE always uses compose.  AFTER-EDIT, when non-nil, transforms
 the accepted text before sending, for example to append mandatory rules.
+CONSTRAINTS are mandatory instructions for both first send and replay.
+Omit the exact TRANSIENT-CONTEXT block from the saved draft.
 When REMEMBER-AFTER-EDIT is non-nil, keep the AFTER-EDIT result as the
 saved draft for `ai-code-send-last-prompt' instead of the pre-transform
 input.  When SELECT-SESSION-PROMPT is non-nil, offer to pick one of the
@@ -102,10 +106,16 @@ blank text skips the transform and all send side effects."
                 (when (fboundp 'ai-code-send--maybe-select-session-sender)
                   (ai-code-send--maybe-select-session-sender
                    select-session-prompt))))
-             (final-prompt (if after-edit (funcall after-edit prompt) prompt))
-             (ai-code--prompt-already-edited t)
-             (ai-code--prompt-before-send-additions
-              (if remember-after-edit final-prompt prompt)))
+             (prepared (if after-edit (funcall after-edit prompt) prompt))
+             (draft (if remember-after-edit prepared prompt))
+             (ai-code--prompt-request
+              (make-ai-code-prompt-request
+               :draft (if (and transient-context (not (string-empty-p transient-context)))
+                          (string-replace transient-context "" draft)
+                        draft)
+               :constraints constraints))
+             (final-prompt (ai-code-prompt-request-text ai-code--prompt-request prepared))
+             (ai-code--prompt-already-edited t))
         (if resolved-send-function
             (ai-code--insert-prompt final-prompt resolved-send-function)
           (ai-code--insert-prompt final-prompt))))))
