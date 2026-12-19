@@ -1948,9 +1948,12 @@ TASK-FILE and SOURCE-BUFFER preserve file-to-session binding."
          started)
     (unwind-protect
         (progn
-          (when (and ai-code-backends-infra--launch-buffer-init-fn
-                     (buffer-live-p new-buffer))
-            (funcall ai-code-backends-infra--launch-buffer-init-fn new-buffer))
+          (when (buffer-live-p new-buffer)
+            (with-current-buffer new-buffer
+              (setq-local ai-code-backends-infra--session-process-table process-table
+                          ai-code-backends-infra--session-process process))
+            (when ai-code-backends-infra--launch-buffer-init-fn
+              (funcall ai-code-backends-infra--launch-buffer-init-fn new-buffer)))
           (puthash session-key process process-table)
           (sleep-for ai-code-backends-infra-terminal-initialization-delay)
           (setq started (and process (process-live-p process))))

@@ -84,5 +84,48 @@
       (ai-code-session-unregister buffer)
       (when (buffer-live-p buffer) (kill-buffer buffer)))))
 
+(ert-deftest ai-code-lifecycle-late-exit-during-startup-sleep-preserves-reused-buffer ()
+  "An old exit sentinel during startup sleep must not kill a reused buffer."
+  (let* ((ai-code-session--sessions (make-hash-table :test 'equal))
+         (ai-code-backends-infra--directory-buffer-map (make-hash-table :test 'equal))
+         (buffer (generate-new-buffer "*eat[startup-race]*"))
+         (name (buffer-name buffer))
+         (proc1 (make-pipe-process :name "ai-code-old" :buffer buffer :noquery t))
+         (table (make-hash-table :test 'equal))
+         (key (ai-code-backends-infra--session-key "/tmp/" "default"))
+         old-sentinel proc2)
+    (unwind-protect
+        (cl-letf (((symbol-function 'ai-code-backends-infra--configure-session-buffer)
+                   #'ignore)
+                  ((symbol-function 'ai-code-backends-infra--display-buffer-in-side-window)
+                   #'ignore)
+                  ((symbol-function 'ai-code-startup-diagnostics-report)
+                   #'ignore))
+          (puthash key proc1 table)
+          (ai-code-backends-infra--finalize-started-session
+           buffer proc1 "/tmp/" name table "default" "codex" nil nil nil nil)
+          (setq old-sentinel (process-sentinel proc1))
+          (set-process-sentinel proc1 nil)
+          (delete-process proc1)
+          (cl-letf (((symbol-function 'ai-code-backends-infra--create-terminal-session)
+                     (lambda (&rest _)
+                       (setq proc2 (make-pipe-process
+                                    :name "ai-code-new" :buffer buffer :noquery t))
+                       (cons buffer proc2)))
+                    ((symbol-function 'sleep-for)
+                     (lambda (&rest _)
+                       (funcall old-sentinel proc1 "finished\n"))))
+            (ai-code-backends-infra--create-new-session
+             name "/tmp/" '("codex") nil key table "default" "codex"
+             nil nil nil nil nil nil))
+          (should (buffer-live-p buffer))
+          (should (process-live-p proc2))
+          (should (eq (gethash key table) proc2))
+          (should (ai-code-session-get buffer)))
+      (when (and proc1 (process-live-p proc1)) (delete-process proc1))
+      (when (and proc2 (process-live-p proc2)) (delete-process proc2))
+      (ai-code-session-unregister buffer)
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
 (provide 'test_ai-code-session-lifecycle)
 ;;; test_ai-code-session-lifecycle.el ends here
