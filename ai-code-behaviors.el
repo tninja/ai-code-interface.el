@@ -2251,6 +2251,7 @@ Call this when completely disabling ai-code-behaviors."
     (aider . "aider")
     (grok . "grok")
     (goose . "goose")
+    (rovo . "rovo")
     (kiro . "kiro")
     (codebuddy . "codebuddy"))
   "Map CLI backend names to their session buffer prefixes.

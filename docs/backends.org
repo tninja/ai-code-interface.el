@@ -41,6 +41,7 @@ commands and, for CLI backends, the executable used by
 - [[https://kilo.ai/][Kilo]] ([[file:../ai-code-kilo.el][ai-code-kilo.el]])
 - [[https://grokcli.io/][Grok CLI]] ([[file:../ai-code-grok-cli.el][ai-code-grok-cli.el]])
 - [[https://github.com/aaif-goose/goose][Goose CLI]] ([[file:../ai-code-goose-cli.el][ai-code-goose-cli.el]])
+- [[https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta][Atlassian Rovo CLI]] ([[file:../ai-code-rovo-cli.el][ai-code-rovo-cli.el]])
 - [[https://docs.cursor.com/en/cli][Cursor CLI]] ([[file:../ai-code-cursor-cli.el][ai-code-cursor-cli.el]])
 - [[https://github.com/openinterpreter/openinterpreter][Open Interpreter CLI]] ([[file:../ai-code-open-interpreter-cli.el][ai-code-open-interpreter-cli.el]])
 - [[https://kiro.dev/cli/][Kiro CLI]] ([[file:../ai-code-kiro-cli.el][ai-code-kiro-cli.el]])
@@ -150,6 +151,21 @@ Goose's =GOOSE_CLI_NEWLINE_KEY=.  Multiline prompts use bracketed paste
 by default; if you customized =ai-code-backends-infra-use-paste-backends=,
 include ="goose"= in that list.
 See the [[https://goose-docs.ai/docs/guides/goose-cli-commands/][Goose CLI command reference]].
+
+** Atlassian Rovo CLI setup
+
+Follow [[https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta][Atlassian's installation instructions]] for the standalone =rovo= executable.
+Run =rovo run= in your project directory and sign in before starting a session
+in Emacs.  Select =rovo= with =ai-code-select-backend= or
+=(ai-code-set-backend 'rovo)=.
+
+Resume runs =rovo run --restore= for the current workspace.  Select a session
+UUID before resuming to restore that session instead.  Customize
+=ai-code-rovo-cli-program= for the executable path and
+=ai-code-rovo-cli-program-switches= for extra options after =run=.
+
+=C-c a g= opens =~/.rovo/config.yml=.  If =rovo= is on Emacs's PATH,
+=C-c a u= runs =rovo upgrade=.  Otherwise it opens the installation guide.
 
 ** CodeBuddy Code CLI setup
 

@@ -389,6 +389,19 @@ so the CLI itself handles the installation details."
      :upgrade "goose update"
      :install-skills nil
      :cli     "goose")
+    (rovo
+     :label "Atlassian Rovo CLI"
+     :require ai-code-rovo-cli
+     :start   ai-code-rovo-cli
+     :switch  ai-code-rovo-cli-switch-to-buffer
+     :send    ai-code-rovo-cli-send-command
+     :resume  ai-code-rovo-cli-resume
+     :config  "~/.rovo/config.yml"
+     :agent-file "AGENTS.md"
+     :install ai-code-rovo-cli-install
+     :upgrade "rovo upgrade"
+     :install-skills nil
+     :cli     "rovo")
     (cursor
      :label "Cursor CLI"
      :require ai-code-cursor-cli
