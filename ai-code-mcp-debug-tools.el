@@ -15,6 +15,8 @@
 
 (declare-function ai-code-mcp-make-tool "ai-code-mcp-server")
 (declare-function ai-code-mcp-get-session-context "ai-code-mcp-server")
+(declare-function ai-code-mcp--resolve-session-file-path "ai-code-mcp-server")
+(declare-function ai-code-mcp--session-visible-path "ai-code-mcp-server")
 (declare-function eglot-managed-p "eglot")
 (declare-function treesit-parser-list "treesit")
 (declare-function treesit-parser-language "treesit")
@@ -231,7 +233,7 @@ neither overflow the model context nor hang the printer."
     (or (get-buffer buffer-name)
         (error "Buffer not found: %s" buffer-name)))
    (file-path
-    (find-file-noselect (expand-file-name file-path) t))
+    (find-file-noselect (ai-code-mcp--resolve-session-file-path file-path) t))
    (t
     (window-buffer (ai-code-mcp-debug-tools--selected-window)))))
 
@@ -264,7 +266,8 @@ neither overflow the model context nor hang the printer."
         (when (or (eq before-modified :missing)
                   (not (eq before-modified after-modified)))
           (push `((buffer_name . ,(buffer-name buffer))
-                  (file_path . ,(buffer-file-name buffer))
+                  (file_path . ,(ai-code-mcp--session-visible-path
+                                 (buffer-file-name buffer)))
                   (modified . ,(ai-code-mcp--json-bool
                                 after-modified)))
                 changed))))))
@@ -277,7 +280,8 @@ Return nil when BUFFER is no longer live."
                      buffer
                      (with-current-buffer buffer (point)))))
       `((buffer_name . ,(buffer-name buffer))
-        (file_path . ,(buffer-file-name buffer))
+        (file_path . ,(ai-code-mcp--session-visible-path
+                       (buffer-file-name buffer)))
         (line . ,(alist-get 'line position))
         (column . ,(alist-get 'column position))))))
 
@@ -692,7 +696,8 @@ load language servers, or print closure contents."
           (json-encode
            `((ok . t)
              (buffer_name . ,(buffer-name buffer))
-             (file_path . ,(buffer-file-name buffer))
+             (file_path . ,(ai-code-mcp--session-visible-path
+                            (buffer-file-name buffer)))
              (major_mode . ,(symbol-name major-mode))
              (active_minor_modes . ,(vconcat (mapcar #'symbol-name
                                                      local-minor-modes)))
