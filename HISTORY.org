@@ -2,6 +2,12 @@
 * Release history
 
 ** Main branch change
+
+** 2.04
+- Fix: Keep workflow rules when sending or replaying a prompt to another session (#712)
+- Fix: Guard session cleanup by process and buffer identity in =ai-code-session-lifecycle.el= (#711)
+- Refactor: Separate the session registry from Dashboard and tab-line views and share Git reads per refresh (#710)
+- Feat: Add native Atlassian Rovo CLI backend (=rovo=), by sraizada42 (#709)
 - Feat: Offer Evidence-based and No template Org result summary formats and preserve CLI answer details (#653, #703)
 - Feat: Add whole-file and no-context choices to the Org context picker (#704, #705)
 - Feat: Accept non-GitHub PR references in PR learning document derivation and PR value simplification (#708)
