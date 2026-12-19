@@ -1,7 +1,6 @@
 ;;; ai-code-rovo-cli.el --- Atlassian Rovo CLI sessions -*- lexical-binding: t; -*-
 
 ;; Author: Shubham Raizada
-;; Package-Requires: ((emacs "29.1"))
 ;; SPDX-License-Identifier: Apache-2.0
 
 ;;; Commentary:
