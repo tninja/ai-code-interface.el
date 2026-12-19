@@ -7,13 +7,28 @@
 [[https://github.com/tninja/ai-code-interface.el/graphs/contributors][https://img.shields.io/github/contributors/tninja/ai-code-interface.el.svg]]
 [[https://github.com/RoggeOhta/awesome-codex-cli][https://awesome.re/mentioned-badge.svg]]
 
-*Switch agents. Keep your workflow.*
+*The Emacs multi-session workbench & verification harness for terminal coding agents.*
 
-AI Code Interface is a backend-agnostic Emacs package for AI-assisted development. Use the same commands
-for context, prompts, code changes, and review with Codex, Claude Code, Pi, Antigravity CLI,
-agent-shell/ACP, and more.
+Switch agents. Keep your workflow. Run native CLI agents (Claude Code, Codex, Pi, Antigravity CLI,
+Goose, and more) inside Emacs with full terminal fidelity, branch/worktree session orchestration, live
+Emacs MCP context, and independent verification workflows.
 
-[[#design-philosophy][Design]] · [[#installation][Installation]] · [[#new-user-quick-start][Quick start]] · [[#ai-coding-cli-backend][Backends]] · [[#dependencies][Terminals and extras]] · [[#key-features][Commands]] · [[#sessions][Sessions]] · [[#org-tasks][Org tasks]] · [[#testing-and-review][Testing and review]] · [[#built-in-emacs-mcp-tools][MCP]] · [[#faq][FAQ]]
+[[#design-philosophy][Design]] · [[#installation][Installation]] · [[#new-user-quick-start][Quick start]] · [[#dependencies][Terminals and extras]] · [[#key-features][Commands]] · [[#sessions][Sessions]] · [[#org-tasks][Org tasks]] · [[#testing-and-review][Testing and review]] · [[#built-in-emacs-mcp-tools][MCP]] · [[#ai-coding-cli-backend][Backends]] · [[#faq][FAQ]]
+
+[[file:./emacs-workflow.png]]
+
+/The agent messages and session statuses in this screenshot are simulated./
+
+You can ask Claude Code to fix a bug exposed by a failing test, review the patch in Magit, and ask Codex to
+check the change against the original bug report. You can also use one agent for both the fix and the review.
+
+*What makes it different:*
+- *Multi-session worktree workbench*: Branch/worktree session tabs, live status badges (=?=, =✓=, =◐=, =○=), a mode-line session menu, and a frame-wide dashboard ([[#sessions][Sessions]]).
+- *Verification & learning harness*: Diagnostics-first loops, TDD, branch-scoped test simplification, independent cross-session verification, and =C-c a v= PR learning documents ([[#testing-and-review][Testing and review]]).
+- *Native terminal fidelity + built-in Emacs MCP*: Keep every official CLI feature via Ghostel (default), vterm, Eat, or MisTTY while exposing unsaved buffers, symbols, diagnostics baselines, Org context, and runtime state to CLIs ([[#built-in-emacs-mcp-tools][MCP]]).
+- *Org as portable memory*: Keep original requirements, evidence, and handoffs in plain Org files across agents ([[#org-tasks][Org tasks]]).
+
+*Direction*: Evolving from a multi-CLI launcher into a lightweight Emacs supervisory workbench—clearer attention signals, stronger independent verification, and seamless Org/MCP continuity across agents, without complicating single-session use.
 
 ** Why AI Code Interface?
 
@@ -28,7 +43,7 @@ AI Code Interface is built for that.
 
 - Keep the same context and prompt workflow.
 - Keep the same code-change, review, refactoring, and TDD workflow.
-- Keep the same task, Git, MCP, and session workflow.
+- Keep the same Git, task, and session workflow.
 - Switch the AI backend without rebuilding your Emacs setup.
 
 ** Design Philosophy
@@ -49,26 +64,6 @@ Protocol (ACP) to expose session events and controls in Emacs.
 
 Switching backends selects an agent for new work. To carry context into a different agent, send a saved Org
 section or a handoff. Each agent keeps its own conversation history.
-
-*** Beyond switching agents
-
-You can ask Claude Code to fix a bug exposed by a failing test, review the patch in Magit, and ask Codex to
-check the change against the original bug report. You can also use one agent for both the fix and the review.
-
-[[file:./emacs-workflow.png]]
-
-/The agent messages and session statuses in this screenshot are simulated./
-
-Use the tabs to switch sessions on one worktree, the dashboard to find sessions waiting for input, and the
-original task to check whether a passing test covers what the user asked for.
-
-*What makes it different:*
-- *Built-in Emacs MCP*: Exposes unsaved buffers, symbols, diagnostics baselines, and Emacs runtime state to CLIs ([[#built-in-emacs-mcp-tools][MCP]]).
-- *Org as portable memory*: Keeps requirements, evidence, and handoffs in plain Org files across agents ([[#org-tasks][Org tasks]]).
-- *Verification harnesses*: Diagnostics-first loops, TDD, Magit hunk actions, and cross-agent review ([[#testing-and-review][Testing and review]]).
-- *Multi-session workbench*: Worktree session tabs, attention badges, and a frame-wide dashboard ([[#sessions][Sessions]]).
-
-*Direction*: Evolving from a multi-CLI launcher into a lightweight Emacs supervisory workbench—clearer attention signals, stronger independent verification, and seamless Org/MCP continuity across agents, without complicating single-session use.
 
 ** Installation
 :PROPERTIES:
@@ -187,50 +182,6 @@ together and restart Emacs. You can leave out this block and keep using =C-c a= 
 The first menu invocation opens a short guide. Press =C-c a h= to reopen it. To try another agent, use
 =C-c a s= to select it and =C-c a a= to start it.
 
-** AI coding CLI backend
-:PROPERTIES:
-:CUSTOM_ID: ai-coding-cli-backend
-:END:
-
-Choose an agent with =C-c a s= and its terminal with =C-c a l=. To set the default agent,
-use the backend symbol in your init file, as in =(ai-code-set-backend 'github-copilot-cli)=.
-
-| Native agent | Backend symbol | Executable |
-|--------------+----------------+------------|
-| [[https://github.com/openai/codex][OpenAI Codex CLI]] | =codex= | =codex= |
-| [[https://github.com/anthropics/claude-code][Claude Code]] | =claude-code= | =claude= |
-| [[https://pi.dev/][Pi]] | =pi= | =pi= |
-| [[https://antigravity.google/product/antigravity-cli][Antigravity CLI]] | =antigravity= | =agy= |
-| [[https://github.com/google-gemini/gemini-cli][Gemini CLI]] | =gemini= | =gemini= |
-| [[https://docs.github.com/en/copilot/how-tos/use-copilot-agents/use-copilot-cli][GitHub Copilot CLI]] | =github-copilot-cli= | =copilot= |
-| [[https://opencode.ai/][OpenCode]] | =opencode= | =opencode= |
-| [[https://aider.chat/][Aider CLI]] | =aider= | =aider= |
-| [[https://docs.cursor.com/en/cli][Cursor CLI]] | =cursor= | =cursor-agent= |
-| [[https://kilo.ai/][Kilo]] | =kilo= | =kilo= |
-| [[https://kiro.dev/cli/][Kiro CLI]] | =kiro= | =kiro-cli= |
-| [[https://grokcli.io/][Grok CLI]] | =grok= | =grok= |
-| [[https://github.com/aaif-goose/goose][Goose CLI]] | =goose= | =goose= |
-| [[https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta][Atlassian Rovo CLI]] | =rovo= | =rovo= |
-| [[https://cnb.cool/codebuddy/codebuddy-code][CodeBuddy Code CLI]] | =codebuddy= | =codebuddy= |
-| [[https://developer.meta.com/ai/products/muse-code][Muse Code]] | =muse= | =muse= |
-| [[https://github.com/openinterpreter/openinterpreter][Open Interpreter CLI]] | =open-interpreter= | =interpreter= |
-
-| External backend | Backend symbol | Setup |
-|------------------+----------------+-------|
-| [[https://github.com/xenodium/agent-shell][agent-shell]] | =agent-shell= | Install [[https://github.com/xenodium/acp.el][acp.el]] and agent-shell, then configure an ACP provider. |
-| [[https://eca.dev/][ECA]] | =eca= | Install and configure the ECA Emacs package. |
-| GPTel Agent | =gptel-agent= | Configure gptel and install gptel-agent. Start a project session before sending prompts. |
-| [[https://github.com/manzaltu/claude-code-ide.el][claude-code-ide.el]] | =claude-code-ide= | Configure the package and the Claude CLI. |
-| [[https://github.com/stevemolitor/claude-code.el][claude-code.el]] | =claude-code-el= | Configure the package and the Claude CLI. |
-
-When the backend supports resume, =C-c a R= reopens a previous conversation. Select a session UUID first to
-pass it along. With the menu open, use =C-u a= or =C-u R= to supply startup or resume arguments.
-
-Use =C-c a u= to install or upgrade a supported CLI, =C-c a g= to open its configuration,
-=C-c a G= for the repository's agent instructions, and =C-c a S= to manage skills.
-For custom executable paths, flags, Pi and Goose settings, and external integrations,
-see [[file:./docs/backends.org][backend configuration]].
-
 ** Dependencies
 :PROPERTIES:
 :CUSTOM_ID: dependencies
@@ -348,6 +299,10 @@ Start another session with =C-c a a= and give it a label such as =review=. Live 
 same branch and worktree share window tabs. Click a tab to switch in place. Use =C-c a w= to
 create or visit worktrees.
 
+[[file:./session_tabs.svg]]
+
+/Illustration of branch/worktree session tabs./
+
 *Mode line session menu.* Click the =AI:= counts to switch sessions across projects.
 The menu lists =?= needs input, =✓= finished unseen, =◐= working, and =○= idle, in that order.
 It stays available even when the only session is idle (=AI: ○1=).
@@ -444,6 +399,71 @@ integration.
 =C-c a j= helps investigate a running Emacs session. The optional =eval_elisp= tool can run
 arbitrary Lisp and is disabled by default. It supports =capture_messages= and =include_backtrace=.
 See [[file:./docs/emacs-mcp.org][Emacs MCP tools]] for the full list, debugging options, and an example of adding a tool.
+
+** AI coding CLI backend
+:PROPERTIES:
+:CUSTOM_ID: ai-coding-cli-backend
+:END:
+
+Choose an agent with =C-c a s= and its terminal with =C-c a l=. To set the default agent,
+use the backend symbol in your init file, as in =(ai-code-set-backend 'github-copilot-cli)=.
+
+Backends are grouped into support tiers so maintenance expectations stay clear. For new agents that
+support the Agent Client Protocol (ACP), prefer the =agent-shell= bridge below over adding a separate
+native adapter.
+
+*** Tier 1: Primary native backends
+
+Actively maintained native terminal adapters with priority testing for session, terminal, and MCP
+integration where supported.
+
+| Native agent | Backend symbol | Executable | Emacs MCP auto-wire |
+|--------------+----------------+------------+---------------------|
+| [[https://github.com/openai/codex][OpenAI Codex CLI]] | =codex= | =codex= | Yes |
+| [[https://github.com/anthropics/claude-code][Claude Code]] | =claude-code= | =claude= | Yes |
+| [[https://pi.dev/][Pi]] | =pi= | =pi= | Yes |
+| [[https://antigravity.google/product/antigravity-cli][Antigravity CLI]] | =antigravity= | =agy= | Yes |
+| [[https://docs.github.com/en/copilot/how-tos/use-copilot-agents/use-copilot-cli][GitHub Copilot CLI]] | =github-copilot-cli= | =copilot= | Yes |
+| [[https://github.com/aaif-goose/goose][Goose CLI]] | =goose= | =goose= | No |
+
+*** ACP and external bridges
+
+Recommended entry point for ACP-compatible agents (=agent-shell=) and existing Emacs package integrations.
+
+| External backend | Backend symbol | Setup |
+|------------------+----------------+-------|
+| [[https://github.com/xenodium/agent-shell][agent-shell]] | =agent-shell= | Install [[https://github.com/xenodium/acp.el][acp.el]] and agent-shell, then configure an ACP provider. |
+| [[https://eca.dev/][ECA]] | =eca= | Install and configure the ECA Emacs package. |
+| GPTel Agent | =gptel-agent= | Configure gptel and install gptel-agent. Start a project session before sending prompts. |
+| [[https://github.com/manzaltu/claude-code-ide.el][claude-code-ide.el]] | =claude-code-ide= | Configure the package and the Claude CLI. |
+| [[https://github.com/stevemolitor/claude-code.el][claude-code.el]] | =claude-code-el= | Configure the package and the Claude CLI. |
+
+*** Tier 2: Community-maintained / legacy native backends
+
+Available through the shared terminal session infrastructure on a best-effort basis. Pull requests and
+maintainer volunteers are welcome.
+
+| Native agent | Backend symbol | Executable | Notes |
+|--------------+----------------+------------+-------|
+| [[https://github.com/openinterpreter/openinterpreter][Open Interpreter CLI]] | =open-interpreter= | =interpreter= | MCP auto-wired; Codex-compatible |
+| [[https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta][Atlassian Rovo CLI]] | =rovo= | =rovo= | Newly added (#709) |
+| [[https://opencode.ai/][OpenCode]] | =opencode= | =opencode= | Community-maintained |
+| [[https://github.com/google-gemini/gemini-cli][Gemini CLI]] | =gemini= | =gemini= | Community-maintained |
+| [[https://aider.chat/][Aider CLI]] | =aider= | =aider= | Community-maintained |
+| [[https://docs.cursor.com/en/cli][Cursor CLI]] | =cursor= | =cursor-agent= | Community-maintained |
+| [[https://kilo.ai/][Kilo]] | =kilo= | =kilo= | Community-maintained |
+| [[https://kiro.dev/cli/][Kiro CLI]] | =kiro= | =kiro-cli= | Community-maintained |
+| [[https://grokcli.io/][Grok CLI]] | =grok= | =grok= | Community-maintained |
+| [[https://cnb.cool/codebuddy/codebuddy-code][CodeBuddy Code CLI]] | =codebuddy= | =codebuddy= | Community-maintained |
+| [[https://developer.meta.com/ai/products/muse-code][Muse Code]] | =muse= | =muse= | Community-maintained |
+
+When the backend supports resume, =C-c a R= reopens a previous conversation. Select a session UUID first to
+pass it along. With the menu open, use =C-u a= or =C-u R= to supply startup or resume arguments.
+
+Use =C-c a u= to install or upgrade a supported CLI, =C-c a g= to open its configuration,
+=C-c a G= for the repository's agent instructions, and =C-c a S= to manage skills.
+For custom executable paths, flags, Pi and Goose settings, and external integrations,
+see [[file:./docs/backends.org][backend configuration]].
 
 ** FAQ
 :PROPERTIES:

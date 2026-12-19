@@ -24,6 +24,14 @@ commands and, for CLI backends, the executable used by
 
   Use the backend keys from =ai-code-backends=. Omitted properties use the registered defaults. A missing CLI uses the effective =:install= command; an available CLI uses =:upgrade=, falling back to =:install= if necessary. Each command may be a shell string or an interactive function symbol. Explicit =nil= disables that property (a nil upgrade still falls back to install). Without overrides, existing behavior is unchanged.
 
+** Support tiers
+
+See [[file:../README.org#ai-coding-cli-backend][the backend table in the README]] for the current tier assignment.
+
+- *Tier 1 (Primary)*: Actively maintained native adapters prioritized for session, terminal, and MCP auto-wiring support.
+- *ACP and external bridges*: External Emacs packages. For new agents supporting the Agent Client Protocol (ACP), prefer =agent-shell= over adding another native adapter.
+- *Tier 2 (Community-maintained / legacy)*: Kept working through the shared terminal infrastructure on a best-effort basis; community PRs are welcome.
+
 ** Native backends
 
 - [[https://github.com/openai/codex][OpenAI Codex CLI]] ([[file:../ai-code-codex-cli.el][ai-code-codex-cli.el]])
@@ -156,8 +164,7 @@ See the [[https://goose-docs.ai/docs/guides/goose-cli-commands/][Goose CLI comma
 
 Follow [[https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta][Atlassian's installation instructions]] for the standalone =rovo= executable.
 Run =rovo run= in your project directory and sign in before starting a session
-in Emacs.  Select =rovo= with =ai-code-select-backend= or
-=(ai-code-set-backend 'rovo)=.
+in Emacs.  Select =rovo= with =ai-code-select-backend= or =(ai-code-set-backend 'rovo)=.
 
 Resume runs =rovo run --restore= for the current workspace.  Select a session
 UUID before resuming to restore that session instead.  Customize
