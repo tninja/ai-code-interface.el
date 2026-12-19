@@ -867,9 +867,7 @@ figure files may be written."
     (ai-code-with-prompt-policy ()
       (ai-code--confirm-and-send
        "Derive PR learning prompt: " prompt
-       :after-edit (lambda (edited)
-                     (concat edited
-                             (ai-code--pr-learning-boundary url output)))))))
+       :constraints (ai-code--pr-learning-boundary url output)))))
 
 ;;;###autoload
 (defun ai-code-derive-repo-improvements ()

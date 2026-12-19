@@ -264,7 +264,8 @@ ARG is the prefix argument."
 ;;;###autoload
 (defun ai-code-send-last-prompt ()
   "Review the last AI Code prompt in Compose and send it to the current session.
-Use the saved draft before send-time additions.  Require a live terminal
+Restore mandatory workflow rules after editing the saved draft.
+Omit optional suffixes and summary instructions.  Require a live terminal
 session in the current buffer or one associated with it."
   (interactive)
   (unless ai-code--last-sent-prompt

@@ -616,6 +616,29 @@ Return the editor preview, final prompt, edit count and suffix count."
         (ai-code-send-last-prompt)
         (should (equal sent (concat "Test it" ai-code--acceptance-test-only-boundary "\n")))))))
 
+(ert-deftest ai-code-flow-test-replay-selected-reviewer-keeps-source-policy ()
+  "Carry the context review rule through an alternate transport and replay."
+  (with-temp-buffer
+    (let ((ai-code--last-sent-prompt nil)
+          (ai-code--last-prompt-request nil)
+          (ai-code-prompt-suffix-functions nil)
+          (ai-code-prompt-preprocess-filepaths nil)
+          first second)
+      (cl-letf (((symbol-function 'ai-code--get-ai-code-prompt-file-path) #'ignore)
+                ((symbol-function 'ai-code-compose-read) (lambda (&rest _) "Review"))
+                ((symbol-function 'ai-code-send--maybe-select-session-sender)
+                 (lambda (_) (lambda (text) (setq first text))))
+                ((symbol-function 'ai-code-backends-infra-current-buffer-session) #'current-buffer)
+                ((symbol-function 'ai-code--live-session-buffer-p) (lambda (_) t))
+                ((symbol-function 'ai-code--send-prompt-to-session-buffer)
+                 (lambda (text _) (setq second text))))
+        (ai-code-verify--confirm-and-send
+         "Draft" nil nil ai-code-verify--mandatory-context-rule "Pick reviewer")
+        (ai-code-send-last-prompt)
+        (should (equal first second))
+        (should (equal second (concat "Review" ai-code-verify--mandatory-read-only-suffix
+                                      ai-code-verify--mandatory-context-rule "\n")))))))
+
 (provide 'test_ai-code-prompt-flow)
 
 ;;; test_ai-code-prompt-flow.el ends here
