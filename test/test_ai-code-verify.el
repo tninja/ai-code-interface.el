@@ -551,7 +551,10 @@
           (ai-code-prompt-suffix-functions '(ignore))
           sent question)
       (cl-letf (((symbol-function 'completing-read)
-                 (lambda (&rest _) "Current branch"))
+                 (lambda (prompt &rest args)
+                   (if (equal prompt "Org summary format: ")
+                       (progn (should question) (nth 5 args))
+                     "Current branch")))
                 ((symbol-function 'ai-code--git-root)
                  (lambda (&optional _) "/tmp/project/"))
                 ((symbol-function 'magit-get-current-branch)
@@ -574,7 +577,7 @@
                  (lambda (prompt) (setq sent prompt))))
         (ai-code-verify-current-work)
         (should (equal question "Append result summary to current section? "))
-        (should (string-match-p "After completing, append a concise result summary" sent))
+        (should (string-match-p "After completing, append a result summary" sent))
         (should (string-match-p "at the end of section" sent))
         (should (string-match-p "Fix retry" sent))
         (should (string-search "Write the summary prose and heading titles in 简体中文." sent))
@@ -614,19 +617,22 @@
         (ai-code-verify-current-work)
         (should asked)
         (should (string-match-p "If there is no appended summary instruction" sent))
-        (should-not (string-match-p "After completing, append a concise result summary" sent))
+        (should-not (string-match-p "After completing, append a result summary" sent))
         (should (equal (org-get-todo-state) "DONE"))
         (should-not (buffer-modified-p))))))
 
 (ert-deftest ai-code-verify-test-org-summary-targets-selected-ancestor ()
-  "An explicitly chosen ancestor task receives the summary instruction."
+  "An untemplated Verify summary targets the explicit ancestor task."
   (ai-code-verify-test--with-org
       "* TODO Parent requirement\n** TODO Child\nDetails.\n"
     (forward-line 1)
     (let ((ai-code-prompt-preprocess-filepaths nil)
           sent)
       (cl-letf (((symbol-function 'completing-read)
-                 (lambda (&rest _) "Current branch"))
+                 (lambda (prompt &rest _)
+                   (if (equal prompt "Org summary format: ")
+                       "No template"
+                     "Current branch")))
                 ((symbol-function 'ai-code--implement-todo--get-org-todo-section-info)
                  (lambda (&rest _)
                    (list :heading-line "* TODO Parent requirement"
@@ -647,6 +653,9 @@
         (ai-code-verify-current-work)
         (should (string-match-p "end of section \"TODO Parent requirement\"" sent))
         (should (string-match-p "after line 3" sent))
+        (should (string-search "Only after the user explicitly finishes" sent))
+        (should (string-search "VERIFY MODE SAFETY RULE" sent))
+        (should-not (string-search "org-result-summary.v1.md" sent))
         (should-not (string-match-p "end of section \"TODO Child\"" sent))
         (should-not (buffer-modified-p))))))
 

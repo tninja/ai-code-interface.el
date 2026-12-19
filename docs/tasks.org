@@ -61,16 +61,22 @@ to read every section, regardless of the selected region or narrowed Org view.
 Select the complete subtree as context for the [[https://github.com/tninja/ai-code-interface.el/pull/541][Verify workflow]], or load it
 with =Handoff / checkpoint= under =C-c a K=. Use its references to revisit the original evidence.
 
-** Automatic Source Evidence in Opt-in Org Summaries
+** Opt-in Org Result Summaries
 
-When working from an Org task, answer =y= to the existing =Append result
-summary to current section?= question, then enter the summary language
-or press =RET= for English. The agent is instructed to carry
-useful references discovered during the work into that result-summary
-subheading automatically, so task history accumulates without another
-menu, manual evidence registration, or a separate SPEC.md graph.
+When working from an Org task, answer =y= to =Append result summary to
+current section?= and choose an =Org summary format=.
 
-A new result subheading uses a short, plain-language title that states
+- =Evidence-based= (default) uses the bundled template with a short overview,
+  foldable details, original source references, and verified artifacts.
+- =No template= adds a titled Org subheading with a structure suited to the
+  result.
+
+Enter the summary language or press =RET= for English. Both formats ask the
+agent to preserve the substantive findings, reasoning, examples, and caveats
+from its CLI answer so the Org note can stand on its own. Answer =n= to skip
+the writeback.
+
+An evidence-based result subheading uses a short, plain-language title that states
 the conclusion (the new behavior, the answer, or the verdict), rather
 than a generic =Result Summary= heading or an activity such as
 "Investigated ...". The literal =AI= Org TODO keyword identifies
@@ -99,7 +105,7 @@ not guaranteed by Emacs. Original source references still use the
 existing evidence instruction described below.
 
 The detailed headline, evidence and artifact rules live in
-=prompt/org-result-summary.v1.md=. When the summary is accepted, the
+=prompt/org-result-summary.v1.md=. When you choose =Evidence-based=, the
 prompt references that bundled file via =@path= instead of expanding
 the full guidance inline. The AI CLI must be able to read the installed
 package's =prompt/= directory; if the file is missing or unreadable,
@@ -126,11 +132,8 @@ but keeps Org task files as the single source of historical context.
 
 ** Automatic Artifacts in Opt-in Org Summaries
 
-When working from an Org task, answer =y= to the existing =Append result
-summary to current section?= question. No separate artifact menu or
-manual registration is needed. The prompt asks the coding agent to append
-a concise result summary after finishing the work, including relevant
-artifacts it can confirm from the current task and actual Git state:
+The =Evidence-based= format asks the agent to include relevant artifacts
+it can confirm from the completed task and actual Git state:
 
 - Modified files and the reason for each change (with file references).
 - Observed branch and HEAD commit SHA; task-specific commit hashes or PR

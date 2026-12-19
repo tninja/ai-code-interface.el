@@ -890,6 +890,34 @@ let the user choose the target section via `ai-code--org-select-section'."
                            (plist-get section :heading-line))
                     :end-line (plist-get section :end-line))))))))
 
+(defun ai-code--org-summary-instruction (anchor)
+  "Read the summary format and language and build writeback instructions.
+ANCHOR describes the selected section, or nil to use the section at point."
+  (let* ((summary-format (completing-read "Org summary format: "
+                                         '("Evidence-based" "No template")
+                                         nil t nil nil "Evidence-based"))
+         (language (string-trim
+                    (read-string "Org summary language (default English): "
+                                 nil nil "English"))))
+    (concat
+     "\n\nAfter completing, append a result summary as one new direct child heading "
+     (if anchor
+         (format "at the end of section \"%s\" in file %s, after line %d."
+                 (plist-get anchor :name) buffer-file-name (plist-get anchor :end-line))
+       (format "at the end of the current section in file %s near line %d."
+               buffer-file-name (line-number-at-pos)))
+     (format " Write the summary prose and heading titles in %s."
+             (if (string-empty-p language) "English" language))
+     " Preserve existing notes and task states. Use valid Org syntax."
+     " Preserve the substance of your final CLI answer, including the findings,"
+     " rationale, examples, source links, verification results and caveats"
+     " relevant to the request. Include enough detail to understand the result"
+     " without reopening the session."
+     (if (equal summary-format "Evidence-based")
+         (ai-code--org-summary-reference-instruction)
+       (concat " Use a task-specific title and choose the structure that fits the result."
+               " Use `-` for list items; never start non-heading lines with `* `.")))))
+
 (defun ai-code--insert-prompt (prompt-text &optional send-function)
   "Preprocess and insert PROMPT-TEXT into the AI prompt file.
 With compose enabled, edit the complete generated prompt before adding
@@ -911,27 +939,11 @@ use the command path when no alternate transport is supplied."
                                       (derived-mode-p 'org-mode)
                                       (ignore-errors (save-excursion (org-back-to-heading t) t))
                                       (y-or-n-p "Append result summary to current section? ")))
-               (anchor (if append-summary-p
-                           (ai-code--resolve-org-summary-anchor)
-                         ai-code--org-summary-anchor))
-               (language (when append-summary-p
-                           (string-trim
-                            (read-string "Org summary language (default English): "
-                                         nil nil "English"))))
                (final-prompt
                 (if append-summary-p
                     (concat processed-prompt
-                            (if anchor
-                                (format "\n\nAfter completing, append a concise result summary as a sub-heading at the end of section \"%s\" in file %s, after line %d."
-                                        (plist-get anchor :name)
-                                        buffer-file-name
-                                        (plist-get anchor :end-line))
-                              (format "\n\nAfter completing, append a concise result summary as a sub-heading at the end of the current section in file %s near line %d."
-                                      buffer-file-name (line-number-at-pos)))
-                            (format (concat " Write the summary prose and heading titles in %s. "
-                                            "Preserve Org syntax, the AI keyword, agent tags, and source references.")
-                                    (if (string-empty-p language) "English" language))
-                            (ai-code--org-summary-reference-instruction))
+                            (ai-code--org-summary-instruction
+                             (ai-code--resolve-org-summary-anchor)))
                   processed-prompt))
                (ai-code--prompt-before-send-additions
                 (or ai-code--prompt-before-send-additions prompt-text)))

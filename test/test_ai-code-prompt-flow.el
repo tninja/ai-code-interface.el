@@ -28,6 +28,8 @@
         (cl-letf (((symbol-function 'ai-code-compose-read)
                    (lambda (&rest _) "Inspect the retry behavior"))
                   ((symbol-function 'y-or-n-p) (lambda (_) t))
+                  ((symbol-function 'completing-read)
+                   (lambda (&rest args) (nth 6 args)))
                   ((symbol-function 'read-string)
                    (lambda (_prompt _initial _history default) default))
                   ((symbol-function 'ai-code--send-prompt)
@@ -37,7 +39,7 @@
                    :after-edit (lambda (text)
                                  (concat "Added prefix\n" text "\nAdded suffix"))))))
       (dolist (addition '("Added prefix" "Added suffix" "Automatic suffix"
-                          "append a concise result summary"
+                          "append a result summary"
                           "Write the summary prose and heading titles in English."))
         (should (string-search addition original)))
       (should (equal ai-code--last-sent-prompt "Inspect the retry behavior"))
