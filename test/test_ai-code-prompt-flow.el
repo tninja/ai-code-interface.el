@@ -124,6 +124,50 @@
       (when (buffer-live-p dead-buf)
         (kill-buffer dead-buf)))))
 
+(ert-deftest ai-code-flow-test-replay-uses-gateway-without-reprocessing ()
+  "Replay uses the shared gateway and preserves rules without fresh context."
+  (let* ((draft "Review the saved request")
+         (constraints "\n\nKeep this workflow boundary.")
+         (ai-code--last-sent-prompt draft)
+         (ai-code--last-prompt-request
+          (make-ai-code-prompt-request :draft draft :constraints constraints))
+         (ai-code-prompt-preprocess-filepaths t)
+         (ai-code-prompt-suffix-functions
+          (list (lambda (_) (ert-fail "Replay ran automatic suffixes"))))
+         (ai-code-use-compose-buffer nil)
+         (target (current-buffer))
+         (original (symbol-function 'ai-code--confirm-and-send))
+         gateway-arguments sent)
+    (org-mode)
+    (insert "* Replay\n")
+    (cl-letf (((symbol-function 'ai-code-compose-read)
+               (lambda (_label _initial) "Edited saved request"))
+              ((symbol-function 'ai-code-backends-infra-current-buffer-session)
+               (lambda () target))
+              ((symbol-function 'ai-code--live-session-buffer-p)
+               (lambda (buffer) (eq buffer target)))
+              ((symbol-function 'ai-code--get-ai-code-prompt-file-path) #'ignore)
+              ((symbol-function 'ai-code--preprocess-prompt-text)
+               (lambda (&rest _) (ert-fail "Replay preprocessed file paths")))
+              ((symbol-function 'y-or-n-p)
+               (lambda (&rest _) (ert-fail "Replay asked for an Org summary")))
+              ((symbol-function 'ai-code-backends-infra--submit-prompt)
+               (lambda (buffer text _source)
+                 (should (eq buffer target))
+                 (setq sent text)))
+              ((symbol-function 'ai-code-backends-infra--display-buffer-in-side-window)
+               #'ignore)
+              ((symbol-function 'ai-code--confirm-and-send)
+               (lambda (&rest args)
+                 (setq gateway-arguments args)
+                 (apply original args))))
+      (call-interactively #'ai-code-send-last-prompt))
+    (should gateway-arguments)
+    (should-not (plist-get (nthcdr 2 gateway-arguments) :preprocess))
+    (should-not (plist-get (nthcdr 2 gateway-arguments) :org-summary))
+    (should (plist-get (nthcdr 2 gateway-arguments) :policy))
+    (should (equal sent (concat "Edited saved request" constraints "\n")))))
+
 (ert-deftest ai-code-flow-test-resend-last-prompt-preserves-git-analysis-context ()
   "Keep blame and log prompt context while stripping automatic send suffixes."
   (dolist (spec '((ai-code-flow-test--git-blame-analyze . "Commit history information:")
@@ -323,6 +367,28 @@ Return the editor preview, final prompt, edit count and suffix count."
             (should (string-match-p (regexp-quote sent) (buffer-string)))))
       (when-let ((buffer (get-file-buffer file))) (kill-buffer buffer))
       (delete-file file))))
+
+(ert-deftest ai-code-flow-test-pipeline-dependencies-are-one-way ()
+  "The pipeline does not require prompt-mode or input, and is not self-advised."
+  (let ((pipeline (locate-library "ai-code-prompt-pipeline"))
+        (prompt-mode (locate-library "ai-code-prompt-mode"))
+        (input (locate-library "ai-code-input")))
+    (dolist (file (list pipeline prompt-mode input))
+      (should file))
+    (with-temp-buffer
+      (insert-file-contents pipeline)
+      (should-not (re-search-forward "(require 'ai-code-prompt-mode" nil t))
+      (should-not (re-search-forward "(require 'ai-code-input" nil t)))
+    (with-temp-buffer
+      (insert-file-contents prompt-mode)
+      (should (re-search-forward "(require 'ai-code-prompt-pipeline" nil t))
+      (should-not (re-search-forward "(require 'ai-code-input" nil t)))
+    (with-temp-buffer
+      (insert-file-contents input)
+      (should (re-search-forward "(require 'ai-code-prompt-pipeline" nil t)))
+    (should-not
+     (advice-member-p #'ai-code--filter-prompt-suffix-args
+                      #'ai-code--write-prompt-to-file-and-send))))
 
 (ert-deftest ai-code-flow-test-pipe-reuses-providers-and-streams-literal-text ()
   "The file transport uses all providers once and safely streams multiline text."

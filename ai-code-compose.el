@@ -117,6 +117,8 @@ callers can keep their current prompt-building and sending flow unchanged."
     (unless cancelled
       result)))
 
+(setq ai-code-prompt-pipeline-read-prompt-function #'ai-code-compose-read)
+
 (provide 'ai-code-compose)
 
 ;;; ai-code-compose.el ends here

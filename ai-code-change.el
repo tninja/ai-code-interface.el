@@ -20,7 +20,7 @@
 (require 'ai-code-prompt-mode)
 
 (declare-function ai-code-read-string "ai-code-input")
-(declare-function ai-code--insert-prompt "ai-code-prompt-mode")
+(declare-function ai-code--insert-prompt "ai-code-prompt-pipeline")
 (declare-function ai-code--get-clipboard-text "ai-code-utils")
 (declare-function ai-code--current-function-name "ai-code-utils")
 (declare-function ai-code--current-line-scope-context "ai-code-utils" ())

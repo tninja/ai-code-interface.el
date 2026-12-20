@@ -24,7 +24,7 @@
 
 
 (declare-function ai-code-read-string "ai-code-input")
-(declare-function ai-code--insert-prompt "ai-code-prompt-mode"
+(declare-function ai-code--insert-prompt "ai-code-prompt-pipeline"
                   (prompt-text &optional send-function))
 (declare-function ai-code--process-word-for-filepath "ai-code-prompt-mode" (word git-root-truename))
 (declare-function ai-code-call-gptel-sync "ai-code-prompt-mode" (prompt))
