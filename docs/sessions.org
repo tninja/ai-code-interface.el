@@ -66,11 +66,11 @@ A task associated with a worktree uses that checkout for backend selection, beha
 
 ** Emacs frames and tabs
 
-Use =C-c a f= (Frame / tab-bar actions) under Task Management to open a new
-Emacs frame, create a tab, or find a tab in the current frame. Search by tab
-name or by the group shown in brackets. A tab without a group shows the
-project inferred from its windows, when available. The number distinguishes
-tabs with identical names.
+Use =C-c a f= (Frame / tab-bar actions) under Task Management to choose
+*New tab*, *Find tab in current frame*, or *New frame*. Search by tab name or
+by the group shown in brackets. A tab without a group shows the project
+inferred from its windows, when available. The number distinguishes tabs
+with identical names.
 
 ** Session tabs
 

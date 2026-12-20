@@ -408,10 +408,13 @@ The selected command keeps its own prefix argument and region handling."
 (defun ai-code-frame-tab-action ()
   "Create an Emacs frame or tab, or find a tab in the current frame."
   (interactive)
-  (let* ((choices '(("New frame" . make-frame-command)
-                    ("New tab" . tab-bar-new-tab)
-                    ("Find tab in current frame" . ai-code--find-tab-in-current-frame)))
-         (choice (completing-read "Frame / tab action: " choices nil t)))
+  (let* ((choices '(("New tab" . tab-bar-new-tab)
+                    ("Find tab in current frame" . ai-code--find-tab-in-current-frame)
+                    ("New frame" . make-frame-command)))
+         (choice (completing-read
+                  "Frame / tab action: "
+                  (ai-code--backend-completion-table (mapcar #'car choices))
+                  nil t)))
     (when-let* ((command (cdr (assoc choice choices))))
       (call-interactively command))))
 

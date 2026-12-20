@@ -658,11 +658,11 @@
     (should (equal (plist-get (cdr entry) :description) "Task file action"))))
 
 (ert-deftest test-ai-code--frame-tab-action-dispatches-menu-choices ()
-  "Expose the frame and tab actions and dispatch the selected command."
+  "Expose the frame and tab actions in order and dispatch the selection."
   (let ((entry (transient-get-suffix 'ai-code--menu-other-tools "f"))
-        (actions '(("New frame" . make-frame-command)
-                   ("New tab" . tab-bar-new-tab)
-                   ("Find tab in current frame" . ai-code--find-tab-in-current-frame))))
+        (actions '(("New tab" . tab-bar-new-tab)
+                   ("Find tab in current frame" . ai-code--find-tab-in-current-frame)
+                   ("New frame" . make-frame-command))))
     (should (eq (plist-get (cdr entry) :command) 'ai-code-frame-tab-action))
     (dolist (prefix '(ai-code-menu-default ai-code-menu-2-columns))
       (ai-code-test--call-with-menu-state
@@ -672,8 +672,13 @@
     (dolist (action actions)
       (let (called-command)
         (cl-letf (((symbol-function 'completing-read)
-                   (lambda (_prompt choices _predicate require-match)
-                     (should (equal choices actions))
+                   (lambda (_prompt table _predicate require-match)
+                     (should (equal (all-completions "" table)
+                                    (mapcar #'car actions)))
+                     (let ((metadata (completion-metadata "" table nil)))
+                       (dolist (property '(display-sort-function cycle-sort-function))
+                         (should (eq (completion-metadata-get metadata property)
+                                     #'identity))))
                      (should require-match)
                      (car action)))
                   ((symbol-function 'call-interactively)
