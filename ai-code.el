@@ -372,17 +372,35 @@ The selected command keeps its own prefix argument and region handling."
                              nil nil #'string=)))
     (call-interactively command)))
 
+(defun ai-code--window-state-selected-buffer (state)
+  "Return the selected buffer or buffer name saved in window STATE, or nil."
+  (let ((buf-entry (assq 'buffer state)))
+    (if (and buf-entry (alist-get 'selected (cddr buf-entry)))
+        (cadr buf-entry)
+      (seq-some (lambda (item)
+                  (when (and (consp item) (memq (car item) '(leaf vc hc)))
+                    (ai-code--window-state-selected-buffer item)))
+                (if (consp (car-safe state))
+                    (list (cdr state))
+                  (cdr-safe state))))))
+
 (defun ai-code--tab-project-name (tab)
-  "Return the first project name found in TAB's window buffers."
+  "Return the first project name found in TAB's window buffers.
+Prefer TAB's selected window buffer, and skip disconnected remote buffers."
   (let ((buffers (if (eq (car tab) 'current-tab)
                      (mapcar #'window-buffer (window-list nil 'no-minibuf))
                    (when-let* ((state (alist-get 'ws tab)))
-                     (mapcar #'get-buffer (window-state-buffers state))))))
+                     (let ((selected (ai-code--window-state-selected-buffer state))
+                           (all (window-state-buffers state)))
+                       (mapcar #'get-buffer
+                               (if selected (cons selected all) all)))))))
     (seq-some (lambda (buffer)
                 (when (buffer-live-p buffer)
                   (with-current-buffer buffer
-                    (when-let* ((project (ignore-errors (project-current nil))))
-                      (project-name project)))))
+                    (when (or (not (file-remote-p default-directory))
+                              (file-remote-p default-directory nil t))
+                      (when-let* ((project (ignore-errors (project-current nil))))
+                        (project-name project))))))
               buffers)))
 
 (defun ai-code--find-tab-in-current-frame ()
@@ -399,8 +417,11 @@ The selected command keeps its own prefix argument and region handling."
                              (or (alist-get 'name tab) ""))
                      number)))
            (funcall tab-bar-tabs-function)))
-         (completion-styles (append completion-styles '(flex)))
-         (choice (completing-read "Switch to tab: " candidates nil t)))
+         (table (ai-code--backend-completion-table candidates))
+         (completion-styles (if (memq 'flex completion-styles)
+                                completion-styles
+                              (append completion-styles '(flex))))
+         (choice (completing-read "Switch to tab: " table nil t)))
     (when-let* ((number (cdr (assoc choice candidates))))
       (tab-bar-select-tab number))))
 
