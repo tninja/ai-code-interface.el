@@ -659,11 +659,16 @@
 
 (ert-deftest test-ai-code--frame-tab-action-dispatches-menu-choices ()
   "Expose the frame and tab actions and dispatch the selected command."
-  (let ((entry (transient-get-suffix 'ai-code--menu-other-tools "B"))
+  (let ((entry (transient-get-suffix 'ai-code--menu-other-tools "f"))
         (actions '(("New frame" . make-frame-command)
                    ("New tab" . tab-bar-new-tab)
                    ("Find tab in current frame" . ai-code--find-tab-in-current-frame))))
     (should (eq (plist-get (cdr entry) :command) 'ai-code-frame-tab-action))
+    (dolist (prefix '(ai-code-menu-default ai-code-menu-2-columns))
+      (ai-code-test--call-with-menu-state
+       prefix (lambda (_suffixes keymap)
+                (should (eq (lookup-key keymap (kbd "f"))
+                            'ai-code-frame-tab-action)))))
     (dolist (action actions)
       (let (called-command)
         (cl-letf (((symbol-function 'completing-read)

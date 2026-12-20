@@ -854,7 +854,7 @@ directly modify agent configurations."
   ("k" "Create/Open task file" ai-code-create-or-open-task-file)
   ;; DONE: merge ai-code-task-resume, ai-code-verify-current-work, ai-code-agent-handoff-or-checkpoint, ai-code-grow-next-step into one menu item: eg. task file action, and use completing-read to let user choose which one to run.
   ("K" "Task file action" ai-code-task-file-action)
-  ("B" "Frame / tab-bar actions" ai-code-frame-tab-action)
+  ("f" "Frame / tab-bar actions" ai-code-frame-tab-action)
   ("/" "Search notes with AI" ai-code-search-notes-with-ai)
   ("n" "Take notes from AI session" ai-code-take-notes)
   ("p" "Open prompt history file" ai-code-open-prompt-file)
