@@ -164,8 +164,9 @@ UUID before resuming to restore that session instead.  Customize
 =ai-code-rovo-cli-program= for the executable path and
 =ai-code-rovo-cli-program-switches= for extra options after =run=.
 
-=C-c a g= opens =~/.rovo/config.yml=.  If =rovo= is on Emacs's PATH,
-=C-c a u= runs =rovo upgrade=.  Otherwise it opens the installation guide.
+=C-c a g= opens =~/.rovo/config.yml=.  =C-c a u= runs =upgrade= with the
+executable configured in =ai-code-rovo-cli-program= (default =rovo=).
+If Emacs cannot find that executable, it opens the installation guide.
 
 ** CodeBuddy Code CLI setup
 
