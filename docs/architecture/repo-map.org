@@ -22,7 +22,7 @@ This document is a lightweight navigation guide for quickly reading this reposit
 | [[file:../../ai-code-change.el::ai-code-code-change][ai-code-change.el]] | Code-change, TODO, Org TODO, and Flycheck prompt workflows. | High | Yes |
 | [[file:../../ai-code-discussion.el::ai-code-ask-question][ai-code-discussion.el]] | Question, explanation, exception investigation, and discussion-style prompt workflows. | High | Yes |
 | [[file:../../ai-code-agile.el::ai-code-refactor-book-method][ai-code-agile.el]] | Refactoring catalog and TDD workflow commands including [[file:../../ai-code-agile.el::ai-code-tdd-cycle][ai-code-tdd-cycle]]. | High | Yes |
-| [[file:../../ai-code-prompt-pipeline.el::ai-code--insert-prompt][ai-code-prompt-pipeline.el]] | Shared prompt preparation stages, history handoff, session targeting, and dispatch. | High | Yes |
+| [[file:../../ai-code-prompt-pipeline.el::ai-code--confirm-and-send][ai-code-prompt-pipeline.el]] | Shared prompt editing, gateway confirmation, preparation stages, history handoff, session targeting, and dispatch. | High | Yes |
 | [[file:../../ai-code-prompt-mode.el::ai-code-prompt-mode][ai-code-prompt-mode.el]] | Org prompt history mode, history formatting, suffix providers, summary prompts, snippet setup, and path completion. | High | Yes |
 | [[file:../../ai-code-input.el::ai-code-read-string][ai-code-input.el]] | Input abstraction, optional Helm integration, speech input, filepath/symbol completion, and session link navigation. | High | Yes |
 | [[file:../../ai-code-file.el::ai-code-context-action][ai-code-file.el]] | File helpers, prompt-on-file, repo context actions, build/test/lint AI prompts, file creation helpers. | High | Yes |

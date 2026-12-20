@@ -3,8 +3,8 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 ;;; Commentary:
-;; Shared prompt editing, preparation, history, and delivery stages.  Optional
-;; prompt-mode behavior is integrated through registered stage functions.
+;; Shared prompt reading, confirmation gateway, preparation stages, history
+;; handoff, session targeting, and delivery.
 
 ;;; Code:
 
@@ -24,34 +24,15 @@
 (defvar ai-code-use-compose-buffer nil)
 (defvar ai-code-backends-infra--session-terminal-backend)
 
-(autoload 'ai-code--read-prompt "ai-code-input")
+(autoload 'ai-code-read-string "ai-code-input")
+(autoload 'ai-code-compose-read "ai-code-compose")
+(autoload 'ai-code-send--maybe-select-session-sender "ai-code-send")
 (autoload 'ai-code--preprocess-prompt-text "ai-code-prompt-mode")
 (autoload 'ai-code--prompt-org-summary-instruction "ai-code-prompt-mode")
 (autoload 'ai-code--direct-command-p "ai-code-prompt-mode")
 (autoload 'ai-code--execute-command "ai-code-prompt-mode")
 (autoload 'ai-code--record-prompt-history "ai-code-prompt-mode")
 (autoload 'ai-code--apply-prompt-suffixes "ai-code-prompt-mode")
-
-(defvar ai-code-prompt-pipeline-read-prompt-function #'ai-code--read-prompt
-  "Function used to edit a complete prompt before preparation.")
-(defvar ai-code-prompt-pipeline-preprocess-function
-  #'ai-code--preprocess-prompt-text
-  "Function used to rewrite repository file paths before sending.")
-(defvar ai-code-prompt-pipeline-org-summary-function
-  #'ai-code--prompt-org-summary-instruction
-  "Zero-argument function returning the Org result-summary instruction.")
-(defvar ai-code-prompt-pipeline-direct-command-predicate
-  #'ai-code--direct-command-p
-  "Predicate returning non-nil when a prompt is a direct slash command.")
-(defvar ai-code-prompt-pipeline-direct-command-function
-  #'ai-code--execute-command
-  "Function used to execute a direct slash command.")
-(defvar ai-code-prompt-pipeline-history-function
-  #'ai-code--record-prompt-history
-  "Function used to record the prepared prompt in the history file.")
-(defvar ai-code-prompt-pipeline-suffix-function
-  #'ai-code--apply-prompt-suffixes
-  "Function used to append enabled prompt suffixes before history and dispatch.")
 (defvar ai-code--prompt-project-only nil
   "When non-nil, always use default dispatch for the current backend.
 Bind this for workflows that explicitly choose their working directory or
@@ -84,6 +65,20 @@ Such text is edited with the multi-line editor instead of the default
 reader, and with a compose buffer when `ai-code-use-compose-buffer' is set."
   (and (stringp text)
        (> (length (split-string text "\n")) 2)))
+
+(defun ai-code--read-prompt (prompt-label initial-prompt &optional force-compose long-reader)
+  "Edit INITIAL-PROMPT with PROMPT-LABEL using the configured reader.
+FORCE-COMPOSE always opens the compose buffer.  Otherwise long prompts
+use compose only when enabled, retaining the existing minibuffer readers.
+LONG-READER, when non-nil, reads long prompts when Compose is disabled.
+Return nil when compose is cancelled."
+  (cond
+   ((or force-compose
+        (and ai-code-use-compose-buffer (ai-code--long-prompt-p initial-prompt)))
+    (ai-code-compose-read prompt-label initial-prompt))
+   ((ai-code--long-prompt-p initial-prompt)
+    (funcall (or long-reader #'read-string) prompt-label initial-prompt))
+   (t (ai-code-read-string prompt-label initial-prompt))))
 (defun ai-code--call-with-prompt-policy (thunk &optional org-summary)
   "Call THUNK without automatic suffixes.
 ORG-SUMMARY permits the opt-in Org result-summary question.  An enclosing
@@ -244,13 +239,10 @@ SEND-FUNCTION, when non-nil, receives that same final text instead of
 the ordinary session transport.
 Provider errors abort both history and sending; history write errors
 are reported but do not prevent sending."
-  (let* ((final-prompt (if ai-code-prompt-pipeline-suffix-function
-                           (funcall ai-code-prompt-pipeline-suffix-function prompt-text)
-                         prompt-text))
+  (let* ((final-prompt (ai-code--apply-prompt-suffixes prompt-text))
          (full-prompt (concat final-prompt "\n"))
          (original-default-directory default-directory))
-    (when ai-code-prompt-pipeline-history-function
-      (funcall ai-code-prompt-pipeline-history-function final-prompt))
+    (ai-code--record-prompt-history final-prompt)
     (let ((default-directory original-default-directory))
       (ai-code--send-and-remember-prompt
        full-prompt
@@ -269,10 +261,8 @@ OPTIONS can disable path preprocessing or the Org summary question for
 workflow-specific sends."
   (when (and (not ai-code--prompt-already-edited)
              (bound-and-true-p ai-code-use-compose-buffer)
-             (ai-code--long-prompt-p prompt-text)
-             ai-code-prompt-pipeline-read-prompt-function)
-    (setq prompt-text (funcall ai-code-prompt-pipeline-read-prompt-function
-                               "Edit complete prompt: " prompt-text)))
+             (ai-code--long-prompt-p prompt-text))
+    (setq prompt-text (ai-code--read-prompt "Edit complete prompt: " prompt-text)))
   (when prompt-text
     (let* ((preprocess
             (if (plist-member options :preprocess)
@@ -282,27 +272,20 @@ workflow-specific sends."
             (if (plist-member options :org-summary)
                 (plist-get options :org-summary)
               t))
-           (processed-prompt (if (and preprocess
-                                       ai-code-prompt-pipeline-preprocess-function)
-                                 (funcall ai-code-prompt-pipeline-preprocess-function
-                                          prompt-text)
+           (processed-prompt (if preprocess
+                                 (ai-code--preprocess-prompt-text prompt-text)
                                prompt-text)))
-      (if (and (not send-function)
-               ai-code-prompt-pipeline-direct-command-predicate
-               (funcall ai-code-prompt-pipeline-direct-command-predicate
-                        processed-prompt))
-          (when ai-code-prompt-pipeline-direct-command-function
-            (funcall ai-code-prompt-pipeline-direct-command-function processed-prompt))
+      (if (and (not send-function) (ai-code--direct-command-p processed-prompt))
+          (ai-code--execute-command processed-prompt)
         (let* ((append-summary-p (and (not ai-code--suppress-org-summary-prompt)
                                       org-summary
-                                      ai-code-prompt-pipeline-org-summary-function
                                       (derived-mode-p 'org-mode)
                                       (ignore-errors (save-excursion (org-back-to-heading t) t))
                                       (y-or-n-p "Append result summary to current section? ")))
                (final-prompt
                 (if append-summary-p
                     (concat processed-prompt
-                            (funcall ai-code-prompt-pipeline-org-summary-function))
+                            (ai-code--prompt-org-summary-instruction))
                   processed-prompt))
                (ai-code--prompt-request
                 (or ai-code--prompt-request
@@ -310,6 +293,72 @@ workflow-specific sends."
           (if send-function
               (ai-code--write-prompt-to-file-and-send final-prompt send-function)
             (ai-code--write-prompt-to-file-and-send final-prompt)))))))
+
+(cl-defun ai-code--confirm-and-send (prompt-label initial-prompt
+                                                  &key force-compose after-edit
+                                                  constraints transient-context
+                                                  remember-after-edit
+                                                  select-session-prompt
+                                                  send-function
+                                                  resolve-send-function
+                                                  before-send
+                                                  (preprocess :default)
+                                                  (org-summary :default)
+                                                  policy)
+  "Edit INITIAL-PROMPT with PROMPT-LABEL, then send to AI once.
+FORCE-COMPOSE always uses compose.  AFTER-EDIT, when non-nil, transforms
+the accepted text before sending, for example to append mandatory rules.
+CONSTRAINTS are mandatory instructions for both first send and replay.
+Omit the exact TRANSIENT-CONTEXT block from the saved draft.
+When REMEMBER-AFTER-EDIT is non-nil, keep the AFTER-EDIT result as the
+saved draft for `ai-code-send-last-prompt' instead of the pre-transform
+input.  When SELECT-SESSION-PROMPT is non-nil, offer to pick one of the
+current project's sessions if it has more than one.  Cancellation or
+blank text skips the transform and all send side effects.
+SEND-FUNCTION, or the function returned by RESOLVE-SEND-FUNCTION, selects
+an alternate transport.  BEFORE-SEND validates the prepared text before
+transport resolution or side effects.  PREPROCESS and ORG-SUMMARY override
+their normal send stages unless suppressed by an active prompt policy.
+POLICY receives a thunk for the send stages and may run it with
+workflow-specific prompt policy."
+  (when-let* ((prompt (ai-code--read-prompt prompt-label initial-prompt force-compose))
+              ((not (string-blank-p prompt))))
+    (let* ((early-sender (and select-session-prompt
+                              (not before-send)
+                              (not resolve-send-function)
+                              (ai-code-send--maybe-select-session-sender
+                               select-session-prompt)))
+           (prepared (if after-edit (funcall after-edit prompt) prompt))
+           (draft (if remember-after-edit prepared prompt))
+           (ai-code--prompt-request
+            (make-ai-code-prompt-request
+             :draft (if (and transient-context (not (string-empty-p transient-context)))
+                        (string-replace transient-context "" draft)
+                      draft)
+             :constraints constraints))
+           (final-prompt (ai-code-prompt-request-text ai-code--prompt-request prepared))
+           (ai-code--prompt-already-edited t))
+      (when (or (null before-send) (funcall before-send final-prompt))
+        (let ((sender
+               (cond
+                (resolve-send-function (funcall resolve-send-function final-prompt))
+                ((and select-session-prompt before-send)
+                 (ai-code-send--maybe-select-session-sender select-session-prompt))
+                (select-session-prompt early-sender)
+                (t send-function))))
+          (unless (and resolve-send-function (null sender))
+            (let* ((options
+                    (append (unless (eq preprocess :default)
+                              (list :preprocess preprocess))
+                            (unless (eq org-summary :default)
+                              (list :org-summary org-summary))))
+                   (send (lambda ()
+                           (if (or sender options)
+                               (apply #'ai-code--insert-prompt final-prompt sender options)
+                             (ai-code--insert-prompt final-prompt)))))
+              (if policy
+                  (funcall policy send)
+                (funcall send)))))))))
 
 (provide 'ai-code-prompt-pipeline)
 ;;; ai-code-prompt-pipeline.el ends here

@@ -19,7 +19,6 @@
 (require 'ai-code-send)
 
 (declare-function ai-code-read-string "ai-code-input")
-(declare-function ai-code--confirm-and-send "ai-code-input")
 (declare-function ai-code-backends-infra-session-buffers
                   "ai-code-backends-infra" ())
 (declare-function ai-code--format-repo-context-info "ai-code-utils")

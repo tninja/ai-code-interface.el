@@ -45,7 +45,6 @@ the terminal backend infrastructure.")
 (autoload 'ai-code--hash-completion-target-file "ai-code-input")
 (autoload 'ai-code--choose-symbol-from-file "ai-code-input")
 (declare-function ai-code-read-string "ai-code-input" (prompt &optional initial-input candidate-list))
-(autoload 'ai-code--confirm-and-send "ai-code-input")
 (declare-function ai-code--worktree-main-repo-root "ai-code-utils" ())
 (declare-function ai-code-current-backend-label "ai-code-backends" ())
 (declare-function ai-code-backends-infra--associated-session-for-buffer
@@ -918,13 +917,6 @@ ARG is the prefix argument."
 (defun ai-code--prompt-org-summary-instruction ()
   "Resolve the current Org section anchor and build summary instructions."
   (ai-code--org-summary-instruction (ai-code--resolve-org-summary-anchor)))
-
-(setq ai-code-prompt-pipeline-preprocess-function #'ai-code--preprocess-prompt-text
-      ai-code-prompt-pipeline-org-summary-function #'ai-code--prompt-org-summary-instruction
-      ai-code-prompt-pipeline-direct-command-predicate #'ai-code--direct-command-p
-      ai-code-prompt-pipeline-direct-command-function #'ai-code--execute-command
-      ai-code-prompt-pipeline-history-function #'ai-code--record-prompt-history
-      ai-code-prompt-pipeline-suffix-function #'ai-code--apply-prompt-suffixes)
 
 (provide 'ai-code-prompt-mode)
 

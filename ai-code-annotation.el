@@ -41,7 +41,7 @@
 (declare-function annotate-reply-to-from-dump "annotate")
 (declare-function ai-code--git-root "ai-code-utils" (&optional dir))
 (declare-function ai-code--backend-completion-table "ai-code-backends" (candidates))
-(declare-function ai-code--confirm-and-send "ai-code-input")
+(declare-function ai-code--confirm-and-send "ai-code-prompt-pipeline")
 (declare-function ai-code--call-with-prompt-policy "ai-code-prompt-pipeline"
                   (thunk &optional org-summary))
 (declare-function ai-code--annotate-missing "ai-code-annotate-magit" (purpose))
@@ -371,7 +371,8 @@ Mark SOURCE as skipped if its notes cannot be rendered."
 (defun ai-code--annotation-send (root report)
   "Ask AI for suggestions only on REPORT, gathered in ROOT.
 Review, edit, or cancel the prompt in the compose buffer first."
-  (require 'ai-code-input)
+  (require 'ai-code-prompt-pipeline)
+  (require 'ai-code-compose)
   (let ((prompt
          (concat "Address code annotations: provide suggestions ONLY.\n"
                  "Repository: " (or root "outside Git; current file only") "\n\n"

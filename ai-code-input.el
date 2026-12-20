@@ -11,7 +11,6 @@
 
 ;;; Code:
 
-(require 'ai-code-prompt-request)
 (require 'ai-code-prompt-pipeline)
 (require 'cl-lib)  ; For `cl-subseq`
 (require 'imenu)
@@ -28,8 +27,6 @@
 (declare-function ai-code-backends-infra--terminal-send-string "ai-code-backends-infra" (string))
 (declare-function ai-code-backends-infra--terminal-send-backspace "ai-code-backends-infra" ())
 (declare-function ai-code--prompt-filepath-candidates "ai-code-prompt-mode" ())
-(declare-function ai-code-send--maybe-select-session-sender "ai-code-send"
-                  (prompt))
 (declare-function whisper-run "whisper" ())
 (declare-function treesit-node-parent "treesit" (node))
 
@@ -60,98 +57,6 @@ Uses `read-string' directly to avoid `helm-mode' intercepting `completing-read'.
   "Read a string from the user with PROMPT and optional INITIAL-INPUT.
 CANDIDATE-LIST provides additional completion options if provided."
   (funcall ai-code--read-string-fn prompt initial-input candidate-list))
-
-(defun ai-code--read-prompt (prompt-label initial-prompt &optional force-compose long-reader)
-  "Edit INITIAL-PROMPT with PROMPT-LABEL using the configured reader.
-FORCE-COMPOSE always opens the compose buffer.  Otherwise long prompts
-use compose only when enabled, retaining the existing minibuffer readers.
-LONG-READER, when non-nil, reads long prompts when Compose is disabled.
-Return nil when compose is cancelled."
-  (cond
-   ((or force-compose
-        (and ai-code-use-compose-buffer (ai-code--long-prompt-p initial-prompt)))
-    (ai-code-compose-read prompt-label initial-prompt))
-   ((ai-code--long-prompt-p initial-prompt)
-    (funcall (or long-reader #'read-string) prompt-label initial-prompt))
-   (t (ai-code-read-string prompt-label initial-prompt))))
-
-(cl-defun ai-code--confirm-and-send (prompt-label initial-prompt
-                                                  &key force-compose after-edit
-                                                  constraints transient-context
-                                                  remember-after-edit
-                                                  select-session-prompt
-                                                  send-function
-                                                  (resolve-send-function :default)
-                                                  before-send
-                                                  (preprocess :default)
-                                                  (org-summary :default)
-                                                  policy)
-  "Edit INITIAL-PROMPT with PROMPT-LABEL, then send to AI once.
-FORCE-COMPOSE always uses compose.  AFTER-EDIT, when non-nil, transforms
-the accepted text before sending, for example to append mandatory rules.
-CONSTRAINTS are mandatory instructions for both first send and replay.
-Omit the exact TRANSIENT-CONTEXT block from the saved draft.
-When REMEMBER-AFTER-EDIT is non-nil, keep the AFTER-EDIT result as the
-saved draft for `ai-code-send-last-prompt' instead of the pre-transform
-input.  When SELECT-SESSION-PROMPT is non-nil, offer to pick one of the
-current project's sessions if it has more than one.  Cancellation or
-blank text skips the transform and all send side effects.
-SEND-FUNCTION, or the function returned by RESOLVE-SEND-FUNCTION, selects
-an alternate transport.  BEFORE-SEND validates the prepared text before
-transport resolution or side effects.  PREPROCESS and ORG-SUMMARY override
-their normal send stages unless suppressed by an active prompt policy.
-POLICY receives a thunk for the
-send stages and may run it with workflow-specific prompt policy."
-  (when-let* ((prompt (ai-code--read-prompt prompt-label initial-prompt force-compose)))
-    (unless (string-blank-p prompt)
-      (let* ((has-resolver (not (eq resolve-send-function :default)))
-             (legacy-send-function
-              (when (and select-session-prompt (not before-send) (not has-resolver))
-                (require 'ai-code-send nil t)
-                (when (fboundp 'ai-code-send--maybe-select-session-sender)
-                  (ai-code-send--maybe-select-session-sender
-                 select-session-prompt))))
-             (prepared (if after-edit (funcall after-edit prompt) prompt))
-             (draft (if remember-after-edit prepared prompt))
-             (ai-code--prompt-request
-              (make-ai-code-prompt-request
-               :draft (if (and transient-context (not (string-empty-p transient-context)))
-                          (string-replace transient-context "" draft)
-                        draft)
-               :constraints constraints))
-             (final-prompt (ai-code-prompt-request-text ai-code--prompt-request prepared))
-             (ai-code--prompt-already-edited t)
-             (validated (or (null before-send) (funcall before-send final-prompt))))
-        (when validated
-          (let* ((resolved-send-function
-                  (cond
-                   (has-resolver (funcall resolve-send-function final-prompt))
-                   ((and select-session-prompt before-send)
-                    (require 'ai-code-send nil t)
-                    (when (fboundp 'ai-code-send--maybe-select-session-sender)
-                      (ai-code-send--maybe-select-session-sender
-                       select-session-prompt)))
-                   (select-session-prompt legacy-send-function)
-                   (t send-function)))
-                 (send-cancelled has-resolver)
-                 (insert-options
-                  (append (unless (eq preprocess :default)
-                            (list :preprocess preprocess))
-                          (unless (eq org-summary :default)
-                            (list :org-summary org-summary))))
-                 (send (lambda ()
-                         (if (and send-cancelled (not resolved-send-function))
-                             nil
-                           (apply #'ai-code--insert-prompt
-                                  final-prompt
-                                  (if (or resolved-send-function insert-options)
-                                      (cons resolved-send-function insert-options)
-                                    nil)))))
-                 (policy-send
-                  (if policy
-                      (funcall policy send)
-                    (funcall send))))
-            policy-send))))))
 
 (defun ai-code--read-input-history (file)
   "Read the saved input history list from FILE.

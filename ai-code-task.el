@@ -24,7 +24,6 @@
                   (prompt-text &optional send-function &rest options))
 (declare-function ai-code-read-string "ai-code-input"
                   (prompt &optional initial-input candidate-list))
-(declare-function ai-code--confirm-and-send "ai-code-input")
 (declare-function ai-code-current-backend-label "ai-code-backends" ())
 (declare-function ai-code--set-session-project-root "ai-code-utils" (root))
 
