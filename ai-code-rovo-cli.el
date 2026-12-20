@@ -40,6 +40,16 @@
   (browse-url "https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta"))
 
 ;;;###autoload
+(defun ai-code-rovo-cli-upgrade ()
+  "Upgrade the executable configured in `ai-code-rovo-cli-program'."
+  (interactive)
+  ;; The compilation shell's PATH can differ from Emacs's `exec-path'.
+  (let ((program (executable-find ai-code-rovo-cli-program)))
+    (unless program
+      (user-error "Cannot find Rovo CLI executable %s" ai-code-rovo-cli-program))
+    (compile (concat (shell-quote-argument program) " upgrade"))))
+
+;;;###autoload
 (defun ai-code-rovo-cli (&optional arg)
   "Start an interactive Rovo session.
 With prefix ARG, prompt for arguments, directory and session name."

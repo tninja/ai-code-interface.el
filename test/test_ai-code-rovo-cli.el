@@ -86,7 +86,45 @@
       (should-not command)
       (setq installed "/bin/rovo")
       (ai-code-upgrade-backend)
-      (should (equal command "rovo upgrade")))))
+      (should (equal command (concat (shell-quote-argument installed) " upgrade"))))))
+
+(ert-deftest ai-code-rovo-cli-upgrade-custom-program ()
+  "Upgrade the session executable even when it is outside PATH."
+  (let ((ai-code-selected-backend 'rovo)
+        (ai-code-rovo-cli-program "/custom path/Rovo & tools/rovo")
+        (ai-code-rovo-cli-program-switches '("--model" "auto"))
+        (ai-code-backend-install-upgrade-commands nil)
+        command)
+    (cl-letf (((symbol-function 'executable-find)
+               (lambda (name &rest _)
+                 (and (equal name ai-code-rovo-cli-program) name)))
+              ((symbol-function 'browse-url)
+               (lambda (&rest _) (ert-fail "Unexpected install guide")))
+              ((symbol-function 'compile)
+               (lambda (cmd &rest _) (setq command cmd))))
+      (ai-code-upgrade-backend)
+      (should (equal command
+                     (concat (shell-quote-argument ai-code-rovo-cli-program)
+                             " upgrade")))
+      (let ((ai-code-backend-install-upgrade-commands
+             '((rovo :upgrade "custom upgrade"))))
+        (ai-code-upgrade-backend)
+        (should (equal command "custom upgrade"))))))
+
+(ert-deftest ai-code-rovo-cli-upgrade-missing-custom-program ()
+  "A different Rovo on PATH must not replace a missing configured one."
+  (let ((ai-code-selected-backend 'rovo)
+        (ai-code-rovo-cli-program "/missing/rovo")
+        (ai-code-backend-install-upgrade-commands nil)
+        url)
+    (cl-letf (((symbol-function 'executable-find)
+               (lambda (name &rest _) (and (equal name "rovo") "/bin/rovo")))
+              ((symbol-function 'browse-url) (lambda (link &rest _) (setq url link)))
+              ((symbol-function 'compile)
+               (lambda (&rest _) (ert-fail "Unexpected upgrade"))))
+      (ai-code-upgrade-backend)
+      (should (string-prefix-p "https://community.atlassian.com/" url))
+      (should-error (ai-code-rovo-cli-upgrade) :type 'user-error))))
 
 (provide 'test_ai-code-rovo-cli)
 
