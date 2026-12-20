@@ -657,6 +657,74 @@
     (should (eq (plist-get (cdr entry) :command) 'ai-code-task-file-action))
     (should (equal (plist-get (cdr entry) :description) "Task file action"))))
 
+(ert-deftest test-ai-code--frame-tab-action-dispatches-menu-choices ()
+  "Expose the frame and tab actions and dispatch the selected command."
+  (let ((entry (transient-get-suffix 'ai-code--menu-other-tools "B"))
+        (actions '(("New frame" . make-frame-command)
+                   ("New tab" . tab-bar-new-tab)
+                   ("Find tab in current frame" . ai-code--find-tab-in-current-frame))))
+    (should (eq (plist-get (cdr entry) :command) 'ai-code-frame-tab-action))
+    (dolist (action actions)
+      (let (called-command)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt choices _predicate require-match)
+                     (should (equal choices actions))
+                     (should require-match)
+                     (car action)))
+                  ((symbol-function 'call-interactively)
+                   (lambda (command &rest _) (setq called-command command))))
+          (ai-code-frame-tab-action))
+        (should (eq called-command (cdr action)))))))
+
+(ert-deftest test-ai-code--find-tab-in-current-frame-uses-tab-projects ()
+  "Label live and saved tabs and switch by number when names are duplicated."
+  (let ((original-tabs (frame-parameter nil 'tabs))
+        (tab-bar-tabs-function #'tab-bar-tabs)
+        (tab-bar-tab-group-function #'tab-bar-tab-group-default)
+        (tab-bar-new-tab-to 'rightmost)
+        (tab-bar-new-tab-choice nil)
+        (tab-bar-show nil))
+    (with-temp-buffer
+      (let ((saved-buffer (current-buffer)))
+        (with-temp-buffer
+          (let ((active-buffer (current-buffer)))
+            (unwind-protect
+                (save-window-excursion
+                  (tab-bar-tabs-set nil)
+                  (switch-to-buffer saved-buffer)
+                  (tab-bar-rename-tab "Work")
+                  (tab-bar-new-tab)
+                  (tab-bar-rename-tab "Work")
+                  (tab-bar-new-tab)
+                  (tab-bar-change-tab-group "Team" 2)
+                  (switch-to-buffer active-buffer)
+                  (tab-bar-rename-tab "Work")
+                  (cl-letf (((symbol-function 'project-current)
+                             (lambda (&rest _)
+                               (cond
+                                ((eq (current-buffer) saved-buffer)
+                                 '(transient . "/tmp/saved-project/"))
+                                ((eq (current-buffer) active-buffer)
+                                 '(transient . "/tmp/current-project/")))))
+                            ((symbol-function 'completing-read)
+                             (lambda (_prompt choices _predicate require-match)
+                               (should require-match)
+                               (should
+                                (equal (sort (mapcar (lambda (choice)
+                                                       (substring (car choice) 4))
+                                                     choices)
+                                             #'string<)
+                                       '("[Team]  Work"
+                                         "[current-project]  Work"
+                                         "[saved-project]  Work")))
+                               (should (equal (car choices)
+                                              '(" 1  [saved-project]  Work" . 1)))
+                               (caar choices))))
+                    (ai-code--find-tab-in-current-frame))
+                  (should (eq (caar (tab-bar-tabs)) 'current-tab))
+                  (should (eq (window-buffer) saved-buffer)))
+              (tab-bar-tabs-set original-tabs))))))))
+
 (ert-deftest ai-code-test-menu-prefix-command-default-layout ()
   "Test that the default menu layout uses the original transient."
   (let ((ai-code-menu-layout 'default))
