@@ -603,7 +603,7 @@ the original subtree.  No other agent writes are requested."
        t)
      :resolve-send-function
      (lambda (_text)
-       (when-let ((reviewer (ai-code-send--select-session "Verify with session: ")))
+       (when-let* ((reviewer (ai-code-send--select-session "Verify with session: ")))
          (lambda (text)
            (ai-code--send-prompt-to-session-buffer text reviewer)))))))
 

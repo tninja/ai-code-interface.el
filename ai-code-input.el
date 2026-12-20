@@ -28,11 +28,8 @@
 (declare-function ai-code-backends-infra--terminal-send-string "ai-code-backends-infra" (string))
 (declare-function ai-code-backends-infra--terminal-send-backspace "ai-code-backends-infra" ())
 (declare-function ai-code--prompt-filepath-candidates "ai-code-prompt-mode" ())
-(declare-function ai-code--insert-prompt "ai-code-prompt-pipeline"
-                  (prompt-text &optional send-function))
 (declare-function ai-code-send--maybe-select-session-sender "ai-code-send"
                   (prompt))
-(defvar ai-code--prompt-already-edited)
 (declare-function whisper-run "whisper" ())
 (declare-function treesit-node-parent "treesit" (node))
 
@@ -63,13 +60,6 @@ Uses `read-string' directly to avoid `helm-mode' intercepting `completing-read'.
   "Read a string from the user with PROMPT and optional INITIAL-INPUT.
 CANDIDATE-LIST provides additional completion options if provided."
   (funcall ai-code--read-string-fn prompt initial-input candidate-list))
-
-(defun ai-code--long-prompt-p (text)
-  "Return non-nil when TEXT spans more than two lines.
-Such text is edited with the multi-line editor instead of the default
-reader, and with a compose buffer when `ai-code-use-compose-buffer' is set."
-  (and text
-       (> (length (split-string text "\n")) 2)))
 
 (defun ai-code--read-prompt (prompt-label initial-prompt &optional force-compose long-reader)
   "Edit INITIAL-PROMPT with PROMPT-LABEL using the configured reader.
@@ -109,7 +99,8 @@ blank text skips the transform and all send side effects.
 SEND-FUNCTION, or the function returned by RESOLVE-SEND-FUNCTION, selects
 an alternate transport.  BEFORE-SEND validates the prepared text before
 transport resolution or side effects.  PREPROCESS and ORG-SUMMARY override
-their normal send stages when supplied.  POLICY receives a thunk for the
+their normal send stages unless suppressed by an active prompt policy.
+POLICY receives a thunk for the
 send stages and may run it with workflow-specific prompt policy."
   (when-let* ((prompt (ai-code--read-prompt prompt-label initial-prompt force-compose)))
     (unless (string-blank-p prompt)

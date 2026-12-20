@@ -22,7 +22,7 @@
 (require 'which-func)
 
 (declare-function ai-code--insert-prompt "ai-code-prompt-pipeline"
-                  (prompt-text &optional send-function))
+                  (prompt-text &optional send-function &rest options))
 (declare-function ai-code--compose-code-change-brief
                   "ai-code-change" (&rest plist))
 (declare-function ai-code--get-context-files-string "ai-code-utils")

@@ -19,17 +19,39 @@
 (defvar ai-code--suppress-org-summary-prompt nil)
 (defvar ai-code-prompt-suffix-functions nil)
 (defvar ai-code-prompt-preprocess-filepaths t)
+(defvar ai-code-prompt-suffix nil)
 (defvar ai-code-use-prompt-suffix t)
 (defvar ai-code-use-compose-buffer nil)
 (defvar ai-code-backends-infra--session-terminal-backend)
-(defvar ai-code-prompt-pipeline-read-prompt-function nil
+
+(autoload 'ai-code--read-prompt "ai-code-input")
+(autoload 'ai-code--preprocess-prompt-text "ai-code-prompt-mode")
+(autoload 'ai-code--prompt-org-summary-instruction "ai-code-prompt-mode")
+(autoload 'ai-code--direct-command-p "ai-code-prompt-mode")
+(autoload 'ai-code--execute-command "ai-code-prompt-mode")
+(autoload 'ai-code--record-prompt-history "ai-code-prompt-mode")
+(autoload 'ai-code--apply-prompt-suffixes "ai-code-prompt-mode")
+
+(defvar ai-code-prompt-pipeline-read-prompt-function #'ai-code--read-prompt
   "Function used to edit a complete prompt before preparation.")
-(defvar ai-code-prompt-pipeline-preprocess-function nil)
-(defvar ai-code-prompt-pipeline-org-summary-function nil)
-(defvar ai-code-prompt-pipeline-direct-command-predicate nil)
-(defvar ai-code-prompt-pipeline-direct-command-function nil)
-(defvar ai-code-prompt-pipeline-history-function nil)
-(defvar ai-code-prompt-pipeline-suffix-function nil)
+(defvar ai-code-prompt-pipeline-preprocess-function
+  #'ai-code--preprocess-prompt-text
+  "Function used to rewrite repository file paths before sending.")
+(defvar ai-code-prompt-pipeline-org-summary-function
+  #'ai-code--prompt-org-summary-instruction
+  "Zero-argument function returning the Org result-summary instruction.")
+(defvar ai-code-prompt-pipeline-direct-command-predicate
+  #'ai-code--direct-command-p
+  "Predicate returning non-nil when a prompt is a direct slash command.")
+(defvar ai-code-prompt-pipeline-direct-command-function
+  #'ai-code--execute-command
+  "Function used to execute a direct slash command.")
+(defvar ai-code-prompt-pipeline-history-function
+  #'ai-code--record-prompt-history
+  "Function used to record the prepared prompt in the history file.")
+(defvar ai-code-prompt-pipeline-suffix-function
+  #'ai-code--apply-prompt-suffixes
+  "Function used to append enabled prompt suffixes before history and dispatch.")
 (defvar ai-code--prompt-project-only nil
   "When non-nil, always use default dispatch for the current backend.
 Bind this for workflows that explicitly choose their working directory or
@@ -53,8 +75,15 @@ buffers of another project or backend cannot capture the prompt.")
                   "ai-code-backends-infra" (source-buffer session-buffer))
 (declare-function ai-code-backends-infra--display-buffer-in-side-window
                   "ai-code-backends-infra" (buffer))
-(declare-function ai-code-cli-send-command "ai-code-backends" (command))
-(declare-function ai-code-cli-switch-to-buffer "ai-code-backends" ())
+(declare-function ai-code-cli-send-command "ai-code-backends")
+(declare-function ai-code-cli-switch-to-buffer "ai-code-backends")
+
+(defun ai-code--long-prompt-p (text)
+  "Return non-nil when TEXT spans more than two lines.
+Such text is edited with the multi-line editor instead of the default
+reader, and with a compose buffer when `ai-code-use-compose-buffer' is set."
+  (and (stringp text)
+       (> (length (split-string text "\n")) 2)))
 (defun ai-code--call-with-prompt-policy (thunk &optional org-summary)
   "Call THUNK without automatic suffixes.
 ORG-SUMMARY permits the opt-in Org result-summary question.  An enclosing
@@ -92,7 +121,7 @@ This controls prompt additions, not agent permissions or filesystem access."
 
 (defun ai-code--find-project-session-buffers ()
   "Return terminal-managed AI session buffers associated with the current project."
-  (when-let ((workspace-root (ai-code--session-project-root)))
+  (when-let* ((workspace-root (ai-code--session-project-root)))
     (cl-remove-if-not
      (lambda (buf)
        (and (ai-code-backends-infra--session-buffer-p buf)
@@ -240,7 +269,7 @@ OPTIONS can disable path preprocessing or the Org summary question for
 workflow-specific sends."
   (when (and (not ai-code--prompt-already-edited)
              (bound-and-true-p ai-code-use-compose-buffer)
-             (> (length (split-string prompt-text "\n")) 2)
+             (ai-code--long-prompt-p prompt-text)
              ai-code-prompt-pipeline-read-prompt-function)
     (setq prompt-text (funcall ai-code-prompt-pipeline-read-prompt-function
                                "Edit complete prompt: " prompt-text)))

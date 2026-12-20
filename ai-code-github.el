@@ -17,7 +17,7 @@
 
 (declare-function ai-code-read-string "ai-code-input")
 (declare-function ai-code--insert-prompt "ai-code-prompt-pipeline"
-                  (prompt-text &optional send-function))
+                  (prompt-text &optional send-function &rest options))
 (declare-function magit-git-string "magit-git" (&rest args))
 (declare-function difftastic-magit-diff "difftastic" ())
 (declare-function ai-code--validate-git-repository "ai-code-git" ())

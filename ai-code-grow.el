@@ -15,7 +15,7 @@
 (require 'ai-code-prompt-mode)
 
 (declare-function ai-code--insert-prompt "ai-code-prompt-pipeline"
-                  (prompt-text &optional send-function))
+                  (prompt-text &optional send-function &rest options))
 (declare-function ai-code--git-root "ai-code-utils" (&optional dir))
 
 (defun ai-code-grow--package-directory ()

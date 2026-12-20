@@ -42,13 +42,10 @@ the terminal backend infrastructure.")
 (defvar gptel-tools)
 (declare-function ai-code--git-repo-recent-modified-files "ai-code-git" (base-dir limit))
 (declare-function ai-code--git-ignored-repo-file-p "ai-code-git" (file root))
-(declare-function ai-code--hash-completion-target-file "ai-code-input" (&optional end-pos))
-(declare-function ai-code--choose-symbol-from-file "ai-code-input" (file))
+(autoload 'ai-code--hash-completion-target-file "ai-code-input")
+(autoload 'ai-code--choose-symbol-from-file "ai-code-input")
 (declare-function ai-code-read-string "ai-code-input" (prompt &optional initial-input candidate-list))
-(declare-function ai-code--long-prompt-p "ai-code-input" (text))
-(declare-function ai-code--read-prompt "ai-code-input"
-                  (prompt-label initial-prompt &optional force-compose))
-(declare-function ai-code--confirm-and-send "ai-code-input")
+(autoload 'ai-code--confirm-and-send "ai-code-input")
 (declare-function ai-code--worktree-main-repo-root "ai-code-utils" ())
 (declare-function ai-code-current-backend-label "ai-code-backends" ())
 (declare-function ai-code-backends-infra--associated-session-for-buffer
@@ -918,10 +915,12 @@ ARG is the prefix argument."
 (add-to-list 'auto-mode-alist
              '("/\\.ai\\.code\\.files/.*\\.org\\'" . ai-code-prompt-mode))
 
+(defun ai-code--prompt-org-summary-instruction ()
+  "Resolve the current Org section anchor and build summary instructions."
+  (ai-code--org-summary-instruction (ai-code--resolve-org-summary-anchor)))
+
 (setq ai-code-prompt-pipeline-preprocess-function #'ai-code--preprocess-prompt-text
-      ai-code-prompt-pipeline-org-summary-function
-      (lambda ()
-        (ai-code--org-summary-instruction (ai-code--resolve-org-summary-anchor)))
+      ai-code-prompt-pipeline-org-summary-function #'ai-code--prompt-org-summary-instruction
       ai-code-prompt-pipeline-direct-command-predicate #'ai-code--direct-command-p
       ai-code-prompt-pipeline-direct-command-function #'ai-code--execute-command
       ai-code-prompt-pipeline-history-function #'ai-code--record-prompt-history

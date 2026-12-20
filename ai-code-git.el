@@ -56,7 +56,7 @@ Candidate values:
   :group 'ai-code)
 
 (declare-function ai-code--insert-prompt "ai-code-prompt-pipeline"
-                  (prompt-text &optional send-function))
+                  (prompt-text &optional send-function &rest options))
 (declare-function ai-code--ensure-files-directory "ai-code-utils" ())
 (declare-function ai-code--git-root "ai-code-utils" (&optional dir))
 (declare-function ai-code--worktree-main-repo-root "ai-code-utils" (&optional dir))

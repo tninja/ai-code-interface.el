@@ -21,7 +21,7 @@
 
 (declare-function ai-code-call-gptel-sync "ai-code-prompt-mode" (question))
 (declare-function ai-code--insert-prompt "ai-code-prompt-pipeline"
-                  (prompt-text &optional send-function))
+                  (prompt-text &optional send-function &rest options))
 (declare-function ai-code-read-string "ai-code-input"
                   (prompt &optional initial-input candidate-list))
 (declare-function ai-code--confirm-and-send "ai-code-input")
