@@ -64,6 +64,14 @@ A task associated with a worktree uses that checkout for backend selection, beha
 
 - *Git Worktree Navigation*: =C-c a w= can create worktrees, open the centralized worktree directory in Dired, open the main repository checkout in Dired (even when invoked from a linked worktree), or visit/delete worktrees through Magit. Opening the main checkout does not require a configured worktree storage directory.
 
+** Emacs frames and tabs
+
+Use =C-c a f= (Frame / tab-bar actions) under Task Management to choose
+*New tab*, *Find tab in current frame*, or *New frame*. Search by tab name or
+by the group shown in brackets. A tab without a group shows the project
+inferred from its windows, when available. The number distinguishes tabs
+with identical names.
+
 ** Session tabs
 
 When two or more live AI sessions belong to the same branch/worktree, native Emacs tab-line tabs appear at the top of their session windows. Click a tab or use =M-x tab-line-switch-to-next-tab= / =tab-line-switch-to-prev-tab= to switch in place, without changing the surrounding editor layout. Sessions with different task files (or none) can share the same tabs. Separate worktrees never share tabs. The tabs work even when the dashboard is hidden. Set =ai-code-session-tab-line-enabled= to =nil= to disable this feature.

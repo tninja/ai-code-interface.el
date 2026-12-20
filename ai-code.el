@@ -106,6 +106,8 @@
 ;;; Code:
 
 (require 'org)
+(require 'project)
+(require 'tab-bar)
 (require 'which-func)
 (require 'magit)
 (require 'transient)
@@ -369,6 +371,73 @@ The selected command keeps its own prefix argument and region handling."
          (command (alist-get choice ai-code--task-file-action-choices
                              nil nil #'string=)))
     (call-interactively command)))
+
+(defun ai-code--window-state-selected-buffer (state)
+  "Return the selected buffer or buffer name saved in window STATE, or nil."
+  (let ((buf-entry (assq 'buffer state)))
+    (if (and buf-entry (alist-get 'selected (cddr buf-entry)))
+        (cadr buf-entry)
+      (seq-some (lambda (item)
+                  (when (and (consp item) (memq (car item) '(leaf vc hc)))
+                    (ai-code--window-state-selected-buffer item)))
+                (if (consp (car-safe state))
+                    (list (cdr state))
+                  (cdr-safe state))))))
+
+(defun ai-code--tab-project-name (tab)
+  "Return the first project name found in TAB's window buffers.
+Prefer TAB's selected window buffer, and skip disconnected remote buffers."
+  (let ((buffers (if (eq (car tab) 'current-tab)
+                     (mapcar #'window-buffer (window-list nil 'no-minibuf))
+                   (when-let* ((state (alist-get 'ws tab)))
+                     (let ((selected (ai-code--window-state-selected-buffer state))
+                           (all (window-state-buffers state)))
+                       (mapcar #'get-buffer
+                               (if selected (cons selected all) all)))))))
+    (seq-some (lambda (buffer)
+                (when (buffer-live-p buffer)
+                  (with-current-buffer buffer
+                    (when (or (not (file-remote-p default-directory))
+                              (file-remote-p default-directory nil t))
+                      (when-let* ((project (ignore-errors (project-current nil))))
+                        (project-name project))))))
+              buffers)))
+
+(defun ai-code--find-tab-in-current-frame ()
+  "Switch to a tab in the selected frame by group, project, or tab name."
+  (interactive)
+  (let* ((candidates
+          (seq-map-indexed
+           (lambda (tab index)
+             (let ((number (1+ index))
+                   (group (or (funcall tab-bar-tab-group-function tab)
+                              (ai-code--tab-project-name tab)
+                              "-")))
+               (cons (format "%2d  [%s]  %s" number group
+                             (or (alist-get 'name tab) ""))
+                     number)))
+           (funcall tab-bar-tabs-function)))
+         (table (ai-code--backend-completion-table candidates))
+         (completion-styles (if (memq 'flex completion-styles)
+                                completion-styles
+                              (append completion-styles '(flex))))
+         (choice (completing-read "Switch to tab: " table nil t)))
+    (when-let* ((number (cdr (assoc choice candidates))))
+      (tab-bar-select-tab number))))
+
+;;;###autoload
+(defun ai-code-frame-tab-action ()
+  "Create an Emacs frame or tab, or find a tab in the current frame."
+  (interactive)
+  (let* ((choices '(("New tab" . tab-bar-new-tab)
+                    ("Find tab in current frame" . ai-code--find-tab-in-current-frame)
+                    ("New frame" . make-frame-command)))
+         (choice (completing-read
+                  "Frame / tab action: "
+                  (ai-code--backend-completion-table (mapcar #'car choices))
+                  nil t)))
+    (when-let* ((command (cdr (assoc choice choices))))
+      (call-interactively command))))
 
 ;;;###autoload
 (defun ai-code-cli-resume-with-session-checkpoint (&optional arg prompt-for-checkpoint)
@@ -809,6 +878,7 @@ directly modify agent configurations."
   ("k" "Create/Open task file" ai-code-create-or-open-task-file)
   ;; DONE: merge ai-code-task-resume, ai-code-verify-current-work, ai-code-agent-handoff-or-checkpoint, ai-code-grow-next-step into one menu item: eg. task file action, and use completing-read to let user choose which one to run.
   ("K" "Task file action" ai-code-task-file-action)
+  ("f" "Frame / tab-bar actions" ai-code-frame-tab-action)
   ("/" "Search notes with AI" ai-code-search-notes-with-ai)
   ("n" "Take notes from AI session" ai-code-take-notes)
   ("p" "Open prompt history file" ai-code-open-prompt-file)
