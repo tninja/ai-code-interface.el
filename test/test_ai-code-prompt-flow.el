@@ -124,6 +124,50 @@
       (when (buffer-live-p dead-buf)
         (kill-buffer dead-buf)))))
 
+(ert-deftest ai-code-flow-test-replay-uses-gateway-without-reprocessing ()
+  "Replay uses the shared gateway and preserves rules without fresh context."
+  (let* ((draft "Review the saved request")
+         (constraints "\n\nKeep this workflow boundary.")
+         (ai-code--last-sent-prompt draft)
+         (ai-code--last-prompt-request
+          (make-ai-code-prompt-request :draft draft :constraints constraints))
+         (ai-code-prompt-preprocess-filepaths t)
+         (ai-code-prompt-suffix-functions
+          (list (lambda (_) (ert-fail "Replay ran automatic suffixes"))))
+         (ai-code-use-compose-buffer nil)
+         (target (current-buffer))
+         (original (symbol-function 'ai-code--confirm-and-send))
+         gateway-arguments sent)
+    (org-mode)
+    (insert "* Replay\n")
+    (cl-letf (((symbol-function 'ai-code-compose-read)
+               (lambda (_label _initial) "Edited saved request"))
+              ((symbol-function 'ai-code-backends-infra-current-buffer-session)
+               (lambda () target))
+              ((symbol-function 'ai-code--live-session-buffer-p)
+               (lambda (buffer) (eq buffer target)))
+              ((symbol-function 'ai-code--get-ai-code-prompt-file-path) #'ignore)
+              ((symbol-function 'ai-code--preprocess-prompt-text)
+               (lambda (&rest _) (ert-fail "Replay preprocessed file paths")))
+              ((symbol-function 'y-or-n-p)
+               (lambda (&rest _) (ert-fail "Replay asked for an Org summary")))
+              ((symbol-function 'ai-code-backends-infra--submit-prompt)
+               (lambda (buffer text _source)
+                 (should (eq buffer target))
+                 (setq sent text)))
+              ((symbol-function 'ai-code-backends-infra--display-buffer-in-side-window)
+               #'ignore)
+              ((symbol-function 'ai-code--confirm-and-send)
+               (lambda (&rest args)
+                 (setq gateway-arguments args)
+                 (apply original args))))
+      (call-interactively #'ai-code-send-last-prompt))
+    (should gateway-arguments)
+    (should-not (plist-get (nthcdr 2 gateway-arguments) :preprocess))
+    (should-not (plist-get (nthcdr 2 gateway-arguments) :org-summary))
+    (should (plist-get (nthcdr 2 gateway-arguments) :policy))
+    (should (equal sent (concat "Edited saved request" constraints "\n")))))
+
 (ert-deftest ai-code-flow-test-resend-last-prompt-preserves-git-analysis-context ()
   "Keep blame and log prompt context while stripping automatic send suffixes."
   (dolist (spec '((ai-code-flow-test--git-blame-analyze . "Commit history information:")
@@ -323,6 +367,158 @@ Return the editor preview, final prompt, edit count and suffix count."
             (should (string-match-p (regexp-quote sent) (buffer-string)))))
       (when-let ((buffer (get-file-buffer file))) (kill-buffer buffer))
       (delete-file file))))
+
+(ert-deftest ai-code-flow-test-pipeline-dependencies-are-one-way ()
+  "The pipeline does not require prompt-mode or input, and is not self-advised."
+  (let ((pipeline (locate-library "ai-code-prompt-pipeline"))
+        (prompt-mode (locate-library "ai-code-prompt-mode"))
+        (input (locate-library "ai-code-input")))
+    (dolist (file (list pipeline prompt-mode input))
+      (should file))
+    (with-temp-buffer
+      (insert-file-contents pipeline)
+      (should-not (re-search-forward "(require 'ai-code-prompt-mode" nil t))
+      (should-not (re-search-forward "(require 'ai-code-input" nil t)))
+    (with-temp-buffer
+      (insert-file-contents prompt-mode)
+      (should (re-search-forward "(require 'ai-code-prompt-pipeline" nil t))
+      (should-not (re-search-forward "(require 'ai-code-input" nil t)))
+    (with-temp-buffer
+      (insert-file-contents input)
+      (should (re-search-forward "(require 'ai-code-prompt-pipeline" nil t)))
+    (should-not
+     (advice-member-p #'ai-code--filter-prompt-suffix-args
+                      #'ai-code--write-prompt-to-file-and-send))))
+
+(defun ai-code-flow-test--clean-emacs (form)
+  "Evaluate FORM in a clean batch Emacs and return (EXIT-CODE OUTPUT)."
+  (let* ((emacs (expand-file-name invocation-name invocation-directory))
+         (root (file-name-directory
+                (file-truename (locate-library "ai-code-prompt-pipeline"))))
+         (stubs (expand-file-name "test/stubs" root)))
+    (with-temp-buffer
+      (list (call-process emacs nil (current-buffer) nil
+                          "-Q" "--batch"
+                          "-L" root
+                          "-L" stubs
+                          "--eval" (prin1-to-string form))
+            (buffer-string)))))
+
+(ert-deftest ai-code-flow-test-insert-prompt-nil-with-compose-enabled ()
+  "Nil prompt input returns nil cleanly even when Compose is enabled."
+  (let ((ai-code-use-compose-buffer t)
+        (ai-code--prompt-already-edited nil))
+    (should-not (ai-code--insert-prompt nil))))
+
+(ert-deftest ai-code-flow-test-cold-grow-opens-compose-before-sending ()
+  "Autoloaded `ai-code-grow' opens Compose when `ai-code-use-compose-buffer' is set."
+  (pcase-let
+      ((`(,exit-code ,output)
+        (ai-code-flow-test--clean-emacs
+         '(progn
+            (setq load-prefer-newer t
+                  ai-code-use-compose-buffer t)
+            (require 'ai-code-grow)
+            (when (featurep 'ai-code-compose)
+              (error "Expected ai-code-compose to stay lazy before send"))
+            (let ((task-file (make-temp-file "ai-code-cold-grow-" nil ".org"))
+                  (compose-called nil)
+                  (sent nil))
+              (unwind-protect
+                  (progn
+                    (with-temp-file task-file
+                      (insert "* TODO Grow Feature\nLine 1.\nLine 2.\n"))
+                    (with-eval-after-load 'ai-code-compose
+                      (advice-add 'ai-code-compose-read :override
+                                  (lambda (&rest _)
+                                    (setq compose-called t)
+                                    nil)))
+                    (advice-add 'ai-code--get-ai-code-prompt-file-path
+                                :override #'ignore)
+                    (advice-add 'ai-code--send-prompt :override
+                                (lambda (text) (setq sent text) t))
+                    (with-current-buffer (find-file-noselect task-file)
+                      (org-mode)
+                      (goto-char (point-min))
+                      (ai-code-grow-next-step))
+                    (unless (and compose-called (null sent))
+                      (error "Expected Compose cancellation, got compose=%S sent=%S"
+                             compose-called sent)))
+                (when-let* ((buf (get-file-buffer task-file)))
+                  (kill-buffer buf))
+                (delete-file task-file)))))))
+    (should (equal exit-code 0))
+    (let ((case-fold-search nil))
+      (should-not (string-match-p "Error:" output)))))
+
+(ert-deftest ai-code-flow-test-cold-pipeline-autoloads-default-stages ()
+  "Requiring only `ai-code-prompt-pipeline' still applies suffixes and history."
+  (pcase-let
+      ((`(,exit-code ,output)
+        (ai-code-flow-test--clean-emacs
+         '(progn
+            (setq load-prefer-newer t)
+            (require 'ai-code-prompt-pipeline)
+            (unless (and (fboundp 'ai-code--confirm-and-send)
+                         (fboundp 'ai-code--read-prompt))
+              (error "Expected gateway entry points in ai-code-prompt-pipeline"))
+            (when (or (featurep 'ai-code-prompt-mode)
+                      (featurep 'ai-code-input))
+              (error "Expected prompt-mode and input to stay lazy at load time"))
+            (let ((history-file (make-temp-file "ai-code-cold-history-" nil ".org"))
+                  (ai-code-use-prompt-suffix t)
+                  (ai-code-prompt-suffix "COLD-PIPELINE-SUFFIX")
+                  (sent nil))
+              (unwind-protect
+                  (progn
+                    (with-eval-after-load 'ai-code-prompt-mode
+                      (advice-add 'ai-code--get-ai-code-prompt-file-path
+                                  :override (lambda () history-file)))
+                    (advice-add 'ai-code--send-prompt :override
+                                (lambda (text) (setq sent text) t))
+                    (ai-code--write-prompt-to-file-and-send "Cold pipeline prompt")
+                    (unless (equal sent "Cold pipeline prompt\nCOLD-PIPELINE-SUFFIX\n")
+                      (error "Unexpected sent text: %S" sent))
+                    (with-temp-buffer
+                      (insert-file-contents history-file)
+                      (unless (string-search "COLD-PIPELINE-SUFFIX" (buffer-string))
+                        (error "History file missed suffix: %S" (buffer-string)))))
+                (when-let* ((buf (get-file-buffer history-file)))
+                  (kill-buffer buf))
+                (delete-file history-file)))))))
+    (should (equal exit-code 0))
+    (let ((case-fold-search nil))
+      (should-not (string-match-p "Error:" output)))))
+
+(ert-deftest ai-code-flow-test-cold-prompt-mode-completes-hash-symbols ()
+  "Loading only `ai-code-prompt-mode' still completes `@file#symbol' references."
+  (pcase-let
+      ((`(,exit-code ,output)
+        (ai-code-flow-test--clean-emacs
+         '(progn
+            (setq load-prefer-newer t)
+            (require 'ai-code-prompt-mode)
+            (when (featurep 'ai-code-input)
+              (error "Expected ai-code-input to stay lazy at load time"))
+            (let ((completed nil)
+                  (root (file-name-directory
+                         (file-truename (locate-library "ai-code-prompt-mode")))))
+              (advice-add 'ai-code--git-root :override (lambda (&rest _) root))
+              (advice-add 'completing-read :override
+                          (lambda (&rest _)
+                            (setq completed t)
+                            "ai-code-menu"))
+              (with-temp-buffer
+                (setq default-directory root)
+                (ai-code-prompt-mode)
+                (insert "@ai-code.el#")
+                (ai-code--prompt-auto-trigger-filepath-completion)
+                (unless (and completed
+                             (equal (buffer-string) "@ai-code.el#ai-code-menu"))
+                  (error "Expected symbol completion, got %S" (buffer-string)))))))))
+    (should (equal exit-code 0))
+    (let ((case-fold-search nil))
+      (should-not (string-match-p "Error:" output)))))
 
 (ert-deftest ai-code-flow-test-pipe-reuses-providers-and-streams-literal-text ()
   "The file transport uses all providers once and safely streams multiline text."

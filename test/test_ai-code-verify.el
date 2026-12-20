@@ -1021,6 +1021,57 @@
             (ai-code-verify-org-section)))
       (kill-buffer reviewer))))
 
+(ert-deftest ai-code-verify-test-section-uses-shared-gateway ()
+  "Blank Compose output reaches the gateway but never selects or sends."
+  (let ((reviewer (generate-new-buffer " *verify-reviewer-gateway*"))
+        (gateway-calls 0)
+        gateway-arguments)
+    (unwind-protect
+        (ai-code-verify-test--with-org "* Analysis\nClaim.\n"
+          (cl-letf (((symbol-function 'file-readable-p) (lambda (_) t))
+                    ((symbol-function 'ai-code-backends-infra-session-buffers)
+                     (lambda () (list reviewer)))
+                    ((symbol-function 'ai-code-compose-read)
+                     (lambda (&rest _) "  "))
+                    ((symbol-function 'ai-code-send--select-session)
+                     (lambda (&rest _) (ert-fail "Blank prompt selected a reviewer")))
+                    ((symbol-function 'ai-code--insert-prompt)
+                     (lambda (&rest _) (ert-fail "Blank prompt was sent")))
+                    ((symbol-function 'ai-code--confirm-and-send)
+                     (lambda (&rest args)
+                       (cl-incf gateway-calls)
+                       (setq gateway-arguments args)
+                       nil)))
+            (should-not (ai-code-verify-org-section))
+            (should (= gateway-calls 1))
+            (should (plist-get (nthcdr 2 gateway-arguments) :force-compose))
+            (should (plist-get (nthcdr 2 gateway-arguments) :resolve-send-function))))
+      (kill-buffer reviewer))))
+
+(ert-deftest ai-code-verify-test-section-drift-aborts-before-reviewer-selection ()
+  "Changes made while Compose is open abort before reviewer selection."
+  (let ((reviewer (generate-new-buffer " *verify-reviewer-drift*"))
+        (selected nil)
+        (sent nil))
+    (unwind-protect
+        (ai-code-verify-test--with-org "* Analysis\nClaim.\n"
+          (cl-letf (((symbol-function 'file-readable-p) (lambda (_) t))
+                    ((symbol-function 'ai-code-backends-infra-session-buffers)
+                     (lambda () (list reviewer)))
+                    ((symbol-function 'ai-code-compose-read)
+                     (lambda (&rest _)
+                       (goto-char (point-max))
+                       (insert "Changed during Compose.\n")
+                       "Review the section"))
+                    ((symbol-function 'ai-code-send--select-session)
+                     (lambda (&rest _) (setq selected t) reviewer))
+                    ((symbol-function 'ai-code--send-prompt-to-session-buffer)
+                     (lambda (&rest _) (setq sent t))))
+            (should-error (ai-code-verify-org-section) :type 'user-error)
+            (should-not selected)
+            (should-not sent)))
+      (kill-buffer reviewer))))
+
 (ert-deftest ai-code-verify-test-section-requires-saved-org-heading ()
   "Reject non-Org buffers, unsaved changes and text before the first heading."
   (with-temp-buffer

@@ -16,7 +16,6 @@
 
 (defvar annotate-file)
 (defvar annotate-mode)
-(defvar ai-code-prompt-suffix-functions)
 (defvar ai-code-annotate-magit-mode)
 (defvar ai-code--annotation-action-history nil)
 (defvar annotate-autosave)
@@ -42,10 +41,9 @@
 (declare-function annotate-reply-to-from-dump "annotate")
 (declare-function ai-code--git-root "ai-code-utils" (&optional dir))
 (declare-function ai-code--backend-completion-table "ai-code-backends" (candidates))
-(declare-function ai-code--write-prompt-to-file-and-send "ai-code-prompt-mode"
-                  (prompt-text &optional send-function))
-(declare-function ai-code-compose-read "ai-code-compose"
-                  (prompt &optional initial-input candidate-list))
+(declare-function ai-code--confirm-and-send "ai-code-prompt-pipeline")
+(declare-function ai-code--call-with-prompt-policy "ai-code-prompt-pipeline"
+                  (thunk &optional org-summary))
 (declare-function ai-code--annotate-missing "ai-code-annotate-magit" (purpose))
 (declare-function ai-code--annotate-magit-read "ai-code-annotate-magit")
 (declare-function ai-code--annotate-magit-write "ai-code-annotate-magit" (notes))
@@ -373,7 +371,7 @@ Mark SOURCE as skipped if its notes cannot be rendered."
 (defun ai-code--annotation-send (root report)
   "Ask AI for suggestions only on REPORT, gathered in ROOT.
 Review, edit, or cancel the prompt in the compose buffer first."
-  (require 'ai-code-prompt-mode)
+  (require 'ai-code-prompt-pipeline)
   (require 'ai-code-compose)
   (let ((prompt
          (concat "Address code annotations: provide suggestions ONLY.\n"
@@ -393,15 +391,14 @@ Review, edit, or cancel the prompt in the compose buffer first."
                  "Do NOT modify files, stage or commit changes, run mutating commands, or\n"
                  "resolve/delete annotations. Do NOT implement even if a note requests it.\n"
                  "Wait for the user to choose whether and which suggestions to implement.\n"))
-        ;; Do not append generic edit/test suffixes.
-        (ai-code-prompt-suffix-functions nil)
         (default-directory (or root default-directory)))
-    ;; Always review in the compose buffer; cancelling sends nothing.
-    (when-let* ((reviewed (ai-code-compose-read
-                          (format "Review annotation prompt (%d characters)" (length prompt)) prompt)))
-      ;; Bypass `ai-code--insert-prompt' (path rewriting, Org summary offer)
-      ;; and send from the caller, which stays the session's source buffer.
-      (ai-code--write-prompt-to-file-and-send reviewed))))
+    (ai-code--confirm-and-send
+     (format "Review annotation prompt (%d characters)" (length prompt))
+     prompt
+     :force-compose t
+     :preprocess nil
+     :org-summary nil
+     :policy #'ai-code--call-with-prompt-policy)))
 
 (defun ai-code--annotation-at-point ()
   "Return the source record holding the annotation at point and its replies."

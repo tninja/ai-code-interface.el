@@ -276,22 +276,24 @@ session in the current buffer or one associated with it."
   (let ((request (ai-code-prompt-request-for-replay))
         (target (or (ai-code-backends-infra-current-buffer-session)
                     (user-error "Switch to the AI session that should receive this prompt"))))
-    (when-let* ((edited (ai-code--read-prompt
-                         (format "Send last prompt to %s%s" (buffer-name target)
-                                 (if (ai-code-prompt-request-constraints request)
-                                     " (workflow rules appended)" ""))
-                         (ai-code-prompt-request-draft request) t))
-                 ((not (string-blank-p edited))))
-      (unless (ai-code--live-session-buffer-p target)
-        (user-error "The destination AI session is no longer running"))
-      (ai-code-with-prompt-policy ()
-        (let ((ai-code--prompt-request
-               (make-ai-code-prompt-request
-                :draft edited :constraints (ai-code-prompt-request-constraints request))))
-          (ai-code--write-prompt-to-file-and-send
-           (ai-code-prompt-request-text ai-code--prompt-request)
-           (lambda (text)
-             (ai-code--send-prompt-to-session-buffer text target))))))))
+    (ai-code--confirm-and-send
+     (format "Send last prompt to %s%s" (buffer-name target)
+             (if (ai-code-prompt-request-constraints request)
+                 " (workflow rules appended)" ""))
+     (ai-code-prompt-request-draft request)
+     :force-compose t
+     :constraints (ai-code-prompt-request-constraints request)
+     :preprocess nil
+     :org-summary nil
+     :policy #'ai-code--call-with-prompt-policy
+     :before-send
+     (lambda (_text)
+       (unless (ai-code--live-session-buffer-p target)
+         (user-error "The destination AI session is no longer running"))
+       t)
+     :send-function
+     (lambda (text)
+       (ai-code--send-prompt-to-session-buffer text target)))))
 
 (defconst ai-code-session-checkpoint-prompt
   (concat

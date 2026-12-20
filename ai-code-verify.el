@@ -19,7 +19,6 @@
 (require 'ai-code-send)
 
 (declare-function ai-code-read-string "ai-code-input")
-(declare-function ai-code--confirm-and-send "ai-code-input")
 (declare-function ai-code-backends-infra-session-buffers
                   "ai-code-backends-infra" ())
 (declare-function ai-code--format-repo-context-info "ai-code-utils")
@@ -589,23 +588,23 @@ the original subtree.  No other agent writes are requested."
                          reference)))
     (unless (ai-code-backends-infra-session-buffers)
       (user-error "No AI sessions are running; start one first"))
-    (ai-code-with-prompt-policy ()
-      (when-let* ((edited
-                   (ai-code-compose-read
-                    "Edit independent section verification (mandatory rule appended)"
-                    prompt)))
-        (unless (string-blank-p edited)
-          (let ((reviewer (ai-code-send--select-session "Verify with session: "))
-                (ai-code--prompt-already-edited t)
-                (ai-code--prompt-request
-                 (make-ai-code-prompt-request :draft edited :constraints rule)))
-            (when (or (buffer-modified-p)
-                      (not (equal reference (ai-code-verify--org-section-reference))))
-              (user-error "Org section changed; restart verification"))
-            (ai-code--insert-prompt
-             (ai-code-prompt-request-text ai-code--prompt-request)
-             (lambda (text)
-               (ai-code--send-prompt-to-session-buffer text reviewer)))))))))
+    (ai-code--confirm-and-send
+     "Edit independent section verification (mandatory rule appended)"
+     prompt
+     :force-compose t
+     :constraints rule
+     :policy #'ai-code--call-with-prompt-policy
+     :before-send
+     (lambda (_text)
+       (when (or (buffer-modified-p)
+                 (not (equal reference (ai-code-verify--org-section-reference))))
+         (user-error "Org section changed; restart verification"))
+       t)
+     :resolve-send-function
+     (lambda (_text)
+       (when-let* ((reviewer (ai-code-send--select-session "Verify with session: ")))
+         (lambda (text)
+           (ai-code--send-prompt-to-session-buffer text reviewer)))))))
 
 (defconst ai-code-verify--mandatory-deployment-rule
   (concat
