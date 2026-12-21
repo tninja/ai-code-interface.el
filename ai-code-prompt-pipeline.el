@@ -79,27 +79,39 @@ Return nil when compose is cancelled."
    ((ai-code--long-prompt-p initial-prompt)
     (funcall (or long-reader #'read-string) prompt-label initial-prompt))
    (t (ai-code-read-string prompt-label initial-prompt))))
-(defun ai-code--call-with-prompt-policy (thunk &optional org-summary)
+(defun ai-code--filter-prompt-suffix-providers (allow-providers)
+  "Return active suffix providers restricted to ALLOW-PROVIDERS."
+  (when allow-providers
+    (cl-remove-if-not
+     (lambda (provider) (memq provider allow-providers))
+     ai-code-prompt-suffix-functions)))
+
+(defun ai-code--call-with-prompt-policy (thunk &optional org-summary allow-providers)
   "Call THUNK without automatic suffixes.
 ORG-SUMMARY permits the opt-in Org result-summary question.  An enclosing
-summary suppression remains in effect."
+summary suppression remains in effect.  ALLOW-PROVIDERS, when non-nil,
+retains only matching functions from `ai-code-prompt-suffix-functions'."
   (let ((ai-code-use-prompt-suffix nil)
-        (ai-code-prompt-suffix-functions nil)
+        (ai-code-prompt-suffix-functions
+         (ai-code--filter-prompt-suffix-providers allow-providers))
         (ai-code--suppress-org-summary-prompt
          (or ai-code--suppress-org-summary-prompt (not org-summary))))
     (funcall thunk)))
 
-(cl-defmacro ai-code-with-prompt-policy ((&key org-summary) &body body)
+(cl-defmacro ai-code-with-prompt-policy ((&key org-summary allow-providers) &body body)
   "Run BODY without automatic prompt suffixes.
 Custom suffixes, test/commit harnesses, and extension suffix providers
-are disabled for this send.  ORG-SUMMARY permits the existing opt-in Org
-summary question; by default it is suppressed so BODY owns any writeback.
-An enclosing summary suppression remains in effect.  Bindings are restored
-when BODY returns or signals an error.
+are disabled for this send, except functions listed in ALLOW-PROVIDERS
+that are already registered in `ai-code-prompt-suffix-functions'.
+ORG-SUMMARY permits the existing opt-in Org summary question; by default
+it is suppressed so BODY owns any writeback.  An enclosing summary
+suppression remains in effect.  Bindings are restored when BODY returns
+or signals an error.
 This controls prompt additions, not agent permissions or filesystem access."
   (declare (indent 1))
   `(let ((ai-code-use-prompt-suffix nil)
-         (ai-code-prompt-suffix-functions nil)
+         (ai-code-prompt-suffix-functions
+          (ai-code--filter-prompt-suffix-providers ,allow-providers))
          (ai-code--suppress-org-summary-prompt
           (or ai-code--suppress-org-summary-prompt (not ,org-summary))))
      ,@body))

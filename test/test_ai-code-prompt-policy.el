@@ -184,11 +184,31 @@ ACCEPT-SUMMARY controls the answer to the generic Org summary question."
 
 (ert-deftest ai-code-policy-test-nested-policy-keeps-summary-suppression ()
   "An inner optional-summary policy does not override its enclosing policy."
-  (let ((ai-code--suppress-org-summary-prompt nil))
+  (let ((ai-code--suppress-org-summary-prompt nil)
+        (ai-code-prompt-suffix-functions '(ai-code--grill-me-suffix-provider)))
     (ai-code-with-prompt-policy ()
-      (ai-code-with-prompt-policy (:org-summary t)
-        (should ai-code--suppress-org-summary-prompt)))
-    (should-not ai-code--suppress-org-summary-prompt)))
+      (ai-code-with-prompt-policy (:org-summary t
+                                   :allow-providers '(ai-code--grill-me-suffix-provider))
+        (should ai-code--suppress-org-summary-prompt)
+        (should-not ai-code-prompt-suffix-functions)))
+    (should-not ai-code--suppress-org-summary-prompt)
+    (should (equal ai-code-prompt-suffix-functions
+                   '(ai-code--grill-me-suffix-provider)))))
+
+(ert-deftest ai-code-policy-test-design-allows-grill-without-execution-extras ()
+  "Design keeps Grill and opt-in Org notes while blocking execution extras."
+  (pcase-let ((`(,prompt ,questions)
+               (ai-code-policy-test--send #'ai-code-design-solution t)))
+    (dolist (text '("CUSTOM-EXECUTION-EXTRA" "EXTENSION-EXECUTION-EXTRA"
+                    "prompt/tdd" "commit just your own changes"
+                    "discussion-follow-up.v1.md"))
+      (should-not (string-match-p (regexp-quote text) prompt)))
+    (should (equal questions
+                   '("Append result summary to current section? "
+                     "Grill me before acting? ")))
+    (should (string-match-p "DESIGN MODE BOUNDARIES" prompt))
+    (should (string-match-p "grilling\\.v1\\.md" prompt))
+    (should (string-match-p "After completing, append" prompt))))
 
 (provide 'test_ai-code-prompt-policy)
 
