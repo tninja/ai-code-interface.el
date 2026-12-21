@@ -1525,6 +1525,22 @@ DEFAULT-INSTANCE-NAME seeds the minibuffer when prompting."
     (or (ai-code-backends-infra--branch-instance-name existing-instance-names)
         "default")))
 
+(defun ai-code-backends-infra--quote-prompt-arg (arg)
+  "Format ARG for editing in `read-string' before `split-string-shell-command'.
+Match `shell-file-name-quote-list' so native Windows paths do not acquire
+cmd.exe carets or doubled trailing backslashes."
+  (cond
+   (shell-file-name-quote-list
+    (shell-quote-argument arg t))
+   ((string-empty-p arg) "''")
+   ((not (string-match-p "[ \t\n\"';]" arg))
+    arg)
+   ((and (not (string-search "\"" arg))
+         (not (string-suffix-p "\\" arg)))
+    (concat "\"" arg "\""))
+   (t
+    (concat "'" (string-replace "'" "'\"'\"'" arg) "'"))))
+
 (defun ai-code-backends-infra--resolve-start-command (program switches arg &optional prompt-label)
   "Resolve PROGRAM and its arguments into display and argv forms.
 SWITCHES is the default command-line argument list.
@@ -1545,7 +1561,8 @@ were non-nil and append that UUID to the default CLI args."
                                (append switches (list selected-session-id))
                              switches))
          (default-args (when prompt-p
-                         (mapconcat #'shell-quote-argument default-switches " ")))
+                         (mapconcat #'ai-code-backends-infra--quote-prompt-arg
+                                    default-switches " ")))
          (prompt (format "%s args: " (or prompt-label "CLI")))
          (prompt-args (when prompt-p
                         (read-string prompt default-args 'ai-code-cli-args-history)))
