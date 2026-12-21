@@ -62,6 +62,7 @@ ACCEPT-SUMMARY controls the answer to the generic Org summary question."
                           ((string= label "Analyze: ") "Repository Topic")
                           ((string-prefix-p "Select refactoring technique" label)
                            "Value-driven Simplification")
+                          ((equal label "Org summary format: ") "Evidence-based")
                           (t "Current branch"))))
                       ((symbol-function 'y-or-n-p)
                        (lambda (question)

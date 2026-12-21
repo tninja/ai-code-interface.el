@@ -11,6 +11,7 @@
 
 ;;; Code:
 
+(require 'ai-code-prompt-pipeline)
 (require 'cl-lib)  ; For `cl-subseq`
 (require 'imenu)
 (require 'magit)
@@ -26,11 +27,6 @@
 (declare-function ai-code-backends-infra--terminal-send-string "ai-code-backends-infra" (string))
 (declare-function ai-code-backends-infra--terminal-send-backspace "ai-code-backends-infra" ())
 (declare-function ai-code--prompt-filepath-candidates "ai-code-prompt-mode" ())
-(declare-function ai-code--insert-prompt "ai-code-prompt-mode"
-                  (prompt-text &optional send-function))
-(declare-function ai-code-send--maybe-select-session-sender "ai-code-send"
-                  (prompt))
-(defvar ai-code--prompt-already-edited)
 (declare-function whisper-run "whisper" ())
 (declare-function treesit-node-parent "treesit" (node))
 
@@ -61,54 +57,6 @@ Uses `read-string' directly to avoid `helm-mode' intercepting `completing-read'.
   "Read a string from the user with PROMPT and optional INITIAL-INPUT.
 CANDIDATE-LIST provides additional completion options if provided."
   (funcall ai-code--read-string-fn prompt initial-input candidate-list))
-
-(defun ai-code--long-prompt-p (text)
-  "Return non-nil when TEXT spans more than two lines.
-Such text is edited with the multi-line editor instead of the default
-reader, and with a compose buffer when `ai-code-use-compose-buffer' is set."
-  (and text
-       (> (length (split-string text "\n")) 2)))
-
-(defun ai-code--read-prompt (prompt-label initial-prompt &optional force-compose)
-  "Edit INITIAL-PROMPT with PROMPT-LABEL using the configured reader.
-FORCE-COMPOSE always opens the compose buffer.  Otherwise long prompts
-use compose only when enabled, retaining the existing minibuffer readers.
-Return nil when compose is cancelled."
-  (cond
-   ((or force-compose
-        (and ai-code-use-compose-buffer (ai-code--long-prompt-p initial-prompt)))
-    (ai-code-compose-read prompt-label initial-prompt))
-   ((ai-code--long-prompt-p initial-prompt)
-    (read-string prompt-label initial-prompt))
-   (t (ai-code-read-string prompt-label initial-prompt))))
-
-(cl-defun ai-code--confirm-and-send (prompt-label initial-prompt
-                                                  &key force-compose after-edit
-                                                  remember-after-edit
-                                                  select-session-prompt)
-  "Edit INITIAL-PROMPT with PROMPT-LABEL, then send to AI once.
-FORCE-COMPOSE always uses compose.  AFTER-EDIT, when non-nil, transforms
-the accepted text before sending, for example to append mandatory rules.
-When REMEMBER-AFTER-EDIT is non-nil, keep the AFTER-EDIT result as the
-saved draft for `ai-code-send-last-prompt' instead of the pre-transform
-input.  When SELECT-SESSION-PROMPT is non-nil, offer to pick one of the
-current project's sessions if it has more than one.  Cancellation or
-blank text skips the transform and all send side effects."
-  (when-let* ((prompt (ai-code--read-prompt prompt-label initial-prompt force-compose)))
-    (unless (string-blank-p prompt)
-      (let* ((resolved-send-function
-              (when select-session-prompt
-                (require 'ai-code-send nil t)
-                (when (fboundp 'ai-code-send--maybe-select-session-sender)
-                  (ai-code-send--maybe-select-session-sender
-                   select-session-prompt))))
-             (final-prompt (if after-edit (funcall after-edit prompt) prompt))
-             (ai-code--prompt-already-edited t)
-             (ai-code--prompt-before-send-additions
-              (if remember-after-edit final-prompt prompt)))
-        (if resolved-send-function
-            (ai-code--insert-prompt final-prompt resolved-send-function)
-          (ai-code--insert-prompt final-prompt))))))
 
 (defun ai-code--read-input-history (file)
   "Read the saved input history list from FILE.

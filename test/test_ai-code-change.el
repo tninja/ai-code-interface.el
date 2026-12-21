@@ -570,7 +570,9 @@ is between the function definition and its body."
     (goto-char (point-min))
     (forward-line 1)
 
-    (cl-letf (((symbol-function 'region-active-p) (lambda () nil)))
+    (cl-letf (((symbol-function 'region-active-p) (lambda () nil))
+              ((symbol-function 'completing-read)
+               (lambda (_prompt choices &rest _) (car choices))))
       (let ((info (ai-code--implement-todo--get-org-todo-section-info)))
         (should info)
         (should (equal "** TODO my task description"
@@ -964,11 +966,13 @@ is between the function definition and its body."
     (org-mode)
     (goto-char (point-min))
 
-    (let ((result (ai-code--implement-todo--get-org-todo-section-info)))
-      (should result)
-      (should (string-match-p "Regular heading"
-                              (plist-get result :heading-line)))
-      (should (string= "Some content." (plist-get result :content))))))
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt choices &rest _) (car choices))))
+      (let ((result (ai-code--implement-todo--get-org-todo-section-info)))
+        (should result)
+        (should (string-match-p "Regular heading"
+                                (plist-get result :heading-line)))
+        (should (string= "Some content." (plist-get result :content)))))))
 
 (ert-deftest ai-code-test-implement-todo-org-plain-headline-works ()
   "Test `ai-code-implement-todo' works on a plain Org headline."
@@ -1147,6 +1151,8 @@ is between the function definition and its body."
     (let (captured-prompt
           (ai-code-prompt-preprocess-filepaths nil))
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t))
+                ((symbol-function 'completing-read)
+                 (lambda (&rest args) (nth 6 args)))
                 ((symbol-function 'read-string)
                  (lambda (_prompt _initial _history default)
                    (should (equal default "English"))
@@ -1174,6 +1180,8 @@ is between the function definition and its body."
     (let (captured-prompt
           (ai-code-prompt-preprocess-filepaths nil))
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) nil))
+                ((symbol-function 'completing-read)
+                 (lambda (&rest _) (ert-fail "Declining the summary skips the format prompt")))
                 ((symbol-function 'read-string)
                  (lambda (&rest _) (ert-fail "Declining the summary skips the language prompt")))
                 ((symbol-function 'ai-code--write-prompt-to-file-and-send)
@@ -1369,7 +1377,8 @@ is between the function definition and its body."
     (let ((ai-code-change-test--section-choice 1))
       (ai-code-change-test--with-org-stubs
         (ai-code-implement-todo nil)
-        (should (equal '("** TODO Child task (L3-L4)" "* TODO Parent task (L1-L4)")
+        (should (equal '("** TODO Child task (L3-L4)" "* TODO Parent task (L1-L4)"
+                         "Whole Org file" "None (no context)")
                        ai-code-change-test--offered-sections))
         (should (string-match-p "Org headline on line 1"
                                 ai-code-change-test--captured-prompt))
@@ -1378,15 +1387,16 @@ is between the function definition and its body."
         (should (string-match-p "parent detail"
                                 ai-code-change-test--captured-prompt))))))
 
-(ert-deftest ai-code-test-org-section-single-candidate-no-prompt ()
-  "Test a lone Org section is used without asking the user to choose."
+(ert-deftest ai-code-test-org-section-single-candidate-has-file-and-none-options ()
+  "A lone Org section is offered first along with file and none choices."
   (with-temp-buffer
     (ai-code-change-test--org-buffer-setup
      (concat "* TODO Only task\n"
              "some detail\n"))
     (ai-code-change-test--with-org-stubs
       (ai-code-implement-todo nil)
-      (should-not ai-code-change-test--offered-sections)
+      (should (equal '("* TODO Only task (L1-L2)" "Whole Org file" "None (no context)")
+                     ai-code-change-test--offered-sections))
       (should (string-match-p "TODO Only task"
                               ai-code-change-test--captured-prompt)))))
 
@@ -1403,7 +1413,8 @@ is between the function definition and its body."
                            (ai-code--org-section-candidates))))
     (ai-code-change-test--with-org-stubs
       (ai-code-implement-todo nil)
-      (should-not ai-code-change-test--offered-sections)
+      (should (equal '("* TODO Parent task (L1-L3)" "Whole Org file" "None (no context)")
+                     ai-code-change-test--offered-sections))
       (should (string-match-p "TODO Parent task"
                               ai-code-change-test--captured-prompt)))))
 
@@ -1502,6 +1513,74 @@ is between the function definition and its body."
       (should-not (string-match-p "body line 1"
                                   ai-code-change-test--captured-prompt)))))
 
+(ert-deftest ai-code-test-org-section-whole-file-includes-text-outside-narrowing ()
+  "Whole-file scope includes the preamble, sibling sections and unsaved text."
+  (with-temp-buffer
+    (ai-code-change-test--org-buffer-setup
+     "Private preamble\n* TODO First task\nFirst body\n* Second task\nSecond body\n")
+    (forward-line 1)
+    (org-narrow-to-subtree)
+    (let ((ai-code-change-test--section-choice 1)
+          (ai-code-org-section-inline-max-lines 1))
+      (ai-code-change-test--with-org-stubs
+        (ai-code-implement-todo nil)
+        (should (string-search "Read notes/plan.org#L1-L5 for the full file content."
+                               ai-code-change-test--captured-prompt))
+        (should-not (string-search "Second body" ai-code-change-test--captured-prompt))
+        (set-buffer-modified-p t)
+        (ai-code-implement-todo nil)
+        (should (string-search "Private preamble\n* TODO First task"
+                               ai-code-change-test--captured-prompt))
+        (should (string-search "* Second task\nSecond body"
+                               ai-code-change-test--captured-prompt))
+        (should (buffer-narrowed-p))))))
+
+(ert-deftest ai-code-test-org-section-narrowed-subtree-uses-file-lines-and-ancestors ()
+  "Narrowed Org subtrees keep file line numbers, section body, and ancestors."
+  (with-temp-buffer
+    (ai-code-change-test--org-buffer-setup
+     "Preamble\n* TODO Parent task\nParent body\n** TODO Child task\nChild body\n")
+    (goto-char (point-min))
+    (search-forward "** TODO Child task")
+    (org-narrow-to-subtree)
+    (let ((ai-code-change-test--section-choice 0))
+      (ai-code-change-test--with-org-stubs
+        (ai-code-implement-todo nil)
+        (should (equal '("** TODO Child task (L4-L5)"
+                         "* TODO Parent task (L2-L5)"
+                         "Whole Org file"
+                         "None (no context)")
+                       ai-code-change-test--offered-sections))
+        (should (string-search "Org headline on line 4 (notes/plan.org#L4-L5):"
+                               ai-code-change-test--captured-prompt))
+        (should (string-search "TODO Child task\nChild body"
+                               ai-code-change-test--captured-prompt))
+        (should-not (string-search "Parent body"
+                                   ai-code-change-test--captured-prompt))
+        (should (buffer-narrowed-p))))))
+
+(ert-deftest ai-code-test-org-section-none-sends-only-manually-entered-task ()
+  "None permits a question without collecting automatic editor context."
+  (with-temp-buffer
+    (ai-code-change-test--org-buffer-setup "* TODO Private task\nPrivate details.\n")
+    (let ((ai-code-change-test--section-choice 2))
+      (ai-code-change-test--with-org-stubs
+        (cl-letf (((symbol-function 'ai-code-read-string)
+                   (lambda (label input)
+                     (should (equal label "Question: "))
+                     (should (equal input ""))
+                     "How do I test a retry?"))
+                  ((symbol-function 'ai-code--get-context-files-string)
+                   (lambda () (ert-fail "Unexpected file context")))
+                  ((symbol-function 'ai-code--get-clipboard-text)
+                   (lambda () (ert-fail "Unexpected clipboard context")))
+                  ((symbol-function 'ai-code--format-repo-context-info)
+                   (lambda () (ert-fail "Unexpected repository context"))))
+          (ai-code-implement-todo '(4) "Ask question")
+          (should (string-search "How do I test a retry?" ai-code-change-test--captured-prompt))
+          (should-not (string-search "Private" ai-code-change-test--captured-prompt))
+          (should-not (string-search "plan.org" ai-code-change-test--captured-prompt)))))))
+
 (ert-deftest ai-code-test-org-section-long-modified-buffer-inlines ()
   "Test an oversized Org section is inlined when the buffer is unsaved."
   (with-temp-buffer
@@ -1568,9 +1647,10 @@ is between the function definition and its body."
           captured-prompt)
       (cl-letf (((symbol-function 'completing-read)
                  (lambda (prompt collection &rest _)
-                   (if (string-match-p "Org section" prompt)
-                       (nth 1 collection)
-                     "Code change")))
+                   (cond
+                    ((string-match-p "Org section" prompt) (nth 1 collection))
+                    ((equal prompt "Org summary format: ") "Evidence-based")
+                    (t "Code change"))))
                 ((symbol-function 'ai-code-read-string)
                  (lambda (_label input) input))
                 ((symbol-function 'ai-code--get-clipboard-text) (lambda () nil))
@@ -1608,8 +1688,12 @@ is between the function definition and its body."
                 ((symbol-function 'read-string) (lambda (&rest _) "English"))
                 ((symbol-function 'completing-read)
                  (lambda (prompt collection &rest _)
-                   (setq scope-prompted prompt)
-                   (nth 1 collection)))
+                   (if (equal prompt "Org summary format: ")
+                       "Evidence-based"
+                     (setq scope-prompted prompt)
+                     (should-not (member "Whole Org file" collection))
+                     (should-not (member "None (no context)" collection))
+                     (nth 1 collection))))
                 ((symbol-function 'ai-code--write-prompt-to-file-and-send)
                  (lambda (prompt &optional _transport) (setq captured-prompt prompt))))
         (ai-code--insert-prompt "What do Steven and Collin really want?")
@@ -1634,13 +1718,15 @@ is between the function definition and its body."
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (_prompt) t))
                 ((symbol-function 'read-string) (lambda (&rest _) "  "))
                 ((symbol-function 'completing-read)
-                 (lambda (&rest _) (ert-fail "Should not prompt for scope with 1 section")))
+                 (lambda (prompt &rest _)
+                   (should (equal prompt "Org summary format: "))
+                   "Evidence-based"))
                 ((symbol-function 'ai-code--write-prompt-to-file-and-send)
                  (lambda (prompt &optional _transport) (setq captured-prompt prompt))))
         (ai-code--insert-prompt "Check this section.")
         (should (stringp captured-prompt))
         (should (string-search "heading titles in English." captured-prompt))
-        (should (string-match-p "After completing, append a concise result summary" captured-prompt))))))
+        (should (string-match-p "After completing, append a result summary" captured-prompt))))))
 
 (provide 'test_ai-code-change)
 

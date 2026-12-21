@@ -389,6 +389,20 @@ so the CLI itself handles the installation details."
      :upgrade "goose update"
      :install-skills nil
      :cli     "goose")
+    (rovo
+     :label "Atlassian Rovo CLI"
+     :require ai-code-rovo-cli
+     :start   ai-code-rovo-cli
+     :switch  ai-code-rovo-cli-switch-to-buffer
+     :send    ai-code-rovo-cli-send-command
+     :resume  ai-code-rovo-cli-resume
+     :config  "~/.rovo/config.yml"
+     :agent-file "AGENTS.md"
+     :install ai-code-rovo-cli-install
+     :upgrade ai-code-rovo-cli-upgrade
+     :cli-variable ai-code-rovo-cli-program
+     :install-skills nil
+     :cli     "rovo")
     (cursor
      :label "Cursor CLI"
      :require ai-code-cursor-cli
@@ -508,7 +522,9 @@ so the CLI itself handles the installation details."
      :cli     "claude"))
   "Available AI backends and their integration metadata.
 Each entry is a plist with backend labels, command functions,
-configuration paths, install and upgrade commands, and skill-install commands."
+configuration paths, install and upgrade commands, and skill-install commands.
+An optional :cli-variable names the user option that overrides :cli when
+checking whether the executable is installed."
   :type '(repeat (list (symbol :tag "Key")
                        (const :label) (string :tag "Label")
                        (const :require) (symbol :tag "Feature to require")
@@ -815,7 +831,10 @@ via `compile'; function symbols receive prefix ARG interactively."
       (let* ((plist (cdr spec))
              (install (ai-code--backend-install-upgrade-command spec :install))
              (upgrade (ai-code--backend-install-upgrade-command spec :upgrade))
-             (cli (plist-get plist :cli))
+             (variable (plist-get plist :cli-variable))
+             (cli (if (and variable (boundp variable))
+                      (symbol-value variable)
+                    (plist-get plist :cli)))
              (label (ai-code-current-backend-label))
              (cli-available (and (stringp cli) (executable-find cli)))
              (command (if cli-available (or upgrade install) install))

@@ -344,7 +344,7 @@
         (should (plist-get options :force-compose))
         (should (string-match-p
                  "Change only test code"
-                 (funcall (plist-get options :after-edit) "Reviewed")))))))
+                 (plist-get options :constraints)))))))
 
 (ert-deftest ai-code-test-run-test-always-delegates-to-ai-assisted-runner ()
   "Verify `ai-code-run-test' always delegates to the AI-assisted test runner."

@@ -20,7 +20,7 @@
 (require 'ai-code-prompt-mode)
 
 (declare-function ai-code-read-string "ai-code-input")
-(declare-function ai-code--insert-prompt "ai-code-prompt-mode")
+(declare-function ai-code--insert-prompt "ai-code-prompt-pipeline")
 (declare-function ai-code--get-clipboard-text "ai-code-utils")
 (declare-function ai-code--current-function-name "ai-code-utils")
 (declare-function ai-code--current-line-scope-context "ai-code-utils" ())
@@ -83,9 +83,9 @@
   "Boundaries section for Flycheck fix briefs.")
 
 (defcustom ai-code-org-section-inline-max-lines 10
-  "Largest Org subtree, in lines, that is inlined into a generated prompt.
-Subtrees longer than this contribute a `path#Lstart-Lend' reference
-instead of their body, so the agent reads the range from the file.  A
+  "Largest Org scope, in lines, that is inlined into a generated prompt.
+Longer subtrees and whole files contribute a `path#Lstart-Lend' reference
+so the agent reads the range from the file.  A
 modified buffer always inlines, because the on-disk range would be
 stale."
   :type 'integer
@@ -239,48 +239,55 @@ entry is DONE are omitted unless INCLUDE-DONE is non-nil.  Returns nil
 outside `org-mode' and when point precedes the first headline."
   (when (derived-mode-p 'org-mode)
     (save-excursion
-      (when (and (ignore-errors (org-back-to-heading t) t)
-                 (org-at-heading-p))
-        (let ((candidates nil)
-              (climbing t))
-          (while climbing
-            (let* ((heading-line (buffer-substring-no-properties
-                                  (line-beginning-position)
-                                  (line-end-position)))
-                   (begin-line (line-number-at-pos (point)))
-                   (end-line (save-excursion
-                               (org-end-of-subtree t)
-                               (line-number-at-pos (point)))))
-              (when (or include-done
-                        (not (or (org-entry-is-done-p)
-                                 (string-match-p "^\\*+ DONE " heading-line))))
-                (push (list :heading-line heading-line
-                            :heading-begin (line-beginning-position)
-                            :heading-end (line-end-position)
-                            :begin-line begin-line
-                            :end-line end-line
-                            :label (format "%s (L%d-L%d)"
-                                           heading-line begin-line end-line))
-                      candidates)))
-            (setq climbing (and (org-up-heading-safe) t)))
-          (nreverse candidates))))))
+      (save-restriction
+        (widen)
+        (when (and (ignore-errors (org-back-to-heading t) t)
+                   (org-at-heading-p))
+          (let ((candidates nil)
+                (climbing t))
+            (while climbing
+              (let* ((heading-line (buffer-substring-no-properties
+                                    (line-beginning-position)
+                                    (line-end-position)))
+                     (begin-line (line-number-at-pos (point)))
+                     (end-line (save-excursion
+                                 (org-end-of-subtree t)
+                                 (line-number-at-pos (point)))))
+                (when (or include-done
+                          (not (or (org-entry-is-done-p)
+                                   (string-match-p "^\\*+ DONE " heading-line))))
+                  (push (list :heading-line heading-line
+                              :heading-begin (line-beginning-position)
+                              :heading-end (line-end-position)
+                              :begin-line begin-line
+                              :end-line end-line
+                              :label (format "%s (L%d-L%d)"
+                                             heading-line begin-line end-line))
+                        candidates)))
+              (setq climbing (and (org-up-heading-safe) t)))
+            (nreverse candidates)))))))
 
-(defun ai-code--org-select-section (candidates)
+(defun ai-code--org-select-section (candidates &optional context-choices)
   "Return the section plist chosen from CANDIDATES.
-Ask the user only when CANDIDATES holds more than one section; the
-innermost section is the default."
-  (cond
-   ((null candidates) nil)
-   ((null (cdr candidates)) (car candidates))
-   (t
-    (let* ((labels (mapcar (lambda (candidate) (plist-get candidate :label))
-                           candidates))
-           (choice (completing-read "Select Org section scope: "
-                                    labels nil t nil nil (car labels))))
-      (or (cl-find choice candidates
-                   :key (lambda (candidate) (plist-get candidate :label))
-                   :test #'string=)
-          (car candidates))))))
+The innermost section is the default.  With CONTEXT-CHOICES, also offer
+the whole file and no context when there is an enclosing section."
+  (when candidates
+    (let ((options
+           (if context-choices
+               (append candidates
+                       '((:label "Whole Org file" :scope file)
+                         (:label "None (no context)" :scope none)))
+             candidates)))
+      (if (not (cdr options))
+          (car options)
+        (let* ((labels (mapcar (lambda (option) (plist-get option :label))
+                               options))
+               (choice (completing-read "Select Org section scope: "
+                                        labels nil t nil nil (car labels))))
+          (or (cl-find choice options
+                       :key (lambda (option) (plist-get option :label))
+                       :test #'string=)
+              (car options)))))))
 
 (defun ai-code--org-section-body (begin-line end-line)
   "Return the Org section body below BEGIN-LINE through END-LINE."
@@ -553,41 +560,49 @@ Returns non-nil if handled and the caller should exit."
     t))
 
 (defun ai-code--implement-todo--get-org-todo-section-info (&optional include-done ignore-region)
-  "Return the selected Org section info as a plist, or nil.
+  "Return the selected Org context as a plist, or nil when unavailable.
 The plist contains `:heading-line', `:content', `:inlined',
-`:line-number', `:end-line-number' and `:reference'.  Point may sit on a
-headline or anywhere inside its body; when the section has enclosing
-ancestors the user picks which one to use.  An active region suppresses
-Org scope so the region stays authoritative, unless IGNORE-REGION is non-nil.
+`:line-number', `:end-line-number' and `:reference'.  A scope of `file'
+covers the entire Org buffer.  A scope of `none' omits editor context.
+An active region takes precedence unless IGNORE-REGION is non-nil.
 INCLUDE-DONE also allows completed headlines for independent verification.
-Sections longer than
+Scopes longer than
 `ai-code-org-section-inline-max-lines' carry `:reference' in place of
 `:content', unless the buffer is modified or no reference is available."
   (unless (and (region-active-p) (not ignore-region))
-    (let ((section (ai-code--org-select-section
-                    (ai-code--org-section-candidates include-done))))
-      (when section
-        (let* ((begin-line (plist-get section :begin-line))
-               (end-line (plist-get section :end-line))
-               (reference (ai-code--org-section-reference begin-line end-line))
-               (inlined (or (null reference)
-                            (buffer-modified-p)
-                            (<= (1+ (- end-line begin-line))
-                                ai-code-org-section-inline-max-lines))))
-          (list :heading-line (plist-get section :heading-line)
-                :content (if inlined
-                             (ai-code--org-section-body begin-line end-line)
-                           "")
-                :inlined inlined
-                :line-number begin-line
-                :end-line-number end-line
-                :reference reference))))))
+    (when-let* ((section (ai-code--org-select-section
+                         (ai-code--org-section-candidates include-done) t)))
+      (let ((scope (plist-get section :scope)))
+        (if (eq scope 'none)
+            (list :scope 'none)
+          (save-restriction
+            (widen)
+            (let* ((whole-file (eq scope 'file))
+                   (begin-line (if whole-file 1 (plist-get section :begin-line)))
+                   (end-line (if whole-file
+                                 (line-number-at-pos (max (point-min) (1- (point-max))))
+                               (plist-get section :end-line)))
+                   (reference (ai-code--org-section-reference begin-line end-line))
+                   (inlined (or (null reference)
+                                (buffer-modified-p)
+                                (<= (1+ (- end-line begin-line))
+                                    ai-code-org-section-inline-max-lines))))
+              (list :scope scope
+                    :heading-line (plist-get section :heading-line)
+                    :content (cond
+                              ((not inlined) "")
+                              (whole-file (buffer-substring-no-properties
+                                           (point-min) (point-max)))
+                              (t (ai-code--org-section-body begin-line end-line)))
+                    :inlined inlined
+                    :line-number begin-line
+                    :end-line-number end-line
+                    :reference reference))))))))
 
 (defun ai-code--implement-todo--format-org-section-block (org-todo-section-info)
   "Return formatted Org section text from ORG-TODO-SECTION-INFO."
-  (when org-todo-section-info
-    (let ((heading-line (plist-get org-todo-section-info :heading-line))
-          (content (plist-get org-todo-section-info :content)))
+  (when-let* ((heading-line (plist-get org-todo-section-info :heading-line)))
+    (let ((content (plist-get org-todo-section-info :content)))
       (concat (replace-regexp-in-string "\\`\\*+ " "" heading-line)
               (unless (string-blank-p content)
                 (concat "\n" content))))))
@@ -617,6 +632,14 @@ the function when SEMANTIC-SCOPE carries no function of its own."
 (defun ai-code--implement-todo--collect-prompt-context (arg)
   "Collect prompt context for `ai-code-implement-todo'.
 ARG controls whether clipboard context is included."
+  (let ((info (ai-code--implement-todo--get-org-todo-section-info)))
+    (if (eq (plist-get info :scope) 'none)
+        (list :no-context t)
+      (ai-code--implement-todo--collect-editor-context arg info))))
+
+(defun ai-code--implement-todo--collect-editor-context (arg org-todo-section-info)
+  "Collect editor context for the selected ORG-TODO-SECTION-INFO.
+ARG controls whether clipboard context is included."
   (let* ((clipboard-context (when arg (ai-code--get-clipboard-text)))
          (current-line (string-trim (thing-at-point 'line t)))
          (current-line-number (line-number-at-pos (point)))
@@ -640,7 +663,6 @@ ARG controls whether clipboard context is included."
               (ai-code--class-only-scope-context scope-context)
             scope-context))
          (semantic-scope (ai-code--format-scope-context semantic-context))
-         (org-todo-section-info (ai-code--implement-todo--get-org-todo-section-info))
          (org-section-block
           (ai-code--implement-todo--format-org-section-block
            org-todo-section-info))
@@ -687,7 +709,8 @@ ARG controls whether clipboard context is included."
   (let ((org-todo-section-info (plist-get context :org-todo-section-info))
         (region-text (plist-get context :region-text))
         (is-comment (plist-get context :is-comment)))
-    (unless (or org-todo-section-info region-text is-comment)
+    (unless (or (plist-get context :no-context)
+                org-todo-section-info region-text is-comment)
       (user-error "Current line is not a TODO comment or Org headline and cannot proceed with `ai-code-implement-todo'.  Please select a TODO comment (not DONE), an Org headline (not DONE), a region of comments, or activate on a blank line"))
     ;; In Org buffers a selected region is prose, not code comments, so the
     ;; comment-block requirement does not apply there.
@@ -712,6 +735,10 @@ ARG controls whether clipboard context is included."
         (has-clipboard-context
          (ai-code--implement-todo--clipboard-context-present-p context)))
     (cond
+     ((plist-get context :no-context)
+      (if ask-question-p "Question: " "Implementation instruction: "))
+     ((eq (plist-get org-todo-section-info :scope) 'file)
+      (if ask-question-p "Question about Org file: " "Implementation instruction for Org file: "))
      ((and ask-question-p org-todo-section-info)
       (if has-clipboard-context
           "Question about Org headline (clipboard context): "
@@ -740,6 +767,10 @@ ARG controls whether clipboard context is included."
         (org-todo-section-info (plist-get context :org-todo-section-info))
         (region-text (plist-get context :region-text)))
     (cond
+     ((eq (plist-get org-todo-section-info :scope) 'file)
+      (if ask-question-p
+          "Please answer my question about this Org file."
+        "Please implement the requested change using this Org file as context."))
      ((and ask-question-p org-todo-section-info)
       "Please answer my question about this Org headline.")
      ((and ask-question-p region-text)
@@ -770,6 +801,12 @@ ARG controls whether clipboard context is included."
         (files-context-string (plist-get context :files-context-string)))
     (concat
      (cond
+      ((eq (plist-get org-todo-section-info :scope) 'file)
+       (concat "Whole Org file"
+               (if org-reference (format " (%s)" org-reference) "")
+               (if org-inlined
+                   (concat ":\n" (plist-get org-todo-section-info :content))
+                 (format "\nRead %s for the full file content." org-reference))))
       (org-todo-section-info
        (concat
         (format "Org headline on line %d%s:\n%s"
@@ -797,6 +834,8 @@ ARG controls whether clipboard context is included."
         (region-text (plist-get context :region-text))
         (is-comment (plist-get context :is-comment)))
     (cond
+     ((eq (plist-get org-todo-section-info :scope) 'file)
+      "Keep the Org task file in place and keep changes scoped to the requested implementation.")
      (org-todo-section-info
       "Keep the Org headline in place and keep changes scoped to the requested implementation.")
      ((or region-text is-comment)
@@ -806,20 +845,23 @@ ARG controls whether clipboard context is included."
 (defun ai-code--implement-todo--final-prompt (prompt context action-intent)
   "Return final prompt from PROMPT, CONTEXT, and ACTION-INTENT."
   (let* ((ask-question-p (string= action-intent "Ask question"))
+         (include-context (not (plist-get context :no-context)))
+         (scope (when include-context (ai-code--implement-todo--scope context)))
+         (repo-context (when include-context (ai-code--format-repo-context-info)))
          (clipboard-context
           (and (ai-code--implement-todo--clipboard-context-present-p context)
                (plist-get context :clipboard-context))))
     (if ask-question-p
         (ai-code--compose-question-brief
          :goal prompt
-         :scope (ai-code--implement-todo--scope context)
-         :context (ai-code--format-repo-context-info)
+         :scope scope
+         :context repo-context
          :clipboard-context clipboard-context
          :instruction ai-code-change--ask-question-note)
       (ai-code--compose-code-change-brief
        :goal prompt
-       :scope (ai-code--implement-todo--scope context)
-       :context (ai-code--format-repo-context-info)
+       :scope scope
+       :context repo-context
        :clipboard-context clipboard-context
        :boundaries (ai-code--implement-todo--code-change-boundaries context)
        :code-change-note (if (plist-get context :region-text)
@@ -842,7 +884,7 @@ Optional DEFAULT-ACTION skips the `completing-read' prompt when non-nil."
            (prompt (ai-code-read-string prompt-label initial-input))
            (org-todo-section-info (plist-get context :org-todo-section-info))
            (ai-code--org-summary-anchor
-            (when org-todo-section-info
+            (when (plist-get org-todo-section-info :heading-line)
               (list :name (replace-regexp-in-string
                            "\\`\\*+[[:space:]]*" ""
                            (plist-get org-todo-section-info :heading-line))
@@ -851,6 +893,8 @@ Optional DEFAULT-ACTION skips the `completing-read' prompt when non-nil."
            (final-prompt
             (ai-code--implement-todo--final-prompt
              prompt context action-intent)))
+      (when (and (plist-get context :no-context) (string-blank-p prompt))
+        (user-error "Enter a prompt or choose an Org context"))
       (ai-code--insert-prompt final-prompt))))
 
 ;;; Flycheck integration

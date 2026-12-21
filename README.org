@@ -210,6 +210,7 @@ use the backend symbol in your init file, as in =(ai-code-set-backend 'github-co
 | [[https://kiro.dev/cli/][Kiro CLI]] | =kiro= | =kiro-cli= |
 | [[https://grokcli.io/][Grok CLI]] | =grok= | =grok= |
 | [[https://github.com/aaif-goose/goose][Goose CLI]] | =goose= | =goose= |
+| [[https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta][Atlassian Rovo CLI]] | =rovo= | =rovo= |
 | [[https://cnb.cool/codebuddy/codebuddy-code][CodeBuddy Code CLI]] | =codebuddy= | =codebuddy= |
 | [[https://developer.meta.com/ai/products/muse-code][Muse Code]] | =muse= | =muse= |
 | [[https://github.com/openinterpreter/openinterpreter][Open Interpreter CLI]] | =open-interpreter= | =interpreter= |

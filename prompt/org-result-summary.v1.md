@@ -57,16 +57,16 @@ so Org folds them by default, for example (levels illustrative):
 *** Verification
 *** Open issues
 Child headings are part of the same result-summary subtree; do not give them the AI
-keyword, timestamps, or agent tags. Omit empty ones. For a read-only question,
-investigation, or discussion/review request (no code changes), include an `Analysis`
-child heading to preserve the substantive reasoning, trade-offs, concrete critiques or examples, and
-recommendations from your answer (plus a one-line restatement of the question if the
-parent section does not already record it), rather than compressing the answer into a
-bare status note. In `Evidence`, `Changes`, `Verification`, and `Open issues`, keep
-items to one line, include only facts needed to resume or verify the task, and avoid
-repeating the summary. Relevant visual and structured results may use standalone
-links, tables, or blocks in these child headings as described below. The sections
-below define what may appear in these child headings, not a quota to fill.
+keyword, timestamps, or agent tags. Omit empty ones. Preserve the substance of the
+final CLI answer in the child headings, with enough context to understand and use it.
+For a read-only question, investigation, or review, include an `Analysis` child
+heading. Use it for substantive reasoning, trade-offs, critiques, examples, and
+recommendations, and briefly restate the question if the parent does not record it.
+Include analysis for other tasks when it explains decisions. Use the other child
+headings to explain what changed and why, how findings were supported, what each
+check showed, and which questions or caveats still matter. Give details as much room
+as they need and avoid repeating the opening summary. Relevant visual and structured
+results may use standalone links, tables, or blocks as described below.
 
 Only real headings may start with `*`. Any body line that starts with `*` followed by a
 space is parsed by Org as a heading; a single `* ` line becomes a level-1 heading that
@@ -99,8 +99,8 @@ to task files before a read-only verification discussion has been concluded.
 
 When writing that same result-summary subheading, automatically collect relevant
 artifacts after the work or verification discussion has actually finished, rather than
-taking a snapshot at prompt-send time. Keep the summary concise; include only artifacts
-you can substantiate from this task and the actual workspace. When relevant, include:
+taking a snapshot at prompt-send time. Include artifacts you can substantiate from
+this task and the actual workspace. When relevant, include:
 (1) changed files with precise file references and their purpose; (2) the observed
 worktree/branch and HEAD commit SHA, plus task-specific commits or PR URLs only if
 verified, distinguishing committed code from current staged/unstaged edits; for a remote

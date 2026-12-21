@@ -2,14 +2,15 @@
 
 ;; Author: Kang Tu <tninja@gmail.com>
 ;; Assisted-by:
-;; - CodexCLI:GPT-5.5
+;; - CodexCLI:GPT-6.2
+;; - AntigravityCLI:Gemini-4-Neon
+;; - ClaudeCode:Opus-5.5
+;; - PI:Gemini-4-Carbon
 ;; - GithubCopilotCLI:GPT-5.4
-;; - AntigravityCLI:Gemini-Flash-3.7
-;; - ClaudeCode:Opus-4.8
 ;; - MuseCode:Muse-Spark-1.2
 ;; - GeminiCLI:gemini-flash-3.5
 ;;
-;; Version: 2.03
+;; Version: 2.04
 ;; Package-Requires: ((emacs "29.1") (transient "0.9.0") (magit "2.1.0"))
 ;; URL: https://github.com/tninja/ai-code-interface.el
 
@@ -35,6 +36,7 @@
 ;;   - Kilo
 ;;   - Grok CLI
 ;;   - Goose CLI
+;;   - Atlassian Rovo CLI
 ;;   - Cursor CLI
 ;;   - Kiro CLI
 ;;   - Open Interpreter CLI (Codex-compatible)
@@ -68,7 +70,7 @@
 ;;
 ;; (use-package ai-code
 ;;   :config
-;;   ;; use codex as backend, other options are 'pi, 'gemini, 'github-copilot-cli, 'open-interpreter, 'opencode, 'kilo, 'grok, 'goose, 'claude-code-ide, 'claude-code-el, 'claude-code, 'cursor, 'kiro, 'codebuddy, 'aider, 'agent-shell, 'eca
+;;   ;; use codex as backend, other options are 'pi, 'gemini, 'github-copilot-cli, 'open-interpreter, 'opencode, 'kilo, 'grok, 'goose, 'rovo, 'claude-code-ide, 'claude-code-el, 'claude-code, 'cursor, 'kiro, 'codebuddy, 'aider, 'agent-shell, 'eca
 ;;   (ai-code-set-backend 'codex) ;; set your preferred backend
 ;;   ;; Optional: use a narrower transient menu on smaller frames
 ;;   ;; (setq ai-code-menu-layout 'two-columns)
@@ -104,6 +106,8 @@
 ;;; Code:
 
 (require 'org)
+(require 'project)
+(require 'tab-bar)
 (require 'which-func)
 (require 'magit)
 (require 'transient)
@@ -263,7 +267,8 @@ ARG is the prefix argument."
 ;;;###autoload
 (defun ai-code-send-last-prompt ()
   "Review the last AI Code prompt in Compose and send it to the current session.
-Use the saved draft before send-time additions.  Require a live terminal
+Restore mandatory workflow rules after editing the saved draft.
+Omit optional suffixes and summary instructions.  Require a live terminal
 session in the current buffer or one associated with it."
   (interactive)
   (unless ai-code--last-sent-prompt
@@ -271,20 +276,27 @@ session in the current buffer or one associated with it."
   (when (and (bound-and-true-p ai-code-backends-infra--session-terminal-backend)
              (not (ai-code--live-session-buffer-p (current-buffer))))
     (user-error "The current AI session is no longer running"))
-  (let ((target (or (ai-code-backends-infra-current-buffer-session)
+  (let ((request (ai-code-prompt-request-for-replay))
+        (target (or (ai-code-backends-infra-current-buffer-session)
                     (user-error "Switch to the AI session that should receive this prompt"))))
-    (when-let* ((edited (ai-code--read-prompt
-                         (format "Send last prompt to %s" (buffer-name target))
-                         ai-code--last-sent-prompt t))
-                 ((not (string-blank-p edited))))
-      (unless (ai-code--live-session-buffer-p target)
-        (user-error "The destination AI session is no longer running"))
-      (ai-code-with-prompt-policy ()
-        (let ((ai-code--prompt-before-send-additions edited))
-          (ai-code--write-prompt-to-file-and-send
-           edited
-           (lambda (text)
-             (ai-code--send-prompt-to-session-buffer text target))))))))
+    (ai-code--confirm-and-send
+     (format "Send last prompt to %s%s" (buffer-name target)
+             (if (ai-code-prompt-request-constraints request)
+                 " (workflow rules appended)" ""))
+     (ai-code-prompt-request-draft request)
+     :force-compose t
+     :constraints (ai-code-prompt-request-constraints request)
+     :preprocess nil
+     :org-summary nil
+     :policy #'ai-code--call-with-prompt-policy
+     :before-send
+     (lambda (_text)
+       (unless (ai-code--live-session-buffer-p target)
+         (user-error "The destination AI session is no longer running"))
+       t)
+     :send-function
+     (lambda (text)
+       (ai-code--send-prompt-to-session-buffer text target)))))
 
 (defconst ai-code-session-checkpoint-prompt
   (concat
@@ -362,6 +374,73 @@ The selected command keeps its own prefix argument and region handling."
          (command (alist-get choice ai-code--task-file-action-choices
                              nil nil #'string=)))
     (call-interactively command)))
+
+(defun ai-code--window-state-selected-buffer (state)
+  "Return the selected buffer or buffer name saved in window STATE, or nil."
+  (let ((buf-entry (assq 'buffer state)))
+    (if (and buf-entry (alist-get 'selected (cddr buf-entry)))
+        (cadr buf-entry)
+      (seq-some (lambda (item)
+                  (when (and (consp item) (memq (car item) '(leaf vc hc)))
+                    (ai-code--window-state-selected-buffer item)))
+                (if (consp (car-safe state))
+                    (list (cdr state))
+                  (cdr-safe state))))))
+
+(defun ai-code--tab-project-name (tab)
+  "Return the first project name found in TAB's window buffers.
+Prefer TAB's selected window buffer, and skip disconnected remote buffers."
+  (let ((buffers (if (eq (car tab) 'current-tab)
+                     (mapcar #'window-buffer (window-list nil 'no-minibuf))
+                   (when-let* ((state (alist-get 'ws tab)))
+                     (let ((selected (ai-code--window-state-selected-buffer state))
+                           (all (window-state-buffers state)))
+                       (mapcar #'get-buffer
+                               (if selected (cons selected all) all)))))))
+    (seq-some (lambda (buffer)
+                (when (buffer-live-p buffer)
+                  (with-current-buffer buffer
+                    (when (or (not (file-remote-p default-directory))
+                              (file-remote-p default-directory nil t))
+                      (when-let* ((project (ignore-errors (project-current nil))))
+                        (project-name project))))))
+              buffers)))
+
+(defun ai-code--find-tab-in-current-frame ()
+  "Switch to a tab in the selected frame by group, project, or tab name."
+  (interactive)
+  (let* ((candidates
+          (seq-map-indexed
+           (lambda (tab index)
+             (let ((number (1+ index))
+                   (group (or (funcall tab-bar-tab-group-function tab)
+                              (ai-code--tab-project-name tab)
+                              "-")))
+               (cons (format "%2d  [%s]  %s" number group
+                             (or (alist-get 'name tab) ""))
+                     number)))
+           (funcall tab-bar-tabs-function)))
+         (table (ai-code--backend-completion-table candidates))
+         (completion-styles (if (memq 'flex completion-styles)
+                                completion-styles
+                              (append completion-styles '(flex))))
+         (choice (completing-read "Switch to tab: " table nil t)))
+    (when-let* ((number (cdr (assoc choice candidates))))
+      (tab-bar-select-tab number))))
+
+;;;###autoload
+(defun ai-code-frame-tab-action ()
+  "Create an Emacs frame or tab, or find a tab in the current frame."
+  (interactive)
+  (let* ((choices '(("New tab" . tab-bar-new-tab)
+                    ("Find tab in current frame" . ai-code--find-tab-in-current-frame)
+                    ("New frame" . make-frame-command)))
+         (choice (completing-read
+                  "Frame / tab action: "
+                  (ai-code--backend-completion-table (mapcar #'car choices))
+                  nil t)))
+    (when-let* ((command (cdr (assoc choice choices))))
+      (call-interactively command))))
 
 ;;;###autoload
 (defun ai-code-cli-resume-with-session-checkpoint (&optional arg prompt-for-checkpoint)
@@ -753,7 +832,7 @@ directly modify agent configurations."
   ("I" "Insert to session..." ai-code-insert-menu)
   ("@" "Context (copy/add/show/clear)" ai-code-context-action)
   ("Q" "Send quick prompt" ai-code-send-quick-prompt)
-  ("y" "Send last prompt" ai-code-send-last-prompt)
+  ;; ("y" "Send last prompt" ai-code-send-last-prompt)
   (":" "Speech to text input" ai-code-speech-to-text-input)
   )
 
@@ -794,6 +873,7 @@ directly modify agent configurations."
   ("b" "Build/Test/Diagnostics (AI follow-up)" ai-code-build-or-test-project)
   ("e" "Investigate exception (C-u: clipboard)" ai-code-investigate-exception)
   ("j" "Debug Emacs runtime" ai-code-debug-emacs-runtime)
+  ("." "Init projectile and gtags" ai-code-init-project)
   ("w" "Git worktree actions" ai-code-git-worktree-action)
   )
 
@@ -802,11 +882,11 @@ directly modify agent configurations."
   ("k" "Create/Open task file" ai-code-create-or-open-task-file)
   ;; DONE: merge ai-code-task-resume, ai-code-verify-current-work, ai-code-agent-handoff-or-checkpoint, ai-code-grow-next-step into one menu item: eg. task file action, and use completing-read to let user choose which one to run.
   ("K" "Task file action" ai-code-task-file-action)
+  ("f" "Frame / tab-bar actions" ai-code-frame-tab-action)
   ("/" "Search notes with AI" ai-code-search-notes-with-ai)
   ("n" "Take notes from AI session" ai-code-take-notes)
   ("p" "Open prompt history file" ai-code-open-prompt-file)
   ("+" "Create file or dir with AI" ai-code-create-file-or-dir)
-  ("." "Init projectile and gtags" ai-code-init-project)
   ("P" "Migrate MCPs/plugins from agent" ai-code-migrate-agent-integrations)
   ;; ("m" "Debug python MCP server" ai-code-debug-mcp)
   ;; DONE: Add a menu item here: Given a new customized variable, which suppose to be a list of strings, by default it is nil. User can choose one from it, probably with complet-reading, and it will be sent to AI session with ai-code--insert-prompt. This is useful for user to quickly send some pre-defined prompt templates or instructions to AI, like a shortcut.

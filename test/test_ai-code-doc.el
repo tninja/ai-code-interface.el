@@ -1219,17 +1219,46 @@ A buffer that visits no file offers the scope name alone."
          (insert-file-contents file)
          (should (equal (buffer-string) "Existing guide")))))))
 
-(ert-deftest ai-code-test-derive-pr-learning-rejects-invalid-url ()
-  "An invalid PR URL cannot reach directory selection or prompt sending."
+(ert-deftest ai-code-test-derive-pr-learning-rejects-empty-reference ()
+  "An empty PR reference cannot reach directory selection or prompt sending."
+  (dolist (url '(nil "" "   "))
+    (should-error (ai-code--pr-learning-target url) :type 'user-error))
   (cl-letf (((symbol-function 'ai-code--git-root) (lambda (&rest _) "/tmp/"))
             ((symbol-function 'read-directory-name)
-             (lambda (&rest _) (ert-fail "Invalid PR reached directory selection")))
+             (lambda (&rest _) (ert-fail "Empty PR reached directory selection")))
             ((symbol-function 'ai-code--insert-prompt)
-             (lambda (&rest _) (ert-fail "Invalid PR reached send"))))
-    (dolist (url '("" "https://github.com/acme/demo/issues/7"
-                   "https://github.com/acme/demo/pull/7oops"))
+             (lambda (&rest _) (ert-fail "Empty PR reached send"))))
+    (dolist (url '("" "   "))
       (cl-letf (((symbol-function 'ai-code-read-string) (lambda (&rest _) url)))
         (should-error (ai-code-derive-pr-learning) :type 'user-error)))))
+
+(ert-deftest ai-code-test-pr-learning-target-accepts-non-github-reference ()
+  "Non-GitHub PR references are kept verbatim with collision-free file names."
+  (should (equal (ai-code--pr-learning-target
+                  " https://github.com/acme/demo/pull/7/files#r1 ")
+                 '("https://github.com/acme/demo/pull/7"
+                   "pr-learning-acme-demo-7.org")))
+  (let ((gitlab (ai-code--pr-learning-target
+                 "https://gitlab.com/acme/demo/-/merge_requests/12")))
+    (should (equal (car gitlab)
+                   "https://gitlab.com/acme/demo/-/merge_requests/12"))
+    (should (string-match-p
+             (concat "\\`pr-learning-gitlab-com-acme-demo-merge-requests-12-"
+                     "[0-9a-f]\\{12\\}\\.org\\'")
+             (cadr gitlab))))
+  (let* ((prefix (concat "https://gitlab.example.com/platform/enterprise/"
+                         "infrastructure/shared-services/backend/-/merge_requests/"))
+         (mr-12 (ai-code--pr-learning-target (concat prefix "12")))
+         (mr-13 (ai-code--pr-learning-target (concat prefix "13"))))
+    (should-not (equal (cadr mr-12) (cadr mr-13)))
+    (should-not (string-search "--" (cadr mr-12))))
+  (let ((hash-ref (ai-code--pr-learning-target "#"))
+        (at-ref (ai-code--pr-learning-target "@")))
+    (should (equal (car hash-ref) "#"))
+    (should (string-match-p
+             "\\`pr-learning-reference-[0-9a-f]\\{12\\}\\.org\\'"
+             (cadr hash-ref)))
+    (should-not (equal (cadr hash-ref) (cadr at-ref)))))
 
 (ert-deftest ai-code-test-derive-pr-learning-cancellation ()
   "Cancelling prompt editing does not send or create the target directory."

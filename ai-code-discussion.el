@@ -21,7 +21,7 @@
 (let ((ai-code--harness-loading t))
   (require 'ai-code-change))
 
-(declare-function ai-code--insert-prompt "ai-code-prompt-mode")
+(declare-function ai-code--insert-prompt "ai-code-prompt-pipeline")
 (declare-function ai-code--compose-question-brief
                   "ai-code-change" (&rest plist))
 (declare-function ai-code--detect-todo-info

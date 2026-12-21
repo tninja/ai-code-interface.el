@@ -641,7 +641,7 @@
       (should (string-match-p "Consider this" sent))
       (should-not (string-match-p "IMPLEMENT AUTOMATICALLY" sent))
       (should-not (string-match-p "LOCAL IMPLEMENT" sent))
-      (should-not (string-match-p "append a concise result summary" sent))
+      (should-not (string-match-p "append a result summary" sent))
       (should (string-match-p "Wait for the user" sent))
       (should (= (length ai-code-prompt-suffix-functions) 1)))))
 

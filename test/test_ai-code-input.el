@@ -1481,6 +1481,21 @@
                      '(read (select "Review with session: ") after-edit insert)))
       (should (equal sent-args (list "edited review\nRULE" fake-sender))))))
 
+(ert-deftest ai-code-test-confirm-and-send-falls-back-when-no-session-is-selected ()
+  "An unavailable optional session override preserves default dispatch."
+  (require 'ai-code-send)
+  (let (sent-args)
+    (cl-letf (((symbol-function 'ai-code--read-prompt)
+               (lambda (&rest _) "edited review"))
+              ((symbol-function 'ai-code-send--maybe-select-session-sender)
+               (lambda (&rest _) nil))
+              ((symbol-function 'ai-code--insert-prompt)
+               (lambda (text &optional send-function)
+                 (setq sent-args (list text send-function)))))
+      (ai-code--confirm-and-send
+       "Edit: " "draft" :select-session-prompt "Review with session: "))
+    (should (equal sent-args (list "edited review" nil)))))
+
 (ert-deftest ai-code-test-confirm-and-send-cancel-skips-session-selection ()
   "Cancelling Compose skips session selection, after-edit, and sending."
   (cl-letf (((symbol-function 'ai-code--read-prompt) (lambda (&rest _) nil))

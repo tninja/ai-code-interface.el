@@ -31,9 +31,11 @@
   "Non-implementation boundary appended after Compose edits.
 This is an agent instruction, not an enforced filesystem permission.")
 
-(defun ai-code-design--prompt (goal)
-  "Build a discussion-first design prompt for GOAL and repository context."
-  (let ((repo-context (ai-code--format-repo-context-info)))
+(defun ai-code-design--prompt (goal &optional omit-repo-context)
+  "Build a discussion-first design prompt for GOAL and repository context.
+When OMIT-REPO-CONTEXT is non-nil, do not attach automatic repository context."
+  (let ((repo-context (unless omit-repo-context
+                        (ai-code--format-repo-context-info))))
     (concat
      "Discuss a software design with me before any implementation.\n\n"
      "Task / selected context:\n" (string-trim goal) "\n\n"
@@ -62,14 +64,18 @@ This is an agent instruction, not an enforced filesystem permission.")
 
 (defun ai-code-design--read-context (prompt missing-message)
   "Read the selected region or Org section, falling back to PROMPT.
-Signal a user error with MISSING-MESSAGE if no context was supplied."
-  (let ((context (or (save-restriction
-                       (widen)
-                       (ai-code-verify--requirement-context t))
-                     (ai-code-read-string prompt ""))))
+Return a cons cell (CONTEXT . OMIT-REPO-CONTEXT).  Signal a user error
+with MISSING-MESSAGE if no context was supplied."
+  (let* ((editor-context (save-restriction
+                           (widen)
+                           (ai-code-verify--requirement-context t)))
+         (omit-repo-context (eq editor-context 'none))
+         (context (if (stringp editor-context)
+                      editor-context
+                    (ai-code-read-string prompt ""))))
     (when (string-blank-p (or context ""))
       (user-error "%s" missing-message))
-    context))
+    (cons context omit-repo-context)))
 
 ;;;###autoload
 (defun ai-code-design-solution ()
@@ -79,16 +85,16 @@ do not change code.  The existing optional Org summary flow can save
 an agreed design after explicit approval during the conversation."
   (interactive)
   (let* ((ai-code--org-summary-anchor nil)
-         (goal (ai-code-design--read-context
-                "Design goal: " "Select a task or region, or provide a design goal")))
+         (result (ai-code-design--read-context
+                  "Design goal: " "Select a task or region, or provide a design goal"))
+         (goal (car result))
+         (omit-repo-context (cdr result)))
     (ai-code-with-prompt-policy (:org-summary t)
       (ai-code--confirm-and-send
        "Edit design discussion prompt"
-       (ai-code-design--prompt goal)
-       :force-compose t
-       :remember-after-edit t
-       :after-edit (lambda (edited)
-                     (concat edited ai-code-design--safety-rule))))))
+       (ai-code-design--prompt goal omit-repo-context)
+       :constraints ai-code-design--safety-rule
+       :force-compose t))))
 
 ;;;###autoload
 (defun ai-code-implement-design ()
@@ -97,16 +103,20 @@ Without either, ask for the design or a reference to it.  Edit the full
 implementation prompt in Compose before sending it."
   (interactive)
   (let* ((ai-code--org-summary-anchor nil)
-         (context (ai-code-design--read-context
-                   "Approved design or link: "
-                   "Select a design or task, or provide the approved design or a link"))
-         (repo-context (ai-code--format-repo-context-info)))
+         (result (ai-code-design--read-context
+                  "Approved design or link: "
+                  "Select a design or task, or provide the approved design or a link"))
+         (context (car result))
+         (omit-repo-context (cdr result))
+         (repo-context (unless omit-repo-context
+                         (ai-code--format-repo-context-info))))
     (ai-code--confirm-and-send
      "Edit design implementation prompt"
      (concat
       "Implement the agreed design for the task below.\n\n"
       context "\n\n"
-      (when repo-context (concat repo-context "\n\n"))
+      (when (and repo-context (not (string-blank-p repo-context)))
+        (concat repo-context "\n\n"))
       "Use the selected design text, the agreed decision in the Org section, "
       "or its linked design document. Resolve relative Org links from the "
       "task file's directory. If the design was agreed in this conversation, "

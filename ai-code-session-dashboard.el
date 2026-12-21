@@ -1,0 +1,906 @@
+;;; ai-code-session-dashboard.el --- Display and navigate AI sessions -*- lexical-binding: t; -*-
+
+;; Author: Kang Tu <tninja@gmail.com>
+;; SPDX-License-Identifier: Apache-2.0
+
+;;; Commentary:
+;; Display and navigate AI sessions.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
+(require 'tabulated-list)
+(require 'face-remap)
+(require 'hl-line)
+(require 'ai-code-session-registry)
+
+(declare-function ai-code--session-project-root "ai-code-utils" (&optional project-only))
+(declare-function ai-code--worktree-main-repo-root "ai-code-utils" (&optional dir))
+(declare-function ai-code-backends-infra--source-task-file "ai-code-backends-infra" (source-buffer))
+(declare-function ai-code-session-attention--session-marker "ai-code-session-attention" (session))
+(defvar ai-code-session-attention-mode)
+(defvar transient--original-buffer)
+(defvar transient-current-prefix)
+(defvar transient--window)
+(defvar transient-post-exit-hook)
+(defvar evil-local-mode)
+(defvar evil-state)
+(defvar ai-code-backends-infra--last-accessed-buffer)
+
+(declare-function evil-define-key* "evil-core" (state keymap key def &rest bindings))
+(declare-function evil-exit-visual-state "evil-states" (&optional later buffer) t)
+(declare-function magit-status-setup-buffer "magit-status" (directory))
+
+(defun ai-code-session--label-line-p (line)
+  "Return non-nil when LINE is only a section label such as \"Scope:\"."
+  (string-match-p "\\`[A-Z][A-Za-z ]*:\\'" line))
+
+(defun ai-code-session--line-after (lines index)
+  "Return the first non-empty line in LINES after INDEX, or nil."
+  (seq-find (lambda (line) (not (string-empty-p line))) (nthcdr (1+ index) lines)))
+
+(defun ai-code-session--prompt-goal (lines)
+  "Return the first line of the Goal section in LINES, or nil."
+  (when-let* ((index (seq-position lines "Goal:" (lambda (line _) (string-prefix-p "Goal:" line))))
+              (rest (string-trim (substring (nth index lines) (length "Goal:")))))
+    (if (string-empty-p rest)
+        (ai-code-session--line-after lines index)
+      rest)))
+
+(defun ai-code-session--prompt-subject (lines)
+  "Return the headline or comment a Scope section in LINES points at, or nil.
+A subject follows a location line ending in a colon, such as
+\"Org headline on line 2 (notes.org):\"."
+  (when-let* ((index (seq-position lines "Scope:"))
+              (location (ai-code-session--line-after lines index))
+              ((string-suffix-p ":" location))
+              ((not (ai-code-session--label-line-p location)))
+              (subject (ai-code-session--line-after
+                        lines (seq-position lines location))))
+    (replace-regexp-in-string "\\`\\(?:\\*+\\|-\\)[ \t]+" "" subject)))
+
+(defun ai-code-session--prompt-summary (prompt)
+  "Return a one-line summary of PROMPT.
+Structured prompts use their Goal line, preceded by the headline or
+comment their Scope points at; other prompts use their first line."
+  (let* ((lines (mapcar #'string-trim (split-string prompt "\n")))
+         (main (or (ai-code-session--prompt-goal lines)
+                   (seq-find (lambda (line)
+                               (not (or (string-empty-p line)
+                                        (ai-code-session--label-line-p line))))
+                             lines)
+                   ""))
+         (subject (ai-code-session--prompt-subject lines)))
+    (replace-regexp-in-string
+     "[ \t]+" " " (string-join (delq nil (list subject main)) " — "))))
+
+(defconst ai-code-session-dashboard-buffer-name "*AI Code Sessions*"
+  "Buffer name used by the AI session dashboard.")
+
+(defconst ai-code-session-dashboard-shortcuts-hint
+  "Keys: Z cycle   RET/double-click visit   S-↑/↓ move+visit   r/g refresh   k kill   D magit"
+  "Shortcut hint shown in the dashboard mode line.")
+
+(defun ai-code-session-dashboard--repo-name (session)
+  "Return a short repository name for SESSION."
+  (when-let* ((repo-root (ai-code-session--project-root
+                          (ai-code-session-repo-root session))))
+    (file-name-nondirectory (directory-file-name repo-root))))
+
+(defun ai-code-session-dashboard--task-name (session)
+  "Return a display task file name for SESSION."
+  (when-let* ((task-file (ai-code-session-task-file session)))
+    (file-name-nondirectory task-file)))
+
+(defun ai-code-session-dashboard--backend-label (backend)
+  "Return a human-friendly label for BACKEND."
+  (let ((text (cond
+               ((symbolp backend) (symbol-name backend))
+               ((stringp backend) backend)
+               (t ""))))
+    (capitalize (replace-regexp-in-string "[-_]+" " " text))))
+
+(defconst ai-code-session-dashboard--attention-labels
+  '((waiting . "needs input")
+    (done . "done unseen"))
+  "Status labels for sessions that need the user's attention.")
+
+(defun ai-code-session-dashboard--status-label (metadata)
+  "Return the Status column text for session METADATA.
+It uses the same states as the tab-bar badge."
+  (let ((status (plist-get metadata :status)))
+    (cond
+     ((equal status "stopped") "stopped")
+     ((alist-get (plist-get metadata :attention)
+                 ai-code-session-dashboard--attention-labels))
+     ((plist-get metadata :working) "working")
+     (status "idle")
+     (t ""))))
+
+(defun ai-code-session--format-age (seconds)
+  "Return SECONDS as a short age such as \"45s\", \"3m\", \"2h\" or \"1d\"."
+  (let ((seconds (max 0 (floor seconds))))
+    (cond ((< seconds 60) (format "%ds" seconds))
+          ((< seconds 3600) (format "%dm" (/ seconds 60)))
+          ((< seconds 86400) (format "%dh" (/ seconds 3600)))
+          (t (format "%dd" (/ seconds 86400))))))
+
+(defun ai-code-session-dashboard--since (metadata &optional now)
+  "Return how long the session in METADATA has been in its state, at NOW."
+  (let ((time (cond ((equal (plist-get metadata :status) "stopped") nil)
+                    ((plist-get metadata :attention)
+                     (plist-get metadata :attention-since))
+                    ((plist-get metadata :working)
+                     (plist-get metadata :working-since))
+                    (t (plist-get metadata :quiet-since)))))
+    (if time
+        (ai-code-session--format-age (- (or now (float-time)) time))
+      "")))
+
+(defun ai-code-session-dashboard--changes (metadata)
+  "Return the uncommitted change size recorded in METADATA."
+  (let ((files (or (plist-get metadata :dirty-count) 0))
+        (insertions (or (plist-get metadata :insertions) 0))
+        (deletions (or (plist-get metadata :deletions) 0)))
+    (cond
+     ((zerop files) "clean")
+     ((and (zerop insertions) (zerop deletions))
+      (format "%d file%s" files (if (= files 1) "" "s")))
+     (t (format "%d file%s +%d −%d" files (if (= files 1) "" "s")
+                insertions deletions)))))
+
+(defconst ai-code-session-dashboard--prompt-width 60
+  "Width of the last prompt summary in the dashboard.")
+
+(defconst ai-code-session-dashboard--prompt-preview-lines 20
+  "Most prompt lines shown in the dashboard tooltip.")
+
+(defun ai-code-session-dashboard--prompt-preview (prompt)
+  "Return the start of PROMPT for a tooltip, one short line per line."
+  (let* ((lines (split-string (string-trim prompt) "\n"))
+         (shown (seq-take lines ai-code-session-dashboard--prompt-preview-lines)))
+    (concat (mapconcat (lambda (line) (truncate-string-to-width line 120 nil nil "…"))
+                       shown "\n")
+            (if (> (length lines) (length shown)) "\n…" ""))))
+
+(defun ai-code-session-dashboard--prompt-cell (prompt)
+  "Return the dashboard cell for the last PROMPT, with the prompt as tooltip."
+  (if (or (not (stringp prompt)) (string-blank-p prompt))
+      ""
+    (propertize (truncate-string-to-width
+                 (ai-code-session--prompt-summary prompt)
+                 ai-code-session-dashboard--prompt-width nil nil "…")
+                'help-echo (ai-code-session-dashboard--prompt-preview prompt))))
+
+(defconst ai-code-session-dashboard--columns
+  [("Session" 10 t)
+   ("Repo" 18 t)
+   ("Task file" 24 t)
+   ("Backend" 14 t)
+   ("Label" 24 t)
+   ("Branch" 20 t)
+   ("Status" 12 t)
+   ("Since" 6 t)
+   ("Changes" 18 t)
+   ("Last prompt" 60 nil)]
+  "Full dashboard columns; the project scope selects from these columns.")
+
+(defvar-local ai-code-session-dashboard--scope 'global)
+(defvar-local ai-code-session-dashboard--context-data nil
+  "Plist with `:project' for filtering and `:workspace' for window selection.")
+
+(defun ai-code-session-dashboard--column-indices (scope)
+  "Return the ordered column indices for SCOPE."
+  (pcase scope
+    ('project '(0 3 4 5 2 6 7))
+    (_ (number-sequence 0 (1- (length ai-code-session-dashboard--columns))))))
+
+(defun ai-code-session-dashboard--select-columns (row scope)
+  "Select columns from ROW according to SCOPE."
+  (vconcat (mapcar (lambda (index) (aref row index))
+                   (ai-code-session-dashboard--column-indices scope))))
+
+(defun ai-code-session-dashboard--entry (session)
+  "Return the `tabulated-list-mode' entry for SESSION."
+  (let* ((metadata (ai-code-session-metadata session))
+         (branch (or (plist-get metadata :branch) ""))
+         (status (ai-code-session-dashboard--status-label metadata)))
+    (list (ai-code-session-id session)
+          (vector
+           (ai-code-session-id session)
+           (or (ai-code-session-dashboard--repo-name session) "")
+           (or (ai-code-session-dashboard--task-name session) "")
+           (ai-code-session-dashboard--backend-label
+            (ai-code-session-backend session))
+           (or (ai-code-session-label session) "")
+           branch
+           status
+           (ai-code-session-dashboard--since metadata)
+           (ai-code-session-dashboard--changes metadata)
+           (ai-code-session-dashboard--prompt-cell
+            (plist-get metadata :last-prompt))))))
+
+(defun ai-code-session-dashboard--matches-p (session scope context)
+  "Return whether SESSION belongs to SCOPE for CONTEXT."
+  (pcase scope
+    ('project
+     (when-let* ((project (plist-get context :project)))
+       (equal project
+              (ai-code-session--project-root (ai-code-session-repo-root session)))))
+    (_ t)))
+
+(defun ai-code-session-dashboard--entries (&optional lightweight)
+  "Return dashboard entries for the current scope.
+When LIGHTWEIGHT is non-nil, reuse cached Git metadata instead of running Git."
+  (let ((scope ai-code-session-dashboard--scope)
+        (context ai-code-session-dashboard--context-data)
+        (sessions (if lightweight
+                      (ai-code-session-list)
+                    (ai-code-session-refresh))))
+    (cl-loop for session in sessions
+             when (and (buffer-live-p (ai-code-session-buffer session))
+                       (ai-code-session-dashboard--matches-p
+                        session scope context))
+             collect (let ((entry (ai-code-session-dashboard--entry session)))
+                       (list (car entry)
+                             (ai-code-session-dashboard--select-columns
+                              (cadr entry) scope))))))
+
+(defun ai-code-session-dashboard--session-at-point ()
+  "Return the dashboard session at point."
+  (ai-code-session-get (tabulated-list-get-id)))
+
+(defun ai-code-session-dashboard--highlight-range ()
+  "Return the current session row range, or an empty range off entries."
+  (if (tabulated-list-get-id)
+      (cons (line-beginning-position) (line-beginning-position 2))
+    (cons (point) (point))))
+
+(defun ai-code-session-dashboard--sync-columns (&optional force)
+  "Sync `tabulated-list-format' for `ai-code-session-dashboard--scope'.
+When FORCE is nil, preserve custom column widths if column names match."
+  (let ((expected (ai-code-session-dashboard--select-columns
+                   ai-code-session-dashboard--columns
+                   ai-code-session-dashboard--scope)))
+    (when (or force
+              (not (equal (mapcar #'car (append tabulated-list-format nil))
+                          (mapcar #'car (append expected nil)))))
+      (setq tabulated-list-format expected)
+      (unless (assoc (car tabulated-list-sort-key)
+                     (append tabulated-list-format nil))
+        (setq tabulated-list-sort-key nil))
+      (setq-local header-line-format nil)
+      (tabulated-list-init-header))))
+
+(defun ai-code-session-dashboard-refresh (&optional lightweight)
+  "Refresh the AI session dashboard.
+When LIGHTWEIGHT is non-nil, redraw from in-memory session state without
+spawning Git subprocesses."
+  (interactive)
+  (let ((ai-code-session--in-refresh t))
+    (ai-code-session-dashboard--sync-columns)
+    (setq tabulated-list-entries
+          (ai-code-session-dashboard--entries lightweight))
+    (tabulated-list-print t)
+    (when (and (not (tabulated-list-get-id))
+               (save-excursion (forward-line 1) (tabulated-list-get-id)))
+      (forward-line 1))
+    (when hl-line-mode
+      (hl-line-highlight)))
+  (unless lightweight
+    (run-hook-with-args 'ai-code-session-changed-hook 'refreshed nil)))
+
+(declare-function ai-code-backends-infra--display-buffer-in-side-window
+                  "ai-code-backends-infra" (buffer))
+(declare-function ai-code-backends-infra--sync-terminal-dimensions
+                  "ai-code-backends-infra" (buffer window))
+(defvar ai-code-backends-infra--last-accessed-buffer)
+
+(defun ai-code-session-dashboard--visit-window (dashboard)
+  "Return the existing AI session window to reuse for DASHBOARD.
+Prefer its remembered agent window, then a visible session in scope."
+  (let ((anchor (and (window-live-p dashboard)
+                     (window-parameter dashboard
+                                       'ai-code-session-dashboard-anchor))))
+    (if (and (window-live-p anchor)
+             (eq (window-frame anchor) (selected-frame))
+             (ai-code-session-get (window-buffer anchor)))
+        anchor
+      (ai-code-session-dashboard--session-window
+       nil ai-code-session-dashboard--context-data))))
+
+(defun ai-code-session-dashboard--replace-session-window (window buffer)
+  "Display BUFFER in existing session WINDOW without changing its geometry."
+  (let ((dedicated (window-dedicated-p window)))
+    (unwind-protect
+        (progn
+          (set-window-dedicated-p window nil)
+          (set-window-buffer window buffer))
+      (set-window-dedicated-p window dedicated)))
+  (when (and (fboundp 'ai-code-backends-infra--sync-terminal-dimensions)
+             (when-let* ((process (get-buffer-process buffer)))
+               (process-live-p process)))
+    (ai-code-backends-infra--sync-terminal-dimensions buffer window))
+  window)
+
+(defun ai-code-session-dashboard--visit-existing-tab (buffer)
+  "Select an existing tab displaying BUFFER and return its window, or nil.
+Prefer the selected frame over other visible frames.  Never create a tab."
+  (when (bound-and-true-p tab-bar-mode)
+    (when-let* ((tab (or (tab-bar-get-buffer-tab buffer (selected-frame))
+                         (tab-bar-get-buffer-tab buffer 'visible))))
+      (let ((frame (alist-get 'frame tab))
+            (index (alist-get 'index tab)))
+        (when (and frame (not (eq frame (selected-frame))))
+          (select-frame-set-input-focus frame))
+        (when index
+          (tab-bar-select-tab (1+ index)))
+        (get-buffer-window buffer frame)))))
+
+(defun ai-code-session-dashboard--open-session-window (buffer)
+  "Display BUFFER in a side window without creating a `tab-bar' tab."
+  (if (fboundp 'ai-code-backends-infra--display-buffer-in-side-window)
+      (ai-code-backends-infra--display-buffer-in-side-window buffer)
+    (display-buffer buffer '((display-buffer-in-side-window)
+                             (side . right)
+                             (slot . 0)))))
+
+(defun ai-code-session-dashboard--task-editor-window ()
+  "Find a non-dedicated editor window without disturbing agent panels."
+  (let ((editors
+         (cl-loop for window in (window-list nil 'nomini)
+                  for buffer = (window-buffer window)
+                  when (and (not (window-dedicated-p window))
+                            (not (window-parameter window 'window-side))
+                            (not (ai-code-session-get buffer))
+                            (not (with-current-buffer buffer
+                                   (derived-mode-p 'ai-code-session-dashboard-mode))))
+                  collect window)))
+    (or (and (fboundp 'ai-code-backends-infra--source-task-file)
+             (cl-find-if (lambda (w)
+                           (ai-code-backends-infra--source-task-file (window-buffer w)))
+                         editors))
+        (car editors))))
+
+(defun ai-code-session-dashboard--show-task (task)
+  "Display associated TASK in an existing editor window, if possible.
+Do not split windows or create a missing task file."
+  (when task
+    (let ((buffer (find-buffer-visiting task)))
+      (unless (and buffer (get-buffer-window buffer))
+        (if-let* ((editor (ai-code-session-dashboard--task-editor-window)))
+            (if (or buffer (and (file-regular-p task) (file-readable-p task)))
+                (set-window-buffer editor (or buffer (find-file-noselect task)))
+              (message "Associated task file is unavailable: %s" task))
+          (message "No existing editor window for associated task: %s" task))))))
+
+(defconst ai-code-session-dashboard--display-action
+  '((display-buffer-reuse-window ai-code-session-dashboard--display-buffer)
+    (window-height . fit-window-to-buffer)
+    (preserve-size . (nil . t)))
+  "Show the dashboard in a full-width non-side bottom window.")
+
+(defun ai-code-session-visit (session &optional dashboard)
+  "Visit SESSION and its task, reusing the layout anchored by DASHBOARD.
+Return the selected session window."
+  (let ((buffer (ai-code-session-buffer session))
+        window)
+    (unless (buffer-live-p buffer)
+      (user-error "No live AI session on this line"))
+    (setq window
+          (or (get-buffer-window buffer)
+              (ai-code-session-dashboard--visit-existing-tab buffer)
+              (when-let* ((anchor (ai-code-session-dashboard--visit-window
+                                   dashboard)))
+                (ai-code-session-dashboard--replace-session-window
+                 anchor buffer))
+              (ai-code-session-dashboard--open-session-window buffer)))
+    (unless (window-live-p window)
+      (user-error "Cannot display AI session window"))
+    (when (boundp 'ai-code-backends-infra--last-accessed-buffer)
+      (setq ai-code-backends-infra--last-accessed-buffer buffer))
+    (select-window window)
+    (ai-code-session-dashboard--show-task (ai-code-session-task-file session))
+    window))
+
+(defun ai-code-session-dashboard-visit (&optional keep-panel)
+  "Visit the selected session and its associated task, preserving layout.
+Prefer a visible session in the current tab, then an existing session tab,
+then the current AI session window, and finally open a session side window
+without creating a full-screen tab.  When KEEP-PANEL is non-nil, keep
+focus in the session dashboard window."
+  (interactive)
+  (let* ((session (or (ai-code-session-dashboard--session-at-point)
+                      (user-error "No live AI session on this line")))
+         (session-id (ai-code-session-id session))
+         (dashboard-buffer (current-buffer))
+         (dashboard-pt (point))
+         (dashboard (get-buffer-window dashboard-buffer))
+         (dashboard-hscroll (and dashboard (window-hscroll dashboard)))
+         window)
+    (when hl-line-mode
+      (hl-line-highlight))
+    (setq window (ai-code-session-visit session dashboard))
+    (let ((panel (or (get-buffer-window dashboard-buffer)
+                     (get-buffer-window ai-code-session-dashboard-buffer-name)
+                     (and keep-panel
+                          dashboard
+                          (buffer-live-p dashboard-buffer)
+                          (with-current-buffer dashboard-buffer
+                            (derived-mode-p 'ai-code-session-dashboard-mode))
+                          (ignore-errors
+                            (display-buffer
+                             dashboard-buffer
+                             ai-code-session-dashboard--display-action))))))
+      (when (window-live-p panel)
+        (set-window-parameter panel 'ai-code-session-dashboard-anchor window)
+        (when keep-panel
+          (select-window panel)
+          (if (and (<= dashboard-pt (point-max))
+                   (equal (tabulated-list-get-id dashboard-pt) session-id))
+              (goto-char dashboard-pt)
+            (goto-char (point-min))
+            (while (and (not (eobp))
+                        (not (equal (tabulated-list-get-id) session-id)))
+              (forward-line 1)))
+          (when dashboard-hscroll
+            (set-window-hscroll panel dashboard-hscroll))
+          (when hl-line-mode
+            (hl-line-highlight)))))))
+
+(defun ai-code-session-dashboard--move-and-visit (direction)
+  "Move by DIRECTION lines and visit an adjacent session, keeping panel focus.
+Keep point unchanged at the list boundaries."
+  (let ((origin (point)))
+    (if (and (zerop (forward-line direction)) (tabulated-list-get-id))
+        (ai-code-session-dashboard-visit t)
+      (goto-char origin))))
+
+(defun ai-code-session-dashboard-visit-previous ()
+  "Move to and visit the previous session while keeping dashboard focus."
+  (interactive)
+  (ai-code-session-dashboard--move-and-visit -1))
+
+(defun ai-code-session-dashboard-visit-next ()
+  "Move to and visit the next session while keeping dashboard focus."
+  (interactive)
+  (ai-code-session-dashboard--move-and-visit 1))
+
+(defun ai-code-session-dashboard-mouse-visit (event)
+  "Visit the session at mouse EVENT, preserving header sort on double-click."
+  (interactive "e")
+  (mouse-set-point event)
+  (deactivate-mark)
+  (when (and (bound-and-true-p evil-local-mode)
+             (eq (bound-and-true-p evil-state) 'visual)
+             (fboundp 'evil-exit-visual-state))
+    (evil-exit-visual-state))
+  (when (derived-mode-p 'ai-code-session-dashboard-mode)
+    (cond
+     ((tabulated-list-get-id)
+      (ai-code-session-dashboard-visit))
+     ((eq (get-text-property (point) 'keymap) tabulated-list-sort-button-map)
+      (tabulated-list-col-sort event)))))
+
+(defun ai-code-session-dashboard-kill-session ()
+  "Kill the session on the current line, after confirmation when needed."
+  (interactive)
+  (let* ((session (or (ai-code-session-dashboard--session-at-point)
+                      (user-error "No AI session on this line")))
+         (buffer (ai-code-session-buffer session))
+         (process (and (buffer-live-p buffer) (get-buffer-process buffer))))
+    (when (and process
+               (process-live-p process)
+               (not (y-or-n-p (format "Kill AI session %s? "
+                                      (ai-code-session-id session)))))
+      (user-error "Session kill canceled"))
+    (when (and process (process-live-p process))
+      (delete-process process))
+    (let ((ai-code-session--in-refresh t))
+      (ai-code-session-unregister (ai-code-session-id session))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))
+    (ai-code-session-dashboard-refresh)))
+
+(defun ai-code-session-dashboard-open-diff ()
+  "Open Magit status for the repository on the current line."
+  (interactive)
+  (if-let* ((session (ai-code-session-dashboard--session-at-point))
+            (repo-root (ai-code-session-repo-root session)))
+      (magit-status-setup-buffer repo-root)
+    (user-error "No repository is associated with this session")))
+
+(defvar ai-code-session-dashboard-mode-map
+  (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map tabulated-list-mode-map)
+    (define-key map (kbd "Z") #'ai-code-cycle-session-dashboard)
+    (define-key map (kbd "q") #'ai-code-session-dashboard-quit)
+    (define-key map (kbd "RET") #'ai-code-session-dashboard-visit)
+    (define-key map (kbd "<S-up>") #'ai-code-session-dashboard-visit-previous)
+    (define-key map (kbd "<S-down>") #'ai-code-session-dashboard-visit-next)
+    (define-key map (kbd "<double-mouse-1>") #'ai-code-session-dashboard-mouse-visit)
+    (define-key map (kbd "r") #'ai-code-session-dashboard-refresh)
+    (define-key map (kbd "g") #'ai-code-session-dashboard-refresh)
+    (define-key map (kbd "k") #'ai-code-session-dashboard-kill-session)
+    (define-key map (kbd "D") #'ai-code-session-dashboard-open-diff)
+    map)
+  "Keymap used by `ai-code-session-dashboard-mode'.")
+
+;; Evil is optional.  Give dashboard commands precedence over Normal-state
+;; bindings without changing the state of other buffers.
+(with-eval-after-load 'evil
+  (dolist (key '("Z" "q" "RET" "r" "g" "k" "D" "<S-up>" "<S-down>" "<double-mouse-1>"))
+    (let ((binding (kbd key)))
+      (evil-define-key* 'normal ai-code-session-dashboard-mode-map
+                        binding
+                        (lookup-key ai-code-session-dashboard-mode-map binding)))))
+
+(defun ai-code-session-dashboard--format-line (cells &optional header)
+  "Format CELLS on one shared column grid for headers and data.
+HEADER indicates sortable column labels.  Use actual width after
+truncation, not the original width or the requested truncation width.
+Keep literal spaces for scrolling, with identical display alignment
+anchors for both header and rows to compensate for font glyph widths."
+  (let ((offset (max 0 tabulated-list-padding))
+        (parts (list (make-string (max 0 tabulated-list-padding) ?\s))))
+    (dotimes (i (length tabulated-list-format))
+      (let* ((column (aref tabulated-list-format i))
+             (name (car column))
+             (width (cadr column))
+             (raw (aref cells i))
+             (tooltip (and (not header) (> (length raw) 0)
+                           (get-text-property 0 'help-echo raw)))
+             (text (replace-regexp-in-string
+                    "[[:cntrl:]]" " " (substring-no-properties raw)))
+             (sort-mark (and header (equal name (car tabulated-list-sort-key))
+                             (if (cdr tabulated-list-sort-key) " v" " ^")))
+             (label (truncate-string-to-width
+                     (concat text sort-mark) width nil nil "..."))
+             (pad (+ (max 0 (- width (string-width label)))
+                     (or (plist-get (nthcdr 3 column) :pad-right) 1))))
+        (add-text-properties
+         0 (length label)
+         (append (list 'tabulated-list-column-name name)
+                 (cond
+                  ((and header (nth 2 column))
+                   (list 'help-echo "Click to sort by column"
+                         'mouse-face 'header-line-highlight
+                         'keymap tabulated-list-sort-button-map))
+                  ((not header)
+                   (list 'help-echo (or tooltip (concat name ": " raw))))))
+         label)
+        (push label parts)
+        (unless (= i (1- (length tabulated-list-format)))
+          (cl-incf offset (+ width (or (plist-get (nthcdr 3 column) :pad-right) 1)))
+          (push (propertize (make-string pad ?\s)
+                            'tabulated-list-column-name name
+                            'display (list 'space :align-to (cons offset 'width)))
+                parts))))
+    (apply #'concat (nreverse parts))))
+
+(defun ai-code-session-dashboard--print-fake-header (original &rest args)
+  "Render dashboard column names with the same formatter as rows.
+Let ORIGINAL, called with ARGS, insert the header and retain the normal
+Tabulated List overlay and sorting behavior.  Leave all other modes
+unchanged."
+  (if (derived-mode-p 'ai-code-session-dashboard-mode)
+      (let ((tabulated-list--header-string
+             (ai-code-session-dashboard--format-line
+              (vconcat (mapcar #'car tabulated-list-format)) t)))
+        (apply original args))
+    (apply original args)))
+
+(advice-add 'tabulated-list-print-fake-header :around
+            #'ai-code-session-dashboard--print-fake-header)
+
+(defun ai-code-session-dashboard--print-entry (id columns)
+  "Print ID and COLUMNS using the same column grid as the header."
+  (let ((start (point))
+        (inhibit-read-only t))
+    (insert (ai-code-session-dashboard--format-line columns) "\n")
+    (add-text-properties start (point)
+                         (list 'tabulated-list-id id
+                               'tabulated-list-entry columns))))
+
+(define-derived-mode ai-code-session-dashboard-mode tabulated-list-mode "AI Sessions"
+  "Major mode for the AI session dashboard."
+  (setq tabulated-list-format ai-code-session-dashboard--columns)
+  (setq tabulated-list-padding 2)
+  ;; Use the built-in in-buffer header so it scrolls horizontally with rows.
+  (setq-local tabulated-list-use-header-line nil)
+  (setq-local truncate-lines t)
+  (setq-local header-line-format nil)
+  (setq-local tabulated-list-printer #'ai-code-session-dashboard--print-entry)
+  ;; Headers and rows share a monospaced grid even under variable-pitch themes.
+  (setq-local display-line-numbers nil)
+  (setq-local bidi-paragraph-direction 'left-to-right)
+  (face-remap-add-relative 'default 'fixed-pitch)
+  (face-remap-add-relative 'tabulated-list-fake-header
+                           '(:weight normal :slant normal) 'fixed-pitch)
+  ;; Keep shortcut hints visible at the bottom of the dashboard window.
+  (setq-local mode-line-format
+              (list " " (propertize ai-code-session-dashboard-shortcuts-hint
+                                    'face 'mode-line)))
+  (setq-local hl-line-range-function #'ai-code-session-dashboard--highlight-range)
+  (setq-local hl-line-sticky-flag t)
+  (hl-line-mode 1)
+  (add-hook 'tabulated-list-revert-hook #'ai-code-session-dashboard-refresh nil t)
+  (tabulated-list-init-header))
+
+(defun ai-code-session-dashboard--transient-bottom-window ()
+  "Return the active Transient window if it occupies a bottom slot here."
+  (when (and (boundp 'transient--window)
+             (window-live-p transient--window)
+             (eq (window-frame transient--window) (selected-frame))
+             (eq (window-parameter transient--window 'window-side) 'bottom))
+    transient--window))
+
+(defun ai-code-session-dashboard--split-target (&optional bottom-side)
+  "Return the window to split below for the dashboard.
+When BOTTOM-SIDE is a bottom side window, return the window directly
+above the bottom side-window container so the dashboard stacks above
+BOTTOM-SIDE instead of sharing a horizontal bottom row with it."
+  (if (window-live-p bottom-side)
+      (let ((bottom-root bottom-side))
+        (while (and (window-parent bottom-root)
+                    (window-combined-p bottom-root t))
+          (setq bottom-root (window-parent bottom-root)))
+        (or (window-prev-sibling bottom-root)
+            (frame-root-window)))
+    (frame-root-window)))
+
+(defun ai-code-session-dashboard--fit-panel (panel)
+  "Fit PANEL height to its contents and preserve it across Transient display."
+  (when (window-live-p panel)
+    (ignore-errors
+      (fit-window-to-buffer panel 8 3)
+      (window-preserve-size panel nil t))))
+
+(defun ai-code-session-dashboard--split-bottom (buffer &optional bottom-side)
+  "Split below the frame root or above BOTTOM-SIDE to show BUFFER."
+  (let* ((target (ai-code-session-dashboard--split-target bottom-side))
+         (available (window-total-height target))
+         (desired (min 5 (max window-min-height (/ available 3))))
+         (size (or (and (>= (- available desired) window-min-height)
+                        (- desired))
+                   (user-error "Cannot open dashboard in the current bottom layout")))
+         ;; Bind `ignore-window-parameters' so Emacs 30+ splits `frame-root-window'
+         ;; full-width rather than redirecting to `window-main-window' (Bug#73627).
+         (panel (condition-case nil
+                    (let ((ignore-window-parameters t))
+                      (split-window target size 'below))
+                  (error
+                   (user-error "Cannot open dashboard in the current bottom layout")))))
+    (set-window-buffer panel buffer)
+    (set-window-dedicated-p panel t)
+    (set-window-parameter panel 'ai-code-session-dashboard-panel t)
+    (ai-code-session-dashboard--fit-panel panel)
+    panel))
+
+(defun ai-code-session-dashboard--display-buffer (buffer _alist)
+  "Display BUFFER in a full-width non-side bottom window.
+Stack above an active bottom Transient menu or bottom AI session side
+window so both stay full-width, and never overwrite an unrelated bottom
+side window."
+  (let* ((menu (ai-code-session-dashboard--transient-bottom-window))
+         (bottom (cl-remove-if-not
+                  (lambda (w) (eq (window-parameter w 'window-side) 'bottom))
+                  (window-list nil 'nomini))))
+    (when (cl-some (lambda (w)
+                     (not (or (eq w menu)
+                              (ai-code-session-get (window-buffer w)))))
+                   bottom)
+      (user-error "Close the existing bottom side window before opening the dashboard"))
+    (ai-code-session-dashboard--split-bottom buffer (car bottom))))
+
+(defun ai-code-session-dashboard--after-transient ()
+  "Restore compact dashboard height after the Transient menu closes."
+  (when-let* ((panel (get-buffer-window ai-code-session-dashboard-buffer-name)))
+    (when (window-parameter panel 'ai-code-session-dashboard-panel)
+      (ai-code-session-dashboard--fit-panel panel))))
+
+(with-eval-after-load 'transient
+  (add-hook 'transient-post-exit-hook
+            #'ai-code-session-dashboard--after-transient))
+
+(defun ai-code-session-dashboard--context (buffer)
+  "Return scope context plist for BUFFER."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (let* ((session (ai-code-session-get buffer))
+             (workspace
+              (or (and session (ai-code-session-repo-root session))
+                  (and (fboundp 'ai-code--session-project-root)
+                       (ai-code-session--normalize-directory
+                        (ai-code--session-project-root t)))))
+             (project (and workspace (ai-code-session--project-root workspace))))
+        (list :project project :workspace workspace)))))
+
+(defun ai-code-session-dashboard--available-scopes (context)
+  "Return available visible scopes for CONTEXT in cycle order."
+  (if (plist-get context :project) '(project global) '(global)))
+
+(defun ai-code-session-dashboard--next-scope (scope context &optional visible-only)
+  "Return the scope after SCOPE for CONTEXT.
+Cycle order: `project', `global', then `hidden'.
+When VISIBLE-ONLY is non-nil, wrap `global' to the first available scope."
+  (let* ((scopes (ai-code-session-dashboard--available-scopes context))
+         (tail (cdr (memq scope scopes))))
+    (cond
+     (tail (car tail))
+     ((eq scope 'global) (if visible-only (car scopes) 'hidden))
+     (t (car scopes)))))
+
+(defun ai-code-session-dashboard--refresh-visible (&optional lightweight)
+  "Refresh any visible session dashboard windows.
+When LIGHTWEIGHT is non-nil, skip Git queries and keep window height fixed."
+  (when-let* (((not ai-code-session--in-refresh))
+              (buffer (get-buffer ai-code-session-dashboard-buffer-name))
+              (windows (get-buffer-window-list buffer nil t)))
+    (when (with-current-buffer buffer
+            (derived-mode-p 'ai-code-session-dashboard-mode))
+      (let ((hscrolls (mapcar (lambda (w) (cons w (window-hscroll w))) windows)))
+        (with-selected-window (car windows)
+          (ai-code-session-dashboard-refresh lightweight))
+        (dolist (pair hscrolls)
+          (when (window-live-p (car pair))
+            (set-window-hscroll (car pair) (cdr pair))))
+        (unless lightweight
+          (dolist (window windows)
+            (when (window-parameter window 'ai-code-session-dashboard-panel)
+              (ai-code-session-dashboard--fit-panel window))))))))
+
+(defun ai-code-session-dashboard--scope-label (scope context)
+  "Return the mode-line scope label for SCOPE and CONTEXT."
+  (if (eq scope 'project)
+      (concat "Project: " (abbreviate-file-name (plist-get context :project)))
+    "All projects"))
+
+(defun ai-code-session-dashboard--set-scope (scope context)
+  "Render the dashboard for SCOPE and CONTEXT."
+  (setq ai-code-session-dashboard--scope scope
+        ai-code-session-dashboard--context-data context)
+  (ai-code-session-dashboard--sync-columns t)
+  (setq-local mode-line-buffer-identification
+              (list (format " Sessions [%s] "
+                            (ai-code-session-dashboard--scope-label scope context))))
+  (setq-local mode-line-format
+              (list mode-line-buffer-identification
+                    ai-code-session-dashboard-shortcuts-hint))
+  (ai-code-session-dashboard-refresh))
+
+(defun ai-code-session-dashboard-description ()
+  "Return a Transient description reflecting the visible dashboard scope."
+  (let* ((buffer (get-buffer ai-code-session-dashboard-buffer-name))
+         (window (and buffer (get-buffer-window buffer))))
+    (format "Session dashboard [%s]"
+            (if window
+                (pcase (buffer-local-value
+                        'ai-code-session-dashboard--scope buffer)
+                  ('global "All")
+                  (scope (capitalize (symbol-name scope))))
+              "Hidden"))))
+
+(defun ai-code-session-dashboard--session-window (source context)
+  "Find a visible AI session window on this frame for SOURCE and CONTEXT.
+Prefer SOURCE itself, then the same worktree, then the same repo."
+  (let ((workspace (plist-get context :workspace))
+        (project (plist-get context :project))
+        (windows (cl-remove-if-not
+                  (lambda (window)
+                    (ai-code-session-get (window-buffer window)))
+                  (window-list nil 'nomini))))
+    (or (cl-find-if (lambda (window)
+                      (eq source (window-buffer window)))
+                    windows)
+        (and workspace
+             (cl-find-if (lambda (window)
+                           (equal workspace
+                                  (ai-code-session-repo-root
+                                   (ai-code-session-get (window-buffer window)))))
+                         windows))
+        (and project
+             (cl-find-if (lambda (window)
+                           (equal project
+                                  (ai-code-session--project-root
+                                   (ai-code-session-repo-root
+                                    (ai-code-session-get (window-buffer window))))))
+                         windows))
+        (car windows))))
+
+(defun ai-code-session-dashboard-quit ()
+  "Close the selected dashboard window."
+  (interactive)
+  (ai-code-session-dashboard--hide (selected-window)))
+
+(defun ai-code-session-dashboard--hide (window)
+  "Hide dashboard WINDOW without closing its AI session."
+  (if (window-parameter window 'ai-code-session-dashboard-panel)
+      (delete-window window)
+    (quit-window nil window)))
+
+;;;###autoload
+(defun ai-code-session-dashboard ()
+  "Toggle the AI session dashboard at the bottom of the frame."
+  (interactive)
+  (let ((buffer (get-buffer-create ai-code-session-dashboard-buffer-name)))
+    (if-let* ((window (get-buffer-window buffer)))
+        (ai-code-session-dashboard--hide window)
+      (let* ((source (current-buffer))
+             (context (ai-code-session-dashboard--context source))
+             (anchor (ai-code-session-dashboard--session-window source context)))
+        (with-current-buffer buffer
+          (ai-code-session-dashboard-mode)
+          (ai-code-session-dashboard--set-scope 'global context))
+        (pop-to-buffer buffer ai-code-session-dashboard--display-action)
+        (when-let* ((panel (get-buffer-window buffer)))
+          (when anchor
+            (set-window-parameter panel 'ai-code-session-dashboard-anchor anchor)))))))
+
+;;;###autoload
+(defun ai-code-cycle-session-dashboard ()
+  "Cycle the bottom session dashboard: project, all, hidden.
+Skip unavailable scopes.  Inside the dashboard, cycle only visible scopes;
+use q to close it.  Keep focus in the original window, including when
+invoked as a non-exiting Transient suffix."
+  (interactive)
+  (let* ((buffer (get-buffer-create ai-code-session-dashboard-buffer-name))
+         (window (get-buffer-window buffer))
+         (in-dashboard (eq (current-buffer) buffer))
+         (source (cond
+                  (in-dashboard buffer)
+                  ((and (bound-and-true-p transient-current-prefix)
+                        (boundp 'transient--original-buffer)
+                        (buffer-live-p transient--original-buffer))
+                   transient--original-buffer)
+                  (t (current-buffer))))
+         (saved (buffer-local-value 'ai-code-session-dashboard--context-data buffer))
+         (old-scope (and window
+                         (buffer-local-value 'ai-code-session-dashboard--scope buffer)))
+         (context (if in-dashboard
+                      (or (and (plist-get saved :project) saved)
+                          (when-let* ((anchor (ai-code-session-dashboard--visit-window window)))
+                            (ai-code-session-dashboard--context (window-buffer anchor))))
+                    (ai-code-session-dashboard--context source)))
+         (same-context
+          (or in-dashboard
+              (equal (plist-get context :project) (plist-get saved :project))))
+         (next (ai-code-session-dashboard--next-scope
+                (if (and window same-context) old-scope 'hidden)
+                context in-dashboard)))
+    (if (eq next 'hidden)
+        (ai-code-session-dashboard--hide window)
+      (let ((active (unless in-dashboard
+                      (ai-code-session-dashboard--session-window source context))))
+        (cl-flet ((apply-scope ()
+                    (unless (derived-mode-p 'ai-code-session-dashboard-mode)
+                      (ai-code-session-dashboard-mode))
+                    (ai-code-session-dashboard--set-scope next context)))
+          (if (window-live-p window)
+              (with-selected-window window (apply-scope))
+            (with-current-buffer buffer (apply-scope))))
+        (save-selected-window
+          (let ((panel (or window
+                           (display-buffer buffer
+                                           ai-code-session-dashboard--display-action))))
+            (when active
+              (set-window-parameter panel 'ai-code-session-dashboard-anchor active))
+            (set-window-hscroll panel 0)
+            (ai-code-session-dashboard--fit-panel panel)))))))
+
+
+(defun ai-code-session-dashboard--on-change (event data)
+  "Update visible rows for registry EVENT with DATA."
+  (pcase event
+    ((or 'registered 'removed) (ai-code-session-dashboard--refresh-visible))
+    ('metadata
+     (when (cl-some (lambda (key) (plist-member data key))
+                    '(:label :last-prompt :attention :working :status :branch))
+       (ai-code-session-dashboard--refresh-visible t)))))
+
+(add-hook 'ai-code-session-changed-hook #'ai-code-session-dashboard--on-change)
+
+(provide 'ai-code-session-dashboard)
+;;; ai-code-session-dashboard.el ends here
