@@ -318,7 +318,7 @@
                 'ai-code-context-action))
     (should task-suffix)
     (should (eq (plist-get (cdr task-suffix) :command)
-                'ai-code-create-or-open-task-file))))
+                'ai-code-task-file-action))))
 
 (ert-deftest test-ai-code--menu-actions-with-context-opens-insert-menu ()
   "Test that the actions menu opens the independent Insert menu."
@@ -572,6 +572,8 @@
 
 (ert-deftest ai-code-test-menu-other-tools-removes-merged-task-entries ()
   "Test that task actions merged into \"Task file action\" lost their own keys."
+  (should-error (transient-get-suffix 'ai-code--menu-other-tools "K")
+                :type 'error)
   (should-error (transient-get-suffix 'ai-code--menu-other-tools "V")
                 :type 'error)
   (should-error (transient-get-suffix 'ai-code--menu-other-tools "H")
@@ -579,7 +581,8 @@
 
 (ert-deftest ai-code-test-task-file-action-dispatches-each-choice ()
   "Test that every task file action choice runs its command interactively."
-  (dolist (case '(("Resume task briefing" . ai-code-task-resume)
+  (dolist (case '(("Create/Open task file" . ai-code-create-or-open-task-file)
+                  ("Resume task briefing" . ai-code-task-resume)
                   ("Grow next step" . ai-code-grow-next-step)
                   ("Design" . ai-code-design-solution)
                   ("Implement the design" . ai-code-implement-design)
@@ -590,6 +593,9 @@
     (let (called)
       (cl-letf (((symbol-function 'completing-read)
                  (lambda (&rest _args) (car case)))
+                ((symbol-function 'ai-code-create-or-open-task-file)
+                 (lambda () (interactive)
+                   (setq called 'ai-code-create-or-open-task-file)))
                 ((symbol-function 'ai-code-task-resume)
                  (lambda () (interactive) (setq called 'ai-code-task-resume)))
                 ((symbol-function 'ai-code-grow-next-step)
@@ -641,24 +647,30 @@
         (ai-code-task-file-action)))
     (should (equal received '(4)))))
 
-(ert-deftest ai-code-test-task-file-action-defaults-to-resume ()
-  "Test that the choice requires a match and defaults to task resumption."
-  (let (require-match default)
+(ert-deftest ai-code-test-task-file-action-defaults-to-create-or-open ()
+  "Require a match, preserve choice order, and default to creating/opening."
+  (let (require-match default items sort-fn)
     (cl-letf (((symbol-function 'completing-read)
-               (lambda (_prompt _collection &optional _predicate match
+               (lambda (_prompt collection &optional _predicate match
                                 _initial _history def &rest _)
-                 (setq require-match match
-                       default def)
-                 "Resume task briefing"))
-              ((symbol-function 'ai-code-task-resume)
+                 (let ((metadata (completion-metadata "" collection nil)))
+                   (setq require-match match
+                         default def
+                         items (all-completions "" collection)
+                         sort-fn (completion-metadata-get
+                                  metadata 'display-sort-function)))
+                 "Create/Open task file"))
+              ((symbol-function 'ai-code-create-or-open-task-file)
                (lambda () (interactive))))
       (ai-code-task-file-action))
     (should (eq require-match t))
-    (should (equal default "Resume task briefing"))))
+    (should (eq sort-fn #'identity))
+    (should (equal (car items) "Create/Open task file"))
+    (should (equal default "Create/Open task file"))))
 
 (ert-deftest test-task--resume-menu-entry ()
-  "Expose the merged task file action next to task creation in both layouts."
-  (let ((entry (transient-get-suffix 'ai-code--menu-other-tools "K")))
+  "Expose the merged task file action on k in both layouts."
+  (let ((entry (transient-get-suffix 'ai-code--menu-other-tools "k")))
     (should entry)
     (should (eq (plist-get (cdr entry) :command) 'ai-code-task-file-action))
     (should (equal (plist-get (cdr entry) :description) "Task file action"))))
@@ -959,13 +971,13 @@
                    "Create file or dir with AI"))))
 
 (ert-deftest ai-code-test-menu-other-tools-binds-k-to-task-file ()
-  "Test that Other Tools exposes task files on k."
+  "Test that Other Tools exposes merged task file actions on k."
   (let ((suffix (transient-get-suffix 'ai-code--menu-other-tools "k")))
     (should suffix)
     (should (eq (plist-get (cdr suffix) :command)
-                'ai-code-create-or-open-task-file))
+                'ai-code-task-file-action))
     (should (equal (plist-get (cdr suffix) :description)
-                   "Create/Open task file"))))
+                   "Task file action"))))
 
 (ert-deftest ai-code-test-menu-other-tools-binds-slash-to-note-search ()
   "Test that Other Tools exposes AI note search on /."

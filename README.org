@@ -327,7 +327,7 @@ Press =C-c a= to open the transient menu. The keys below follow that prefix.
 | Review annotations, refactor, or start TDD | =m=, =r=, =t= |
 | Build, test, diagnose, or investigate an exception | =b=, =e= |
 | Review a branch or PR, derive project docs, or debug Emacs | =v=, =d=, =j= |
-| Open an Org task, choose a task action, or open prompt history | =k=, =K=, =p= |
+| Open an Org task, choose a task action, or open prompt history | =k=, =p= |
 | Take notes, search notes, or dictate a prompt | =n=, =/=, =:= |
 
 *** Context and prompts
@@ -371,13 +371,14 @@ screenshots, and notifications.
 :CUSTOM_ID: org-tasks
 :END:
 
-Use =C-c a k= (=ai-code-create-or-open-task-file=) to create or open a task file under =.ai.code.files/=.
-Record the original request, links, and acceptance criteria. A task associated with a worktree uses that
-checkout even if the file lives in the main repo. Use =C-c a n= to capture session notes and =C-c a /= to
-search them.
+Use =C-c a k= (=ai-code-task-file-action=) and select =Create/Open task file= to create or open a task
+file under =.ai.code.files/=. Record the original request, links, and acceptance criteria. A task associated
+with a worktree uses that checkout even if the file lives in the main repo. Use =C-c a n= to capture session
+notes and =C-c a /= to search them.
 
-| Choose under =C-c a K= | When to use it |
+| Choose under =C-c a k= | When to use it |
 |------------------------+----------------|
+| Create/Open task file | Create or open an Org task file under =.ai.code.files/=. |
 | Resume task briefing | Return after a break and identify the next action. |
 | Verify branch / PR vs requirements | Check implementation against original sources. |
 | Grow next step | Discuss a small, testable increment before optionally writing a child TODO. |
@@ -418,10 +419,10 @@ Use one Org task to keep the bug report, test results, and review from the scree
 1. Press =C-c a k= and record the expected behavior. Zero disables retries, an omitted value uses the default, and a positive limit stays unchanged.
 2. In the implementation buffer, select the function and use =C-c a t= to request a failing regression test. Confirm that it fails for the right reason.
 3. Ask for the fix. Run the test again, inspect the diff, and check the other two cases.
-4. Return to the task, press =C-c a K=, and choose =Verify branch / PR vs requirements=. Choose a reviewer if prompted. Compare its findings with the actual test output.
+4. Return to the task, press =C-c a k=, and choose =Verify branch / PR vs requirements=. Choose a reviewer if prompted. Compare its findings with the actual test output.
 
 For an independent review of an agent's findings, save the Org section and select
-=Verify with a different agent= under =C-c a K=. Choose the reviewer explicitly.
+=Verify with a different agent= under =C-c a k=. Choose the reviewer explicitly.
 Use =C-c a v= to review a PR, prepare one for the current branch, or verify deployment.
 See [[file:./docs/verification.org][testing and review]] for review scope, evidence, and code-state checks.
 

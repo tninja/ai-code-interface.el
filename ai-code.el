@@ -349,7 +349,8 @@ which of the two commands to run."
     (ai-code-session-checkpoint))))
 
 (defconst ai-code--task-file-action-choices
-  '(("Resume task briefing" . ai-code-task-resume)
+  '(("Create/Open task file" . ai-code-create-or-open-task-file)
+    ("Resume task briefing" . ai-code-task-resume)
     ("Verify branch / PR vs requirements" . ai-code-verify-current-work)
     ("Grow next step" . ai-code-grow-next-step)
     ("Design" . ai-code-design-solution)
@@ -367,9 +368,10 @@ which of the two commands to run."
   "Choose a task file action and run it interactively.
 The selected command keeps its own prefix argument and region handling."
   (interactive)
-  (let* ((default-choice (caar ai-code--task-file-action-choices))
+  (let* ((labels (mapcar #'car ai-code--task-file-action-choices))
+         (default-choice (car labels))
          (choice (completing-read "Task file action: "
-                                  (mapcar #'car ai-code--task-file-action-choices)
+                                  (ai-code--backend-completion-table labels)
                                   nil t nil nil default-choice))
          (command (alist-get choice ai-code--task-file-action-choices
                              nil nil #'string=)))
@@ -879,9 +881,7 @@ directly modify agent configurations."
 
 (transient-define-group ai-code--menu-other-tools
   (ai-code--infix-toggle-auto-follow-up)
-  ("k" "Create/Open task file" ai-code-create-or-open-task-file)
-  ;; DONE: merge ai-code-task-resume, ai-code-verify-current-work, ai-code-agent-handoff-or-checkpoint, ai-code-grow-next-step into one menu item: eg. task file action, and use completing-read to let user choose which one to run.
-  ("K" "Task file action" ai-code-task-file-action)
+  ("k" "Task file action" ai-code-task-file-action)
   ("f" "Frame / tab-bar actions" ai-code-frame-tab-action)
   ("/" "Search notes with AI" ai-code-search-notes-with-ai)
   ("n" "Take notes from AI session" ai-code-take-notes)

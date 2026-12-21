@@ -3,7 +3,7 @@
 [[file:../README.org][AI Code Interface]]
 
 Use =C-c a t= for test-driven development, =C-c a b= for a specific check,
-and =C-c a v= for pull requests. Use =C-c a K= from an [[file:./tasks.org][Org task]] when you
+and =C-c a v= for pull requests. Use =C-c a k= from an [[file:./tasks.org][Org task]] when you
 have requirements or another agent's results to verify.
 
 ** Test and refactor
@@ -22,7 +22,7 @@ have requirements or another agent's results to verify.
 ** Verify a branch or PR against requirements
 
 Select the requirement or place point in the relevant Org subtree, including
-a completed one. Press =C-c a K= and choose =Verify branch / PR vs requirements=
+a completed one. Press =C-c a k= and choose =Verify branch / PR vs requirements=
 (=ai-code-verify-current-work=). Verify uses selected text first. Without a
 selection, [[file:tasks.org::*Choose Org Context][choose the Org context]] from the enclosing section, an ancestor,
 or the whole file. Choose =None (no context)= to supply a problem statement
@@ -85,7 +85,7 @@ Local HEAD alone cannot establish which revision the PR contains.
 ** Verify with a different agent
 
 Start an independent session and save the Org file. Place point inside the
-section to review. Choose =Verify with a different agent= under =C-c a K=,
+section to review. Choose =Verify with a different agent= under =C-c a k=,
 edit the prompt in Compose, and select the reviewer. Choose a different
 session yourself because AI Code cannot infer who wrote the section.
 
