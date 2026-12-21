@@ -239,7 +239,9 @@ tells the AI backend to read the bundled grilling harness before acting."
     ai-code-ask-question
     ai-code-implement-todo
     ai-code-send-command
-    ai-code-refactor-book-method)
+    ai-code-refactor-book-method
+    ai-code-design-solution
+    ai-code-implement-design)
   "Interactive commands that offer the grill-me harness.")
 
 (defconst ai-code--grill-me-workflows
@@ -300,7 +302,7 @@ tells the AI backend to read the bundled grilling harness before acting."
 
 (ai-code--install-grill-me-command-advice)
 
-(dolist (feature '(ai-code-change ai-code-discussion ai-code))
+(dolist (feature '(ai-code-change ai-code-discussion ai-code-design ai-code))
   (with-eval-after-load feature
     (ai-code--install-grill-me-command-advice)))
 

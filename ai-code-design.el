@@ -85,11 +85,13 @@ do not change code.  The existing optional Org summary flow can save
 an agreed design after explicit approval during the conversation."
   (interactive)
   (let* ((ai-code--org-summary-anchor nil)
+         (ai-code--prompt-origin-command 'ai-code-design-solution)
          (result (ai-code-design--read-context
                   "Design goal: " "Select a task or region, or provide a design goal"))
          (goal (car result))
          (omit-repo-context (cdr result)))
-    (ai-code-with-prompt-policy (:org-summary t)
+    (ai-code-with-prompt-policy (:org-summary t
+                                 :allow-providers '(ai-code--grill-me-suffix-provider))
       (ai-code--confirm-and-send
        "Edit design discussion prompt"
        (ai-code-design--prompt goal omit-repo-context)
@@ -103,6 +105,7 @@ Without either, ask for the design or a reference to it.  Edit the full
 implementation prompt in Compose before sending it."
   (interactive)
   (let* ((ai-code--org-summary-anchor nil)
+         (ai-code--prompt-origin-command 'ai-code-implement-design)
          (result (ai-code-design--read-context
                   "Approved design or link: "
                   "Select a design or task, or provide the approved design or a link"))
