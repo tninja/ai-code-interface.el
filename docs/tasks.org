@@ -26,6 +26,22 @@ included in the prompt. =None (no context)= lets you enter the request
 without attaching Org text or other automatic editor context. You can
 separately opt in to appending a result summary under an Org heading.
 
+** Discuss and implement a design
+
+1. Put point in an Org task section or select the requirements, then choose
+   =Design= under =C-c a K=. Review the context in =*AI Compose*= and send
+   it to discuss a small solution and its trade-offs. Outside an Org section
+   or selection, enter a design goal.
+2. Once you agree on a design, you can approve an Org summary under the task
+   or ask for a separate Org document linked from the task. The Design action
+   instructs the agent to leave source code and TODO states unchanged.
+3. From the task, the design section, or a selection containing the decision,
+   choose =Implement the design= under =C-c a K=. Without task context, you
+   can enter an approved design or its link. Review the implementation prompt
+   in =*AI Compose*=. It asks the agent to read the agreed design and original
+   requirements, make the changes, and report the checks it ran. If the
+   decision is missing or ambiguous, the agent is asked to clarify before editing.
+
 ** Portable Agent Handoff via Task Files
 
 Choose =Handoff / checkpoint= under =C-c a K= (=ai-code-agent-handoff-or-checkpoint=).
