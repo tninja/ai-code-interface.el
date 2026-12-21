@@ -250,6 +250,28 @@ the platform makes the literal path a symlink, such as /tmp on macOS."
       (plist-get result :argv)
       '("claude" "--model" "model with spaces")))))
 
+(ert-deftest test-ai-code-backends-infra--accept-prompted-switches ()
+  "Accepting the argument prompt should keep the configured argument list."
+  (let ((switches '("run" "--config-file" "/my tools/a&b.yml" "--restore")))
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (_prompt initial &rest _) initial)))
+      (let ((result (ai-code-backends-infra--resolve-start-command
+                     "rovo" switches '(4) "Rovo")))
+        (should (equal (plist-get result :argv) (cons "rovo" switches)))))))
+
+(ert-deftest test-ai-code-backends-infra--edit-prompted-switches ()
+  "Appending a quoted option should keep the original path together."
+  (dolist (path '("/my tools/config.yml" "/tools/a&b.yml"
+                  "/dev's tools/config.yml" "C:\\my tools\\rovo.yml"))
+    (let ((switches (list "run" "--config-file" path)))
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (_prompt initial &rest _)
+                   (concat initial " --model \"some model\""))))
+        (let ((result (ai-code-backends-infra--resolve-start-command
+                       "rovo" switches '(4) "Rovo")))
+          (should (equal (plist-get result :args)
+                         (append switches '("--model" "some model")))))))))
+
 (ert-deftest test-ai-code-backends-infra--resume-double-dash-prefills-uuid ()
   "A selected UUID should make `--resume' prompt with that id appended."
   (let ((uuid test-ai-code-backends-infra-valid-uuid)
