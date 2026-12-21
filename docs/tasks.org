@@ -2,15 +2,15 @@
 
 [[file:../README.org][AI Code Interface]]
 
-Use =C-c a k= to create or open a task file (=ai-code-create-or-open-task-file=).
+Use =C-c a k= (=ai-code-task-file-action=) and choose =Create/Open task file= (=ai-code-create-or-open-task-file=) to create or open a task file.
 New files default to =.ai.code.files/= and include the date, branch, backend,
 and headings for Task Description, Investigation, and Code Change.
 Save the original request, links, and expected behavior here so another
 session can check its work against them.
 
-- *Grow Next Step*: In an Org task headline, use =C-c a K= and choose =Grow next step= to discuss one independently useful, verifiable increment before optionally writing a child TODO. Inspiration: Steve Freeman and Nat Pryce, [[https://growing-object-oriented-software.com/][Growing Object-Oriented Software, Guided by Tests]]. The one-step discussion and value-first task workflow are this project's adaptation, not a reproduction of the book's full process.
+- *Grow Next Step*: In an Org task headline, use =C-c a k= and choose =Grow next step= to discuss one independently useful, verifiable increment before optionally writing a child TODO. Inspiration: Steve Freeman and Nat Pryce, [[https://growing-object-oriented-software.com/][Growing Object-Oriented Software, Guided by Tests]]. The one-step discussion and value-first task workflow are this project's adaptation, not a reproduction of the book's full process.
 
-From the task, use =C-c a K= for [[file:./verification.org][branch, PR or independent verification]].
+From the task, use =C-c a k= for [[file:./verification.org][branch, PR or independent verification]].
 Use [[file:./sessions.org][the dashboard]] to see which sessions are associated with the task.
 
 ** Choose Org Context
@@ -29,14 +29,14 @@ separately opt in to appending a result summary under an Org heading.
 ** Discuss and implement a design
 
 1. Put point in an Org task section or select the requirements, then choose
-   =Design= under =C-c a K=. Review the context in =*AI Compose*= and send
+   =Design= under =C-c a k=. Review the context in =*AI Compose*= and send
    it to discuss a small solution and its trade-offs. Outside an Org section
    or selection, enter a design goal.
 2. Once you agree on a design, you can approve an Org summary under the task
    or ask for a separate Org document linked from the task. The Design action
    instructs the agent to leave source code and TODO states unchanged.
 3. From the task, the design section, or a selection containing the decision,
-   choose =Implement the design= under =C-c a K=. Without task context, you
+   choose =Implement the design= under =C-c a k=. Without task context, you
    can enter an approved design or its link. Review the implementation prompt
    in =*AI Compose*=. It asks the agent to read the agreed design and original
    requirements, make the changes, and report the checks it ran. If the
@@ -44,7 +44,7 @@ separately opt in to appending a result summary under an Org heading.
 
 ** Portable Agent Handoff via Task Files
 
-Choose =Handoff / checkpoint= under =C-c a K= (=ai-code-agent-handoff-or-checkpoint=).
+Choose =Handoff / checkpoint= under =C-c a k= (=ai-code-agent-handoff-or-checkpoint=).
 The action depends on where you invoke it.
 
 - In an Org task, place point in the body outside any handoff section to ask the agent to append a dated =Agent Handoff= section.
@@ -59,7 +59,7 @@ work, and one concrete first action for the next session.
 
 ** Pick Up an Interrupted Task
 
-Use =C-c a K= and select =Resume task briefing= (=ai-code-task-resume=) in an Org task file, or select a task
+Use =C-c a k= and select =Resume task briefing= (=ai-code-task-resume=) in an Org task file, or select a task
 from another buffer. Review the prompt; the agent appends a =Task Resume=
 subtree with progress, relevant Git changes, open questions and a next action.
 The prompt references the whole saved task file with =@file= and asks the agent
@@ -75,7 +75,7 @@ to read every section, regardless of the selected region or narrowed Org view.
   These are prompt instructions, not enforced backend permissions.
 
 Select the complete subtree as context for the [[https://github.com/tninja/ai-code-interface.el/pull/541][Verify workflow]], or load it
-with =Handoff / checkpoint= under =C-c a K=. Use its references to revisit the original evidence.
+with =Handoff / checkpoint= under =C-c a k=. Use its references to revisit the original evidence.
 
 ** Opt-in Org Result Summaries
 

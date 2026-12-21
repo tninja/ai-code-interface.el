@@ -166,7 +166,7 @@ project's sole or most recently used live session. After a successful send
 to the visible session, AI Code updates the file association and keeps the
 repository's default backend unchanged. Stopped sessions are ignored.
 
-For a checkpoint, choose =Handoff / checkpoint= under =C-c a K= in a
+For a checkpoint, choose =Handoff / checkpoint= under =C-c a k= in a
 session buffer. The prompt asks for the goal, changed files, current
 hypothesis, build and test results, blockers, and next action.
 
