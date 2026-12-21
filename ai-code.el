@@ -829,7 +829,7 @@ directly modify agent configurations."
   ("I" "Insert to session..." ai-code-insert-menu)
   ("@" "Context (copy/add/show/clear)" ai-code-context-action)
   ("Q" "Send quick prompt" ai-code-send-quick-prompt)
-  ("y" "Send last prompt" ai-code-send-last-prompt)
+  ;; ("y" "Send last prompt" ai-code-send-last-prompt)
   (":" "Speech to text input" ai-code-speech-to-text-input)
   )
 
@@ -870,6 +870,7 @@ directly modify agent configurations."
   ("b" "Build/Test/Diagnostics (AI follow-up)" ai-code-build-or-test-project)
   ("e" "Investigate exception (C-u: clipboard)" ai-code-investigate-exception)
   ("j" "Debug Emacs runtime" ai-code-debug-emacs-runtime)
+  ("." "Init projectile and gtags" ai-code-init-project)
   ("w" "Git worktree actions" ai-code-git-worktree-action)
   )
 
@@ -883,7 +884,6 @@ directly modify agent configurations."
   ("n" "Take notes from AI session" ai-code-take-notes)
   ("p" "Open prompt history file" ai-code-open-prompt-file)
   ("+" "Create file or dir with AI" ai-code-create-file-or-dir)
-  ("." "Init projectile and gtags" ai-code-init-project)
   ("P" "Migrate MCPs/plugins from agent" ai-code-migrate-agent-integrations)
   ;; ("m" "Debug python MCP server" ai-code-debug-mcp)
   ;; DONE: Add a menu item here: Given a new customized variable, which suppose to be a list of strings, by default it is nil. User can choose one from it, probably with complet-reading, and it will be sent to AI session with ai-code--insert-prompt. This is useful for user to quickly send some pre-defined prompt templates or instructions to AI, like a shortcut.
