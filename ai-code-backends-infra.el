@@ -17,6 +17,7 @@
 
 (require 'cl-lib)
 (require 'seq)
+(require 'shell)
 (require 'subr-x)
 (require 'ai-code-editor-viewport)
 (require 'ai-code-session)
@@ -1540,17 +1541,21 @@ were non-nil and append that UUID to the default CLI args."
                found-resume-switch
                (ai-code-backends-infra--selected-session-id)))
          (prompt-p (or arg selected-session-id))
-         (default-args (mapconcat #'identity
-                                   (append switches
-                                           (and selected-session-id
-                                                (list selected-session-id)))
-                                   " "))
+         (default-switches (if selected-session-id
+                               (append switches (list selected-session-id))
+                             switches))
+         (default-args (when prompt-p
+                         (mapconcat #'shell-quote-argument default-switches " ")))
          (prompt (format "%s args: " (or prompt-label "CLI")))
          (prompt-args (when prompt-p
-                           (read-string prompt default-args 'ai-code-cli-args-history)))
-         (resolved-args (if prompt-p
-                            (split-string-shell-command prompt-args)
-                          switches))
+                        (read-string prompt default-args 'ai-code-cli-args-history)))
+         (resolved-args
+          (if (equal prompt-args default-args)
+              default-switches
+            ;; This is one argument list, not a pipeline.  Otherwise
+            ;; even an escaped ampersand can discard preceding options.
+            (let ((shell-command-regexp regexp-unmatchable))
+              (split-string-shell-command prompt-args))))
          (command (mapconcat #'identity
                              (cons program resolved-args)
                              " ")))
