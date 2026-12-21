@@ -2,6 +2,9 @@
 * Release history
 
 ** Main branch change
+- Feat: Add frame and tab-bar actions (=C-c a f=) to Task Management (#716, #717)
+- Fix: Use the configured Rovo CLI executable path for =C-c a u= upgrades, by sraizada42 (#715)
+- Refactor: Consolidate prompt editing, confirmation, and sending into =ai-code-prompt-pipeline.el= (#714)
 
 ** 2.04
 - Fix: Keep workflow rules when sending or replaying a prompt to another session (#712)
