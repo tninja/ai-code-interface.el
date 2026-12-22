@@ -10,6 +10,8 @@
 
 ;;; Code:
 
+(require 'ai-code-prompt-request)
+(require 'ai-code-prompt-pipeline)
 (require 'cl-lib)
 (require 'org)
 (require 'magit)
@@ -31,7 +33,7 @@ the terminal backend infrastructure.")
 (declare-function yas-minor-mode "yasnippet")
 (declare-function ai-code-implement-todo "ai-code-change" (arg &optional default-action))
 (declare-function ai-code--org-section-candidates "ai-code-change" (&optional include-done))
-(declare-function ai-code--org-select-section "ai-code-change" (candidates))
+(declare-function ai-code--org-select-section "ai-code-change" (candidates &optional context-choices))
 (declare-function ai-code-cli-send-command "ai-code-backends" (command))
 (declare-function ai-code-cli-switch-to-buffer "ai-code-backends" ())
 (declare-function gptel-request "gptel" (prompt &rest args))
@@ -40,13 +42,9 @@ the terminal backend infrastructure.")
 (defvar gptel-tools)
 (declare-function ai-code--git-repo-recent-modified-files "ai-code-git" (base-dir limit))
 (declare-function ai-code--git-ignored-repo-file-p "ai-code-git" (file root))
-(declare-function ai-code--hash-completion-target-file "ai-code-input" (&optional end-pos))
-(declare-function ai-code--choose-symbol-from-file "ai-code-input" (file))
+(autoload 'ai-code--hash-completion-target-file "ai-code-input")
+(autoload 'ai-code--choose-symbol-from-file "ai-code-input")
 (declare-function ai-code-read-string "ai-code-input" (prompt &optional initial-input candidate-list))
-(declare-function ai-code--long-prompt-p "ai-code-input" (text))
-(declare-function ai-code--read-prompt "ai-code-input"
-                  (prompt-label initial-prompt &optional force-compose))
-(declare-function ai-code--confirm-and-send "ai-code-input")
 (declare-function ai-code--worktree-main-repo-root "ai-code-utils" ())
 (declare-function ai-code-current-backend-label "ai-code-backends" ())
 (declare-function ai-code-backends-infra--associated-session-for-buffer
@@ -82,24 +80,6 @@ non-empty string or nil.  Provider errors abort the send."
 (defvar ai-code--prompt-origin-command nil
   "Originating interactive command for the current prompt request.")
 
-(defvar ai-code--suppress-org-summary-prompt nil
-  "When non-nil, skip the optional Org result-summary question.")
-
-(cl-defmacro ai-code-with-prompt-policy ((&key org-summary) &body body)
-  "Run BODY without automatic prompt suffixes.
-Custom suffixes, test/commit harnesses, and extension suffix providers
-are disabled for this send.  ORG-SUMMARY permits the existing opt-in Org
-summary question; by default it is suppressed so BODY owns any writeback.
-An enclosing summary suppression remains in effect.  Bindings are restored
-when BODY returns or signals an error.
-This controls prompt additions, not agent permissions or filesystem access."
-  (declare (indent 1))
-  `(let ((ai-code-use-prompt-suffix nil)
-         (ai-code-prompt-suffix-functions nil)
-         (ai-code--suppress-org-summary-prompt
-          (or ai-code--suppress-org-summary-prompt (not ,org-summary))))
-     ,@body))
-
 (defun ai-code--org-summary-guidance-path ()
   "Return the installed Org summary guidance file, or signal an error."
   (let* ((library (locate-library "ai-code-prompt-mode"))
@@ -121,9 +101,6 @@ This controls prompt additions, not agent permissions or filesystem access."
            "(for read-only questions or discussions), source "
            "evidence, and verified artifacts of that new subheading.")
    (ai-code--org-summary-guidance-path)))
-
-(defvar ai-code--prompt-already-edited nil
-  "Non-nil when the complete prompt has already been edited for this send.")
 
 (defun ai-code-prompt-context-memoize (context key producer)
   "Return the cached value for KEY in CONTEXT, calling PRODUCER once."
@@ -479,145 +456,9 @@ that should be recorded in the prompt history file."
   (ai-code--insert-backend-label-drawer)
   (ai-code--format-and-insert-prompt stored-prompt-text))
 
-(defun ai-code--live-session-buffer-p (buffer)
-  "Return non-nil when BUFFER is a live terminal-managed AI session."
-  (if (fboundp 'ai-code-backends-infra--live-terminal-session-p)
-      (ai-code-backends-infra--live-terminal-session-p buffer)
-    (and (buffer-live-p buffer)
-         (buffer-local-value
-          'ai-code-backends-infra--session-terminal-backend buffer)
-         (let ((process (get-buffer-process buffer)))
-           (and process (process-live-p process))))))
-
-(defun ai-code--find-visible-session-buffers ()
-  "Return live terminal-managed AI session buffers visible in the current frame."
-  (let (buffers)
-    (dolist (win (window-list nil 'no-minibuffer))
-      (let ((buf (window-buffer win)))
-        (when (and (ai-code--live-session-buffer-p buf)
-                   (not (memq buf buffers)))
-          (push buf buffers))))
-    (nreverse buffers)))
-
-(defun ai-code--find-project-session-buffers ()
-  "Return terminal-managed AI session buffers associated with the current project."
-  (when-let ((workspace-root (ai-code--session-project-root)))
-    (cl-remove-if-not
-     (lambda (buf)
-       (and (ai-code-backends-infra--session-buffer-p buf)
-            (buffer-local-value
-             'ai-code-backends-infra--session-terminal-backend buf)
-            (ai-code-backends-infra--session-buffer-matches-directory-p buf workspace-root)))
-     (buffer-list))))
-
-(defvar ai-code--prompt-project-only nil
-  "When non-nil, always use default dispatch for the current backend.
-Bind this for workflows that explicitly choose their working directory or
-address the current backend, so visible, associated, or current session
-buffers of another project or backend cannot capture the prompt.")
-
-(defun ai-code--prompt-completion-table (candidates)
-  "Return a completion table preserving the order of CANDIDATES."
-  (lambda (string predicate action)
-    (if (eq action 'metadata)
-        '(metadata
-          (display-sort-function . identity)
-          (cycle-sort-function . identity))
-      (complete-with-action action candidates string predicate))))
-
-(defun ai-code--prompt-associated-session ()
-  "Return the live associated session for the current buffer, or nil.
-Prefer the buffer's explicit association.  Otherwise use the session
-attached to its file or the unambiguous session of its project, so a
-visible session from another project does not silently take the prompt."
-  (when (fboundp 'ai-code-backends-infra--associated-session-for-buffer)
-    (or (ai-code-backends-infra--associated-session-for-buffer (current-buffer))
-        (ai-code-backends-infra-current-buffer-session))))
-
-(defun ai-code--prompt-select-session-choice (visible-sessions associated)
-  "Prompt user to choose among VISIBLE-SESSIONS and optional ASSOCIATED."
-  (let* ((visible-choices
-          (mapcar (lambda (buf)
-                    (cons (format "Visible: %s" (buffer-name buf)) buf))
-                  visible-sessions))
-         (associated-choice
-          (when (and associated (not (memq associated visible-sessions)))
-            (list (cons (format "Associated: %s" (buffer-name associated))
-                        associated))))
-         (choice-alist (append visible-choices associated-choice))
-         (candidates (mapcar #'car choice-alist))
-         (default-choice (car candidates))
-         (selection (completing-read
-                     "Send prompt to AI session: "
-                     (ai-code--prompt-completion-table candidates)
-                     nil t nil nil default-choice)))
-    (cdr (assoc selection choice-alist))))
-
-(defun ai-code--prompt-choose-target-session ()
-  "Choose AI session buffer to send prompt to.
-Return a session buffer, or nil for default backend dispatch.
-Use default dispatch when `ai-code--prompt-project-only' is non-nil or no
-live session is visible, so the current backend's own session resolution
-applies and a hidden associated session cannot override it."
-  (cond
-   (ai-code--prompt-project-only nil)
-   ((ai-code--live-session-buffer-p (current-buffer))
-    (current-buffer))
-   (t
-    (let* ((visible-sessions (ai-code--find-visible-session-buffers))
-           (associated (ai-code--prompt-associated-session))
-           (resolved-visible
-            (ai-code-backends-infra--preferred-session visible-sessions)))
-      (cond
-       ((null visible-sessions) nil)
-       (resolved-visible
-        (if (or (null associated) (eq associated resolved-visible))
-            resolved-visible
-          (ai-code--prompt-select-session-choice
-           (list resolved-visible) associated)))
-       (t
-        (ai-code--prompt-select-session-choice
-         visible-sessions associated)))))))
-
-(defun ai-code--send-prompt-to-session-buffer (prompt buffer &optional remember-association)
-  "Send PROMPT directly to session BUFFER and display it.  Return t.
-When REMEMBER-ASSOCIATION is non-nil, update the current buffer's
-associated session after submission succeeds."
-  (let ((source-buffer (current-buffer)))
-    (ai-code-backends-infra--submit-prompt buffer prompt source-buffer)
-    (when (and remember-association
-               (fboundp 'ai-code-backends-infra--remember-associated-session))
-      (ai-code-backends-infra--remember-associated-session source-buffer buffer))
-    (let ((window (get-buffer-window buffer)))
-      (if window
-          (select-window window)
-        (ai-code-backends-infra--display-buffer-in-side-window buffer)))
-    t))
-
-(defun ai-code--send-prompt (full-prompt)
-  "Send FULL-PROMPT to AI.
-Route directly to a resolved visible AI session buffer, or to the
-associated session when the user picks it on conflict; otherwise fall back
-to default backend dispatch.
-Return t when sent, nil when the user cancelled."
-  (let ((target (ai-code--prompt-choose-target-session)))
-    (if target
-        (ai-code--send-prompt-to-session-buffer full-prompt target t)
-      (when (ai-code-cli-send-command full-prompt)
-        (ai-code-cli-switch-to-buffer)
-        t))))
-
-(defun ai-code--write-prompt-to-file-and-send (prompt-text &optional send-function)
-  "Prepare PROMPT-TEXT, record the final text, and send it to the AI.
-Apply ordered suffix providers exactly once before either side effect.
-SEND-FUNCTION, when non-nil, receives that same final text instead of
-the ordinary session transport.
-Provider errors abort both history and sending; history write errors
-are reported but do not prevent sending."
-  (let* ((final-prompt (ai-code--apply-prompt-suffixes prompt-text))
-         (full-prompt (concat final-prompt "\n"))
-         (prompt-file (ai-code--get-ai-code-prompt-file-path))
-         (original-default-directory default-directory))
+(defun ai-code--record-prompt-history (final-prompt)
+  "Record FINAL-PROMPT in the writable prompt history file."
+  (let ((prompt-file (ai-code--get-ai-code-prompt-file-path)))
     (if prompt-file
         (condition-case err
             (let ((buffer (ai-code--get-prompt-buffer prompt-file)))
@@ -629,9 +470,7 @@ are reported but do not prevent sending."
           ((buffer-read-only file-error)
            (message "Could not save prompt history to %s: %s; sending without history"
                     prompt-file (error-message-string err))))
-      (message "No writable prompt history directory; sending without history"))
-    (let ((default-directory original-default-directory))
-      (funcall (or send-function #'ai-code--send-prompt) full-prompt))))
+      (message "No writable prompt history directory; sending without history"))))
 
 (defun ai-code--process-word-for-filepath (word git-root-truename)
   "Process a single WORD, converting it to relative path with @ prefix.
@@ -834,7 +673,6 @@ GIT-ROOT-TRUENAME is the normalized Git root."
                (delete-char -1)  ; Remove the '@' we just typed
                (insert choice))))))
       (?#
-       (require 'ai-code-input nil t)
        (when (and (fboundp 'ai-code--hash-completion-target-file)
                   (fboundp 'ai-code--choose-symbol-from-file))
          (when-let* ((file (ai-code--hash-completion-target-file (1- (point))))
@@ -873,45 +711,33 @@ let the user choose the target section via `ai-code--org-select-section'."
                            (plist-get section :heading-line))
                     :end-line (plist-get section :end-line))))))))
 
-(defun ai-code--insert-prompt (prompt-text &optional send-function)
-  "Preprocess and insert PROMPT-TEXT into the AI prompt file.
-With compose enabled, edit the complete generated prompt before adding
-notes, suffixes, or history, unless it was already edited for this send.
-SEND-FUNCTION selects an alternate transport.  Direct slash commands
-use the command path when no alternate transport is supplied."
-  (when (and (not ai-code--prompt-already-edited)
-             (bound-and-true-p ai-code-use-compose-buffer))
-    (require 'ai-code-input)
-    (when (ai-code--long-prompt-p prompt-text)
-      (setq prompt-text (ai-code--read-prompt "Edit complete prompt: " prompt-text))))
-  (when prompt-text
-    (let ((processed-prompt (if ai-code-prompt-preprocess-filepaths
-                                (ai-code--preprocess-prompt-text prompt-text)
-                              prompt-text)))
-      (if (and (not send-function) (ai-code--direct-command-p processed-prompt))
-          (ai-code--execute-command processed-prompt)
-        (let* ((append-summary-p (and (not ai-code--suppress-org-summary-prompt)
-                                      (derived-mode-p 'org-mode)
-                                      (ignore-errors (save-excursion (org-back-to-heading t) t))
-                                      (y-or-n-p "Append result summary to current section? ")))
-               (anchor (if append-summary-p
-                           (ai-code--resolve-org-summary-anchor)
-                         ai-code--org-summary-anchor))
-               (final-prompt
-                (if append-summary-p
-                    (concat processed-prompt
-                            (if anchor
-                                (format "\n\nAfter completing, append a concise result summary as a sub-heading at the end of section \"%s\" in file %s, after line %d."
-                                        (plist-get anchor :name)
-                                        buffer-file-name
-                                        (plist-get anchor :end-line))
-                              (format "\n\nAfter completing, append a concise result summary as a sub-heading at the end of the current section in file %s near line %d."
-                                      buffer-file-name (line-number-at-pos)))
-                            (ai-code--org-summary-reference-instruction))
-                  processed-prompt)))
-          (if send-function
-              (ai-code--write-prompt-to-file-and-send final-prompt send-function)
-            (ai-code--write-prompt-to-file-and-send final-prompt)))))))
+(defun ai-code--org-summary-instruction (anchor)
+  "Read the summary format and language and build writeback instructions.
+ANCHOR describes the selected section, or nil to use the section at point."
+  (let* ((summary-format (completing-read "Org summary format: "
+                                         '("Evidence-based" "No template")
+                                         nil t nil nil "Evidence-based"))
+         (language (string-trim
+                    (read-string "Org summary language (default English): "
+                                 nil nil "English"))))
+    (concat
+     "\n\nAfter completing, append a result summary as one new direct child heading "
+     (if anchor
+         (format "at the end of section \"%s\" in file %s, after line %d."
+                 (plist-get anchor :name) buffer-file-name (plist-get anchor :end-line))
+       (format "at the end of the current section in file %s near line %d."
+               buffer-file-name (line-number-at-pos)))
+     (format " Write the summary prose and heading titles in %s."
+             (if (string-empty-p language) "English" language))
+     " Preserve existing notes and task states. Use valid Org syntax."
+     " Preserve the substance of your final CLI answer, including the findings,"
+     " rationale, examples, source links, verification results and caveats"
+     " relevant to the request. Include enough detail to understand the result"
+     " without reopening the session."
+     (if (equal summary-format "Evidence-based")
+         (ai-code--org-summary-reference-instruction)
+       (concat " Use a task-specific title and choose the structure that fits the result."
+               " Use `-` for list items; never start non-heading lines with `* `.")))))
 
 ;; Define the AI Prompt Mode (derived from org-mode)
 ;;;###autoload
@@ -951,7 +777,7 @@ Following issue #404 behavior:
           (if (and buffer-file-name
                    (string= (file-name-nondirectory buffer-file-name)
                             ai-code-prompt-file-name))
-              (ai-code--send-prompt trimmed-text)
+              (ai-code--send-and-remember-prompt trimmed-text trimmed-text)
             (ai-code--confirm-and-send "Confirm and edit prompt before sending: "
                                        trimmed-text))
         (message "No text in the selected region to send."))))
@@ -1087,6 +913,10 @@ ARG is the prefix argument."
 ;;;###autoload
 (add-to-list 'auto-mode-alist
              '("/\\.ai\\.code\\.files/.*\\.org\\'" . ai-code-prompt-mode))
+
+(defun ai-code--prompt-org-summary-instruction ()
+  "Resolve the current Org section anchor and build summary instructions."
+  (ai-code--org-summary-instruction (ai-code--resolve-org-summary-anchor)))
 
 (provide 'ai-code-prompt-mode)
 

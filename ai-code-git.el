@@ -55,8 +55,8 @@ Candidate values:
   :type 'directory
   :group 'ai-code)
 
-(declare-function ai-code--insert-prompt "ai-code-prompt-mode"
-                  (prompt-text &optional send-function))
+(declare-function ai-code--insert-prompt "ai-code-prompt-pipeline"
+                  (prompt-text &optional send-function &rest options))
 (declare-function ai-code--ensure-files-directory "ai-code-utils" ())
 (declare-function ai-code--git-root "ai-code-utils" (&optional dir))
 (declare-function ai-code--worktree-main-repo-root "ai-code-utils" (&optional dir))
@@ -268,10 +268,8 @@ current branch to its remote."
         (let* ((diff (magit-git-output "diff" "--cached"))
                (generated (ai-code--git-generate-commit-message diff)))
           (setq commit-message
-                (if (and ai-code-use-compose-buffer
-                         (ai-code--long-prompt-p generated))
-                    (ai-code-compose-read "Commit message: " generated)
-                  (ai-code-read-string "Commit message: " generated)))))
+                (ai-code--read-prompt "Commit message: " generated nil
+                                      #'ai-code-read-string))))
       (setq commit-message (string-trim (or commit-message "")))
       (when (string-empty-p commit-message)
         (user-error "Commit message cannot be empty"))
@@ -601,7 +599,8 @@ code evolution and the reasoning behind changes."
         (ai-code--confirm-and-send "Edit analysis prompt: "
                                    (funcall build-prompt default-analysis))
       (ai-code--confirm-and-send "Analysis instructions: " default-analysis
-                                 :after-edit build-prompt)))))
+                                 :after-edit build-prompt
+                                 :remember-after-edit t)))))
 
 (defun ai-code--ensure-git-log (git-root repo-name keyword)
   "Fetch commits from the last X months under GIT-ROOT for REPO-NAME.
@@ -671,7 +670,8 @@ optionally a keyword, generate the log, save it to
      default-analysis
      :after-edit
      (lambda (analysis-instructions)
-       (ai-code--build-log-prompt repo-name analysis-instructions)))))
+       (ai-code--build-log-prompt repo-name analysis-instructions))
+     :remember-after-edit t)))
 
 ;;;###autoload
 (defun ai-code-magit-blame-or-log-analyze (&optional arg)

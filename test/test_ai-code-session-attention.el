@@ -132,7 +132,6 @@ A global redraw on every working/idle flip can change mode-line heights,
 which resizes terminal windows and makes AI CLIs repaint their screen."
   (ai-code-test-attention--with-sessions (a)
     (let ((ai-code-session-attention-mode nil)
-          (ai-code-session-mode-line-mode nil)
           (redraws 0))
       (cl-letf (((symbol-function 'force-mode-line-update)
                  (lambda (&rest _) (setq redraws (1+ redraws)))))
@@ -223,85 +222,81 @@ which resizes terminal windows and makes AI CLIs repaint their screen."
         (tab-bar-close-other-tabs)))))
 
 (ert-deftest ai-code-test-attention-mode-installs-and-removes-display ()
-  "The global mode adds and removes its tab-bar and window hooks."
-  (let ((window-buffer-change-functions nil)
-        (ai-code-session-mode-line-mode nil)
+  "One switch controls the summary and badges without disturbing other entries."
+  (let ((global-minor-modes (copy-sequence global-minor-modes))
+        (window-buffer-change-functions nil)
+        (ai-code-session-attention-mode nil)
+        (global-mode-string nil)
         (tab-bar-tab-name-format-functions (list #'tab-bar-tab-name-format-face)))
+    (should (eq (indirect-variable 'ai-code-session-mode-line-mode)
+                'ai-code-session-attention-mode))
     (ai-code-session-attention-mode 1)
-    (unwind-protect
-        (progn
-          (should (memq #'ai-code-session-attention--clear-visible
-                        window-buffer-change-functions))
-          (should (memq #'ai-code-session-attention--tab-name-format
-                        tab-bar-tab-name-format-functions))
-          (should (memq #'tab-bar-tab-name-format-face
-                        tab-bar-tab-name-format-functions)))
-      (ai-code-session-attention-mode -1))
+    (ai-code-session-attention-mode 1)
+    ;; Keep a leading "" sentinel so symbol entries added later (e.g.
+    ;; `display-time-string') stay valid after disabling this mode.
+    (or global-mode-string (setq global-mode-string (list "")))
+    (setq global-mode-string (append global-mode-string '(display-time-string)))
+    (should (equal global-mode-string
+                   '("" (:eval (ai-code-session-attention--summary))
+                     display-time-string)))
+    (should ai-code-session-mode-line-mode)
+    (should (memq #'ai-code-session-attention--clear-visible
+                  window-buffer-change-functions))
+    (should (memq #'ai-code-session-attention--tab-name-format
+                  tab-bar-tab-name-format-functions))
+    (ai-code-session-mode-line-mode -1)
+    (should-not ai-code-session-attention-mode)
+    (should-not ai-code-session-mode-line-mode)
+    (should (equal global-mode-string '("" display-time-string)))
     (should-not window-buffer-change-functions)
     (should (equal tab-bar-tab-name-format-functions
                    (list #'tab-bar-tab-name-format-face)))))
 
 (ert-deftest ai-code-test-attention-mode-line-counts-live-sessions ()
-  "Show only pending live sessions, and drop zero counts."
+  "Count each running session once, including working and idle sessions."
   (ai-code-test-attention--with-sessions (a b c d)
     (dolist (buffer (list a b c))
       (set-process-query-on-exit-flag
        (make-pipe-process :name "attention" :buffer buffer) nil))
     (ai-code-session-attention-set-working a t)
     (ai-code-session-attention-mark d 'waiting)
-    (should-not (ai-code-session-attention--summary))
+    (should (equal (ai-code-session-attention--summary) " AI: ◐1 ○2"))
     (ai-code-session-attention-mark a 'done)
-    (should (equal (ai-code-session-attention--summary) " AI: ✓1"))
+    (should (equal (ai-code-session-attention--summary) " AI: ✓1 ○2"))
     (ai-code-session-attention-mark b 'waiting)
     (ai-code-session-attention-mark c 'waiting)
     (should (equal (ai-code-session-attention--summary) " AI: ?2 ✓1"))
     (set-window-buffer (selected-window) a)
     (ai-code-session-attention--clear-visible)
-    (should (equal (ai-code-session-attention--summary) " AI: ?2"))
+    (should (equal (ai-code-session-attention--summary) " AI: ?2 ◐1"))
     (ai-code-session-unregister b)
     (delete-process (get-buffer-process c))
+    (should (equal (ai-code-session-attention--summary) " AI: ◐1"))
+    (ai-code-session-attention-set-working a nil)
+    (let ((idle (ai-code-session-attention--summary)))
+      (should (equal idle " AI: ○1"))
+      (should (eq (lookup-key (get-text-property 5 'keymap idle)
+                              [mode-line down-mouse-1])
+                  #'ai-code-session-attention-menu)))
+    (ai-code-session-unregister a)
     (should-not (ai-code-session-attention--summary))))
 
 (ert-deftest ai-code-test-attention-mode-line-default ()
-  "Display counts by default without forcing redraw on every working flip."
-  (should ai-code-session-mode-line-mode)
+  "Refresh counts on transitions but never for repeated output."
+  (should ai-code-session-attention-mode)
+  (should (memq #'ai-code-session-attention--tab-name-format
+                tab-bar-tab-name-format-functions))
   (should (member '(:eval (ai-code-session-attention--summary)) global-mode-string))
   (ai-code-test-attention--with-sessions (a)
-    (let ((ai-code-session-attention-mode nil)
-          (redraws 0))
+    (let ((redraws 0))
       (cl-letf (((symbol-function 'force-mode-line-update)
                  (lambda (&rest _) (cl-incf redraws))))
         (ai-code-session-attention-set-working a t)
         (ai-code-session-attention-set-working a nil)
-        (should (zerop redraws))
+        (ai-code-session-attention-set-working a nil)
+        (should (= redraws 2))
         (ai-code-session-attention-mark a 'done)
-        (should (= redraws 1))))))
-
-(ert-deftest ai-code-test-attention-mode-line-independent ()
-  "Either display can keep the visibility hook active on its own."
-  (let ((window-buffer-change-functions nil)
-        (tab-bar-tab-name-format-functions nil)
-        (global-mode-string (list "clock"))
-        (ai-code-session-attention-mode nil)
-        (ai-code-session-mode-line-mode nil))
-    (unwind-protect
-        (progn
-          (ai-code-session-mode-line-mode 1)
-          (ai-code-session-mode-line-mode 1)
-          (should (= (length global-mode-string) 2))
-          (should-not tab-bar-tab-name-format-functions)
-          (ai-code-session-attention-mode 1)
-          (ai-code-session-attention-mode -1)
-          (should (memq #'ai-code-session-attention--clear-visible
-                        window-buffer-change-functions))
-          (ai-code-session-attention-mode 1)
-          (ai-code-session-mode-line-mode -1)
-          (should (equal global-mode-string '("clock")))
-          (should (memq #'ai-code-session-attention--clear-visible
-                        window-buffer-change-functions)))
-      (ai-code-session-mode-line-mode -1)
-      (ai-code-session-attention-mode -1))
-    (should-not window-buffer-change-functions)))
+        (should (= redraws 3))))))
 
 (ert-deftest ai-code-test-attention-jump-by-priority-and-age ()
   "Prefer older waits, then unseen results, ignoring stopped sessions."

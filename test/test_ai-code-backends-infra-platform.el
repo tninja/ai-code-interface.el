@@ -116,6 +116,28 @@
     (should (equal calls '(vterm)))
     (should (eq ai-code-backends-infra-terminal-backend 'vterm))))
 
+(ert-deftest test-ai-code-backends-infra-platform-windows-prompted-args-roundtrip ()
+  "Editing prompted CLI args on native Windows keeps backslashes and special chars."
+  (require 'ai-code-backends-infra)
+  (let (seen-initial)
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (_prompt initial &rest _)
+                 (setq seen-initial initial)
+                 (concat initial " --model \"some model\""))))
+      (let ((system-type 'windows-nt)
+            (shell-file-name-quote-list nil))
+        (dolist (path '("C:\\my dir\\rovo.yml"
+                        "C:\\my dir\\sub\\"
+                        "C:\\bin\\a&b.yml"
+                        "C:\\app\\foo!bar\\%APP%\\config.yml"
+                        "C:\\dev's dir\\a\"b\\sub\\"))
+          (let* ((switches (list "run" "--restore" "--config-file" path))
+                 (result (ai-code-backends-infra--resolve-start-command
+                          "rovo" switches '(4) "Rovo")))
+            (should (string-prefix-p "run --restore --config-file " seen-initial))
+            (should (equal (plist-get result :args)
+                           (append switches '("--model" "some model"))))))))))
+
 (provide 'test_ai-code-backends-infra-platform)
 
 ;;; test_ai-code-backends-infra-platform.el ends here

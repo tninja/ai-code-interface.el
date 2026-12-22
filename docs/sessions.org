@@ -49,6 +49,11 @@ written. Reusing a label across backends requires confirmation. Labels
 must be unique within a backend. Explicit programmatic instance names and
 switches to existing sessions skip the prompt.
 
+In an AI session buffer, use =C-c a L= (Rename session label) to edit its
+label. The prompt has its own history and rejects labels already used by any
+other session. Renaming updates the session buffer name, session tabs,
+dashboard, and session pickers immediately while freeing the old label.
+
 From an Org task, the dashboard starts with its associated project when
 available, or opens directly to all projects. The Task file column shows
 each association. Sending a prompt from a task file updates the recipient's
@@ -58,6 +63,14 @@ See [[file:./tasks.org][task files and handoffs]].
 A task associated with a worktree uses that checkout for backend selection, behavior settings, and project session lookup, even when the task file is shared from the main repository. Shared task storage stays in the main repository.
 
 - *Git Worktree Navigation*: =C-c a w= can create worktrees, open the centralized worktree directory in Dired, open the main repository checkout in Dired (even when invoked from a linked worktree), or visit/delete worktrees through Magit. Opening the main checkout does not require a configured worktree storage directory.
+
+** Emacs frames and tabs
+
+Use =C-c a f= (Frame / tab-bar actions) under Task Management to choose
+*New tab*, *Find tab in current frame*, or *New frame*. Search by tab name or
+by the group shown in brackets. A tab without a group shows the project
+inferred from its windows, when available. The number distinguishes tabs
+with identical names.
 
 ** Session tabs
 
@@ -71,36 +84,56 @@ When two or more live AI sessions belong to the same branch/worktree, native Ema
 
 *** Mode line and quick navigation
 
-While editing code, =AI: ?2 ✓1= means two sessions need input and one finished out of view.
-The summary is on by default across projects. Zero counts disappear. If nothing needs attention,
-the entire summary disappears and you can still browse sessions with =C-c a Z=.
+The mode line counts live sessions across projects by default. For example, =AI: ?2 ✓1 ◐1 ○1=
+means two sessions need input, one finished out of view, one is working and one is idle.
+Each session counts once. Zero counts disappear. With only one idle session, click =AI: ○1=
+to return to it. The summary disappears when the last session exits.
 
 [[file:../session_mode_line.png]]
 
-/Emacs with five example sessions and simulated states./
+/Doom Modeline with a simulated search counter on the left and five example AI sessions on the right./
 
-- Click the counts to list live sessions in priority order. Requests for input come first,
+- Click anywhere on the =AI:= summary to list live sessions in priority order. Requests for input come first,
   followed by unseen results, working sessions, and idle sessions. The oldest alerts in
   each group come first. Use the branch, agent, label, and session ID to tell similar entries apart.
 - Choose a session to visit it and its associated task using the same window rules as the
   dashboard. Dismiss the menu to stay in your editor.
-- Press =C-c a N= (=M-x ai-code-session-jump-to-attention=) to visit the first pending
-  session directly. This skips working and idle sessions and works with the summary hidden.
+- To visit the first pending session directly, run =M-x ai-code-session-jump-to-attention=.
 
-Custom mode lines need to include =global-mode-string= to display the counts.
-To hide the summary, add the following after loading =ai-code=.
+*** One switch for counts and badges
 
-#+begin_src emacs-lisp
-(ai-code-session-mode-line-mode -1)
-#+end_src
-
-*** Optional tab badges
-
-Enable =ai-code-session-attention-mode= to see each session's status on its window tab, even when the Emacs tab bar is hidden. For example, =◐ Codex= and =? Claude= mean Codex is working and Claude needs your input.
+Mode-line counts and tab badges are on by default. Frames in the same Emacs process
+share the counts. To hide both displays, put this in the =:config= section of your
+=use-package= declaration. Use =1= to turn them back on.
 
 #+begin_src emacs-lisp
-(ai-code-session-attention-mode 1)
+(ai-code-session-attention-mode -1)
 #+end_src
+
+This setting leaves the session tabs and dashboard available. It does not turn on
+Emacs's tab bar. The earlier command =ai-code-session-mode-line-mode= now controls
+both displays too.
+
+*** If the counts are missing
+
+1. Press =C-c a Z= to check for a live session. Stopped sessions do not count.
+2. In a source buffer, check =C-h v ai-code-session-attention-mode=. If it is off,
+   evaluate =(ai-code-session-attention-mode 1)=.
+3. Custom mode lines must display =global-mode-string=. In Doom Modeline, look for
+   =AI:= in the =misc-info= segment. The =15/17= next to the Evil state in the screenshot
+   is the search match counter.
+4. If Doom Modeline shows the counts only in the active window, enable the following
+   option. It affects all information in the =misc-info= segment.
+
+#+begin_src emacs-lisp
+(with-eval-after-load 'doom-modeline
+  (setq doom-modeline-display-misc-in-all-mode-lines t))
+#+end_src
+
+*** Tab badges
+
+Tab badges show each session's status on its window tab, even when the Emacs tab bar is
+hidden. For example, =◐ Codex= and =? Claude= mean Codex is working and Claude needs your input.
 
 | Badge | State | Meaning |
 |-------+-------+---------|
@@ -133,7 +166,7 @@ project's sole or most recently used live session. After a successful send
 to the visible session, AI Code updates the file association and keeps the
 repository's default backend unchanged. Stopped sessions are ignored.
 
-For a checkpoint, choose =Handoff / checkpoint= under =C-c a K= in a
+For a checkpoint, choose =Handoff / checkpoint= under =C-c a k= in a
 session buffer. The prompt asks for the goal, changed files, current
 hypothesis, build and test results, blockers, and next action.
 

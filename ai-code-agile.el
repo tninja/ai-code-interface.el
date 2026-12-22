@@ -21,8 +21,8 @@
 (require 'thingatpt)
 (require 'which-func)
 
-(declare-function ai-code--insert-prompt "ai-code-prompt-mode"
-                  (prompt-text &optional send-function))
+(declare-function ai-code--insert-prompt "ai-code-prompt-pipeline"
+                  (prompt-text &optional send-function &rest options))
 (declare-function ai-code--compose-code-change-brief
                   "ai-code-change" (&rest plist))
 (declare-function ai-code--get-context-files-string "ai-code-utils")
@@ -1127,8 +1127,7 @@ SELECTED-REQUIREMENTS and SOURCE-REGION are captured before menu input."
     (ai-code-with-prompt-policy ()
       (ai-code--confirm-and-send
        "Edit acceptance-test request: " prompt :force-compose t
-       :after-edit (lambda (edited)
-                     (concat edited ai-code--acceptance-test-only-boundary))))))
+       :constraints ai-code--acceptance-test-only-boundary))))
 
 (defun ai-code--tdd-red-green-stage (function-name)
   "Handle the Red + Green stage for FUNCTION-NAME in one prompt."
@@ -1305,10 +1304,7 @@ to fix code."
     (ai-code-with-prompt-policy ()
       (ai-code--confirm-and-send
        "Edit simplify-test request: " prompt
-       :after-edit (lambda (edited)
-                     (if (string-suffix-p boundary edited)
-                         edited
-                       (concat edited boundary)))))))
+       :constraints boundary))))
 
 ;;;###autoload
 (defun ai-code-tdd-cycle ()

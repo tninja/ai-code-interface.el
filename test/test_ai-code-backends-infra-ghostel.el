@@ -907,7 +907,8 @@ run before the asynchronous link restoration re-applies cached properties."
 
 (ert-deftest test-ai-code-backends-infra-ghostel--render-output-captures-ephemeral-wrapped-image ()
   "Wrapped images should survive deletion before Ghostel materializes output."
-  (let* ((root (make-temp-file "ai-code-ghostel-ephemeral-image-" t))
+  (let* ((ai-code-ghostel-image-preview-settle-delay 0)
+         (root (make-temp-file "ai-code-ghostel-ephemeral-image-" t))
          (dir (expand-file-name "ephemeral-screenshot-service" root))
          (image-file (expand-file-name
                       "Emacs Screenshot 2026-07-14 at 00.38.35.jpeg"
@@ -1005,7 +1006,8 @@ run before the asynchronous link restoration re-applies cached properties."
 
 (ert-deftest test-ai-code-backends-infra-ghostel--render-output-retries-image-after-cursor-leaves ()
   "A completed image output line should preview after Ghostel's cursor leaves."
-  (let* ((root (make-temp-file "ai-code-ghostel-cursor-row-image-" t))
+  (let* ((ai-code-ghostel-image-preview-settle-delay 0)
+         (root (make-temp-file "ai-code-ghostel-cursor-row-image-" t))
          (image-file (expand-file-name "screenshot.png" root))
          (output (format "结果见 report.org:42，%s。\n" image-file))
          (buffer (generate-new-buffer " *ai-code-ghostel-cursor-row-image*"))

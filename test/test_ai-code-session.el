@@ -1688,6 +1688,35 @@ another frame's tab first."
                       "/scp:taphonomy:/var/repo")))
       (should-not truename-called))))
 
+(ert-deftest ai-code-test-session-refresh-shares-git-without-changing-activity ()
+  "Share Git data within one worktree and one refresh only."
+  (ai-code-test-session--with-clean-registry
+   (let ((buffers (cl-loop repeat 3 collect (generate-new-buffer " *refresh*")))
+         (calls nil))
+     (unwind-protect
+         (progn
+           (cl-loop for buffer in buffers
+                    for root in '("/tmp/one" "/tmp/one/" "/tmp/two/")
+                    for time from 1
+                    do (setf (ai-code-session-updated-at
+                              (ai-code-session-register :buffer buffer :repo-root root))
+                             (seconds-to-time time)))
+           (cl-letf (((symbol-function 'ai-code-session--branch)
+                      (lambda (root) (push (cons 'branch root) calls) root))
+                     ((symbol-function 'ai-code-session--dirty-count)
+                      (lambda (root) (push (cons 'dirty root) calls) 0))
+                     ((symbol-function 'ai-code-session--diff-stat)
+                      (lambda (root) (push (cons 'diff root) calls) nil)))
+             (dotimes (_ 2)
+               (setq calls nil)
+               (let ((sessions (ai-code-session-refresh)))
+                 (should (equal (mapcar #'ai-code-session-buffer sessions)
+                                (reverse buffers)))
+                 (should (equal (mapcar #'ai-code-session-updated-at sessions)
+                                (mapcar #'seconds-to-time '(3 2 1))))
+                 (should (= 6 (length calls) (length (delete-dups calls))))))))
+       (mapc #'kill-buffer buffers)))))
+
 (provide 'test_ai-code-session)
 
 ;;; test_ai-code-session.el ends here

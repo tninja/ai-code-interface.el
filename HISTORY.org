@@ -2,7 +2,24 @@
 * Release history
 
 ** Main branch change
-- Feat: Show pending AI sessions in the mode line with a priority menu and quick jump (=C-c a N=) (#692)
+- Feat: Add frame and tab-bar actions (=C-c a f=) to Task Management (#716, #717)
+- Fix: Use the configured Rovo CLI executable path for =C-c a u= upgrades, by sraizada42 (#715)
+- Refactor: Consolidate prompt editing, confirmation, and sending into =ai-code-prompt-pipeline.el= (#714)
+
+** 2.04
+- Fix: Keep workflow rules when sending or replaying a prompt to another session (#712)
+- Fix: Guard session cleanup by process and buffer identity in =ai-code-session-lifecycle.el= (#711)
+- Refactor: Separate the session registry from Dashboard and tab-line views and share Git reads per refresh (#710)
+- Feat: Add native Atlassian Rovo CLI backend (=rovo=), by sraizada42 (#709)
+- Feat: Offer Evidence-based and No template Org result summary formats and preserve CLI answer details (#653, #703)
+- Feat: Add whole-file and no-context choices to the Org context picker (#704, #705)
+- Feat: Accept non-GitHub PR references in PR learning document derivation and PR value simplification (#708)
+- Fix: Preview Ghostel image paths on the live screen once they settle, by Silex (#707)
+- Fix: Preview every image path in multi-line file listings, including after no-break spaces, by Silex (#706)
+- Feat: Add =C-c a y= to review and resend the last AI Code prompt to the current session (#694, #701)
+- Feat: Allow renaming AI session labels via =C-c a L= and updating session buffers, tabs, and dashboards (#693, #695)
+- Feat: Prompt for the output language when appending an Org result summary (#696, #698)
+- Feat: Enable the mode-line session menu and tab badges together by default (#692, #699)
 - Refactor: Remove the branch/worktree scope from the session dashboard, cycling between project and all projects (#684, #687)
 - Feat: Ground Grill Me in project docs and record agreed design decisions and glossary terms (#689, #690)
 - Refactor: Share ANSI dim text SGR handling between Ghostel and vterm (#688)

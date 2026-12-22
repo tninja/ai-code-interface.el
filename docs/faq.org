@@ -59,6 +59,10 @@ Ghostel supports the Kitty graphics protocol. AI Code additionally previews loca
   ;; and never enlarges the source. Set an integer for a fixed hard cap.
   (setq ai-code-session-link-ghostel-image-preview-max-width nil)
   (setq ai-code-session-link-ghostel-image-preview-max-height nil)
+  ;; Seconds a path on the live terminal screen must stay unchanged before
+  ;; its preview, so output the CLI is still redrawing does not flash.
+  ;; Scrollback rows are previewed at once.  0 previews every row at once.
+  (setq ai-code-ghostel-image-preview-settle-delay 1.5)
 #+end_src
 
   =M-x ai-code-toggle-image-preview= turns these previews off or on in all Ghostel sessions without restarting them.

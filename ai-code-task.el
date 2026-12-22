@@ -20,11 +20,10 @@
 (defvar ai-code--prompt-project-only)
 
 (declare-function ai-code-call-gptel-sync "ai-code-prompt-mode" (question))
-(declare-function ai-code--insert-prompt "ai-code-prompt-mode"
-                  (prompt-text &optional send-function))
+(declare-function ai-code--insert-prompt "ai-code-prompt-pipeline"
+                  (prompt-text &optional send-function &rest options))
 (declare-function ai-code-read-string "ai-code-input"
                   (prompt &optional initial-input candidate-list))
-(declare-function ai-code--confirm-and-send "ai-code-input")
 (declare-function ai-code-current-backend-label "ai-code-backends" ())
 (declare-function ai-code--set-session-project-root "ai-code-utils" (root))
 
@@ -116,7 +115,7 @@ Returns a filename with .org suffix."
    "#   or use it on a heading to load the handoff into ai coding session,\n")
   (insert
    "#   or C-u C-c a H to load the whole task file into a new backend session.\n")
-  (insert "# Use C-c a K to append a referenced resume briefing to this file.\n")
+  (insert "# Use C-c a k to append a referenced resume briefing to this file.\n")
   (insert "# Keep meeting notes, Slack excerpts, source links and dates here.\n")
   (insert "\n\n* Code Change\n\n"))
 

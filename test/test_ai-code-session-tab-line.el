@@ -12,6 +12,8 @@
 (require 'ai-code-session)
 (require 'ai-code-session-attention)
 (require 'ai-code-backends-infra)
+(require 'ai-code-send)
+(require 'ai-code-prompt-mode)
 (require 'tab-line)
 
 (defvar ai-code-backends-infra--last-accessed-buffer)
@@ -91,6 +93,161 @@
           (should (equal (funcall tab-line-tab-name-function a) "○ Codex"))
           (let ((ai-code-session-attention-mode nil))
             (should (equal (funcall tab-line-tab-name-function b) "Claude"))))))))
+
+(ert-deftest ai-code-test-tab-line-rename-session-label ()
+  "Rename a session buffer in place and refresh tabs, dashboard, and pickers."
+  (ai-code-test-tab-line--with-sessions
+    (let* ((root "/tmp/ai-tab-main/")
+           (a (session "codex" root "feature"))
+           (b (session "codex" root "feature" "/tmp/review.org"))
+           (ai-code-backends-infra--directory-buffer-map (make-hash-table :test 'equal))
+           (ai-code-session-rename-label-history nil)
+           (ai-code-session-label-history '("startup-label"))
+           (dashboard-refreshed nil)
+           (mode-line-forced nil)
+           (registered (ai-code-session-get b)))
+      (with-current-buffer a
+        (rename-buffer "*codex[ai-tab-main:implement]*")
+        (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel))
+      (with-current-buffer b
+        (rename-buffer "*codex[ai-tab-main:review]*")
+        (setq-local ai-code-backends-infra--session-terminal-backend 'ghostel))
+      (dolist (buffer (list a b))
+        (ai-code-backends-infra--set-session-directory buffer root))
+      (let* ((tabs (with-current-buffer a (funcall tab-line-tabs-function)))
+             (old-key (with-current-buffer a (funcall tab-line-cache-key-function tabs)))
+             (orig-force (symbol-function 'force-mode-line-update)))
+        (with-current-buffer a
+          (should (equal (funcall tab-line-tab-name-function b) "Codex: review")))
+        (cl-letf (((symbol-function 'read-string)
+                   (lambda (_prompt initial history &rest _)
+                     (should (equal initial "review"))
+                     (should (eq history 'ai-code-session-rename-label-history))
+                     "  Check results  "))
+                  ((symbol-function 'force-mode-line-update)
+                   (lambda (&optional all)
+                     (when all (setq mode-line-forced t))
+                     (funcall orig-force all)))
+                  ((symbol-function 'ai-code-session-dashboard--refresh-visible)
+                   (lambda (&optional lightweight)
+                     (setq dashboard-refreshed (or lightweight 'full)))))
+          (with-current-buffer b
+            (call-interactively #'ai-code-session-rename-label)))
+        (should mode-line-forced)
+        (should (eq dashboard-refreshed t))
+        (should (equal ai-code-session-rename-label-history '("Check results")))
+        (should (equal ai-code-session-label-history '("startup-label")))
+        (should (equal (buffer-name b) "*codex[ai-tab-main:Check results]*"))
+        (should (eq (ai-code-session-get b) registered))
+        (should (equal (ai-code-session-task-file registered) "/tmp/review.org"))
+        (should (equal (aref (cadr (ai-code-session-dashboard--entry registered)) 4)
+                       "Check results"))
+        (should (string-match-p "Codex \\[Check results\\]"
+                                (car (ai-code-session-attention--menu-item registered))))
+        (with-current-buffer a
+          (should-not (equal (funcall tab-line-cache-key-function tabs) old-key))
+          (should (equal (funcall tab-line-tab-name-function b) "Codex: Check results")))
+        (cl-letf (((symbol-function 'get-buffer-process)
+                   (lambda (buf) (and (memq buf (list a b)) 'live-proc)))
+                  ((symbol-function 'process-live-p)
+                   (lambda (_proc) t)))
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (_prompt candidates &rest _)
+                       (should (member "Check results" candidates))
+                       (should-not (member "review" candidates))
+                       "Check results"))
+                    ((symbol-function 'ai-code-backends-infra--prompt-for-instance-name)
+                     (lambda (reserved &rest _)
+                       (should (member "Check results" reserved))
+                       (should (member "implement" reserved))
+                       (should-not (member "review" reserved))
+                       "review")))
+            (should (eq (ai-code-backends-infra--select-session-buffer "codex" root t)
+                        b))
+            (should (equal (ai-code-backends-infra--resolve-instance-name
+                            "codex" (list a b) nil t)
+                           "review")))
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (_prompt candidates &rest _)
+                       (should (member "*codex[ai-tab-main:Check results]*" candidates))
+                       "*codex[ai-tab-main:Check results]*")))
+            (should (eq (ai-code-send--select-session "Insert into session: ") b)))
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (_prompt table &rest _)
+                       (let ((candidates (all-completions "" table)))
+                         (should (member "Visible: *codex[ai-tab-main:Check results]*"
+                                         candidates))
+                         "Visible: *codex[ai-tab-main:Check results]*"))))
+            (should (eq (ai-code--prompt-select-session-choice (list b) a) b))))))))
+
+(ert-deftest ai-code-test-tab-line-rename-rejects-unavailable-labels ()
+  "Require a session buffer, ignore unchanged input, and reject invalid or occupied labels."
+  (ai-code-test-tab-line--with-sessions
+    (let* ((a (session "codex" "/tmp/ai-tab-main/" "feature"))
+           (b (session "claude" "/tmp/ai-tab-other/" "other"))
+           (ai-code-session-rename-label-history nil))
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (&rest _) (ert-fail "Prompted outside a session"))))
+        (with-temp-buffer
+          (should-error (ai-code-session-rename-label) :type 'user-error)))
+      (with-current-buffer b
+        (rename-buffer "*claude[ai-tab-other:review]*"))
+      (with-current-buffer a
+        (dolist (label '(" " "a\nb" "bad]label" "review"))
+          (cl-letf (((symbol-function 'read-string) (lambda (&rest _) label)))
+            (should-error (ai-code-session-rename-label) :type 'user-error)))
+        (should-not (ai-code-session-label (ai-code-session-get a)))
+        (should-not ai-code-session-rename-label-history))
+      ;; Unchanged label is a clean no-op without polluting history.
+      (with-current-buffer b
+        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "  review  ")))
+          (ai-code-session-rename-label))
+        (should (equal (buffer-name b) "*claude[ai-tab-other:review]*"))
+        (should-not ai-code-session-rename-label-history)))))
+
+(ert-deftest ai-code-test-session-label-round-trip-and-fallback ()
+  "Preserve exact labels across standard, widened, default, and non-infra buffers."
+  (ai-code-test-tab-line--with-sessions
+    (let* ((dir-a "/tmp/alpha/shared-repo/")
+           (dir-b "/tmp/beta/shared-repo/")
+           (foreign (session "codex" dir-a "main"))
+           (target (session "codex" dir-b "main"))
+           (external (session "custom-agent" nil "main"))
+           (ai-code-session-rename-label-history nil))
+      (with-current-buffer foreign
+        (rename-buffer "*codex[shared-repo:taken-here]*")
+        (ai-code-backends-infra--set-session-directory foreign dir-a))
+      (with-current-buffer target
+        (rename-buffer "*codex[shared-repo:initial]*")
+        (ai-code-backends-infra--set-session-directory target dir-b)
+        (dolist (candidate '("Check results" "fix:auth/v2" "feat_12-rc.1" "default"))
+          (cl-letf (((symbol-function 'read-string) (lambda (&rest _) candidate)))
+            (ai-code-session-rename-label))
+          (should (equal (ai-code-session-label (ai-code-session-get target))
+                         candidate)))
+        (should (equal (buffer-name target) "*codex[shared-repo]*")))
+      ;; Foreign directory collision on same base widens target without losing label.
+      (let ((stopped (get-buffer-create "*codex[shared-repo:probe]*")))
+        (unwind-protect
+            (progn
+              (ai-code-backends-infra--set-session-directory stopped dir-a)
+              (with-current-buffer target
+                (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "probe")))
+                  (ai-code-session-rename-label))
+                (should (equal (ai-code-session-label (ai-code-session-get target))
+                               "probe"))
+                (should (string-match-p
+                         "\\`\\*codex\\[.+:probe\\]\\*\\'"
+                         (buffer-name target)))))
+          (when (buffer-live-p stopped) (kill-buffer stopped))))
+      ;; Non-infra buffer name falls back to metadata without mutating buffer-name.
+      (let ((ext-original (buffer-name external)))
+        (with-current-buffer external
+          (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "custom-label")))
+            (ai-code-session-rename-label)))
+        (should (equal (buffer-name external) ext-original))
+        (should (equal (ai-code-session-label (ai-code-session-get external))
+                       "custom-label"))))))
 
 (ert-deftest ai-code-test-tab-line-lifecycle-and-stable-order ()
   "Adding, updating, unregistering and killing sessions refresh the tabs."

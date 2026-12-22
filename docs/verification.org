@@ -3,7 +3,7 @@
 [[file:../README.org][AI Code Interface]]
 
 Use =C-c a t= for test-driven development, =C-c a b= for a specific check,
-and =C-c a v= for pull requests. Use =C-c a K= from an [[file:./tasks.org][Org task]] when you
+and =C-c a v= for pull requests. Use =C-c a k= from an [[file:./tasks.org][Org task]] when you
 have requirements or another agent's results to verify.
 
 ** Test and refactor
@@ -22,10 +22,11 @@ have requirements or another agent's results to verify.
 ** Verify a branch or PR against requirements
 
 Select the requirement or place point in the relevant Org subtree, including
-a completed one. Press =C-c a K= and choose =Verify branch / PR vs requirements=
-(=ai-code-verify-current-work=). The command uses the selection first, then
-the enclosing task section. It asks for a problem statement only when neither
-is available.
+a completed one. Press =C-c a k= and choose =Verify branch / PR vs requirements=
+(=ai-code-verify-current-work=). Verify uses selected text first. Without a
+selection, [[file:tasks.org::*Choose Org Context][choose the Org context]] from the enclosing section, an ancestor,
+or the whole file. Choose =None (no context)= to supply a problem statement
+without attaching editor context.
 
 - *Current branch* needs a requirement. The agent identifies the comparison base, asks if it is ambiguous, and reviews committed changes separately from staged and unstaged edits.
 - *GitHub PR* needs a URL. You can leave the problem statement blank to have the agent trace the original issue. It uses GitHub MCP or =gh= when available to inspect the base, head, diff, surrounding code, discussion, and CI. A local checkout is optional.
@@ -54,9 +55,11 @@ further checks until you are satisfied. A final verdict is optional.
 
 For an Org task, answer =y= to =Append result summary to current section?=
 to permit one new subheading after you explicitly finish the discussion.
-It records the conclusion, original sources, findings, unmet requirements,
-and open questions under the selected section. The note follows
-=prompt/org-result-summary.v1.md= and uses the =AI= keyword and agent tag.
+Choose =Evidence-based= (default) or =No template=, then enter the language
+or press =RET= for English. Both formats record the conclusion, original
+sources, findings, unmet requirements, and open questions under the selected
+section. The evidence-based format uses the =AI= keyword and agent tag and
+follows =prompt/org-result-summary.v1.md=.
 Answer =n= to skip it. Cancelling Compose skips both sending and the question.
 
 *** Check which revision was reviewed
@@ -82,7 +85,7 @@ Local HEAD alone cannot establish which revision the PR contains.
 ** Verify with a different agent
 
 Start an independent session and save the Org file. Place point inside the
-section to review. Choose =Verify with a different agent= under =C-c a K=,
+section to review. Choose =Verify with a different agent= under =C-c a k=,
 edit the prompt in Compose, and select the reviewer. Choose a different
 session yourself because AI Code cannot infer who wrote the section.
 

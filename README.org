@@ -138,8 +138,8 @@ Revert also affects buffers outside AI Code. Uncomment the other options as need
   ;; Use your installed terminal. Ghostel is the default.
   ;; (setq ai-code-backends-infra-terminal-backend 'vterm)  ; or 'eat
 
-  ;; Show working, done, and needs-input badges on tabs.
-  ;; (ai-code-session-attention-mode 1)
+  ;; Optional: hide both the mode-line counts and session tab badges.
+  ;; (ai-code-session-attention-mode -1)
 
   ;; Review generated prompts in an editable buffer before sending.
   ;; (setq ai-code-use-compose-buffer t)
@@ -210,6 +210,7 @@ use the backend symbol in your init file, as in =(ai-code-set-backend 'github-co
 | [[https://kiro.dev/cli/][Kiro CLI]] | =kiro= | =kiro-cli= |
 | [[https://grokcli.io/][Grok CLI]] | =grok= | =grok= |
 | [[https://github.com/aaif-goose/goose][Goose CLI]] | =goose= | =goose= |
+| [[https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta][Atlassian Rovo CLI]] | =rovo= | =rovo= |
 | [[https://cnb.cool/codebuddy/codebuddy-code][CodeBuddy Code CLI]] | =codebuddy= | =codebuddy= |
 | [[https://developer.meta.com/ai/products/muse-code][Muse Code]] | =muse= | =muse= |
 | [[https://github.com/openinterpreter/openinterpreter][Open Interpreter CLI]] | =open-interpreter= | =interpreter= |
@@ -321,12 +322,12 @@ Press =C-c a= to open the transient menu. The keys below follow that prefix.
 | Cycle the session dashboard or manage worktrees | =Z=, =w= |
 | Choose an agent or terminal | =s=, =l= |
 | Ask a question, explain code, change code, or implement a TODO | =q=, =x=, =c=, =i= |
-| Send a command or quick prompt | =SPC=, =Q= |
+| Send a command, quick prompt, or the last prompt | =SPC=, =Q=, =y= |
 | Manage context or insert content without submitting | =@=, =I= |
 | Review annotations, refactor, or start TDD | =m=, =r=, =t= |
 | Build, test, diagnose, or investigate an exception | =b=, =e= |
 | Review a branch or PR, derive project docs, or debug Emacs | =v=, =d=, =j= |
-| Open an Org task, choose a task action, or open prompt history | =k=, =K=, =p= |
+| Open an Org task, choose a task action, or open prompt history | =k=, =p= |
 | Take notes, search notes, or dictate a prompt | =n=, =/=, =:= |
 
 *** Context and prompts
@@ -347,15 +348,19 @@ Start another session with =C-c a a= and give it a label such as =review=. Live 
 same branch and worktree share window tabs. Click a tab to switch in place. Use =C-c a w= to
 create or visit worktrees.
 
-The mode line shows pending sessions across projects by default. Click =AI: ?2 ✓1= to choose
-from all live sessions, or press =C-c a N= to visit the oldest request for input first.
-With no requests, it visits the oldest unseen result. The counts disappear when both are zero.
+*Mode line session menu.* Click the =AI:= counts to switch sessions across projects.
+The menu lists =?= needs input, =✓= finished unseen, =◐= working, and =○= idle, in that order.
+It stays available even when the only session is idle (=AI: ○1=).
+
+[[file:./session_mode_line.png]]
+
+/In this Doom Modeline example, click =AI: ?2 ✓1 ◐1 ○1= on the right. The =15/17= on the left
+is a search counter. The session states are simulated./
 
 Press =C-c a Z= to cycle through the current project, all projects, and hidden.
 In the dashboard, use =RET= or double-click to visit a session, =D= for Magit, and =q= to close.
-Enable =(ai-code-session-attention-mode 1)= for tab badges.
-
-The badges show =○= idle, =◐= working, =✓= finished while out of view, and =?= needs input.
+Mode-line counts and tab badges are both on by default. To hide both, use
+=(ai-code-session-attention-mode -1)=.
 
 If a visible session differs from the one associated with the source file, choose =Visible=
 or =Associated= before sending. See [[file:./docs/sessions.org][sessions and worktrees]] for routing, keyboard navigation,
@@ -366,16 +371,19 @@ screenshots, and notifications.
 :CUSTOM_ID: org-tasks
 :END:
 
-Use =C-c a k= (=ai-code-create-or-open-task-file=) to create or open a task file under =.ai.code.files/=.
-Record the original request, links, and acceptance criteria. A task associated with a worktree uses that
-checkout even if the file lives in the main repo. Use =C-c a n= to capture session notes and =C-c a /= to
-search them.
+Use =C-c a k= (=ai-code-task-file-action=) and select =Create/Open task file= to create or open a task
+file under =.ai.code.files/=. Record the original request, links, and acceptance criteria. A task associated
+with a worktree uses that checkout even if the file lives in the main repo. Use =C-c a n= to capture session
+notes and =C-c a /= to search them.
 
-| Choose under =C-c a K= | When to use it |
+| Choose under =C-c a k= | When to use it |
 |------------------------+----------------|
+| Create/Open task file | Create or open an Org task file under =.ai.code.files/=. |
 | Resume task briefing | Return after a break and identify the next action. |
 | Verify branch / PR vs requirements | Check implementation against original sources. |
 | Grow next step | Discuss a small, testable increment before optionally writing a child TODO. |
+| Design | Discuss a solution and optionally save the agreed decision. |
+| Implement the design | Apply an agreed design from the task, a selection, or a linked design document. |
 | Handoff / checkpoint | Save context or load it in another session. |
 | Generate deployment verification document | Prepare checks and source references for a deployment. |
 | Verify with a different agent | Independently check the claims in a saved Org section. |
@@ -411,10 +419,10 @@ Use one Org task to keep the bug report, test results, and review from the scree
 1. Press =C-c a k= and record the expected behavior. Zero disables retries, an omitted value uses the default, and a positive limit stays unchanged.
 2. In the implementation buffer, select the function and use =C-c a t= to request a failing regression test. Confirm that it fails for the right reason.
 3. Ask for the fix. Run the test again, inspect the diff, and check the other two cases.
-4. Return to the task, press =C-c a K=, and choose =Verify branch / PR vs requirements=. Choose a reviewer if prompted. Compare its findings with the actual test output.
+4. Return to the task, press =C-c a k=, and choose =Verify branch / PR vs requirements=. Choose a reviewer if prompted. Compare its findings with the actual test output.
 
 For an independent review of an agent's findings, save the Org section and select
-=Verify with a different agent= under =C-c a K=. Choose the reviewer explicitly.
+=Verify with a different agent= under =C-c a k=. Choose the reviewer explicitly.
 Use =C-c a v= to review a PR, prepare one for the current branch, or verify deployment.
 See [[file:./docs/verification.org][testing and review]] for review scope, evidence, and code-state checks.
 

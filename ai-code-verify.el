@@ -19,7 +19,6 @@
 (require 'ai-code-send)
 
 (declare-function ai-code-read-string "ai-code-input")
-(declare-function ai-code--confirm-and-send "ai-code-input")
 (declare-function ai-code-backends-infra-session-buffers
                   "ai-code-backends-infra" ())
 (declare-function ai-code--format-repo-context-info "ai-code-utils")
@@ -178,8 +177,9 @@ The observation is kept only until this buffer or Emacs is closed."
     status))
 
 (defun ai-code-verify--requirement-context (&optional anchor-summary)
-  "Return the selected text or enclosing Org section as problem context.
-A nonblank region takes precedence; Org section contents are used otherwise.
+  "Return selected text or Org scope as problem context.
+Return `none' when the user explicitly skips editor context.
+A nonblank region takes precedence over the Org scope picker.
 When ANCHOR-SUMMARY is non-nil, remember the selected Org section for an
 optional, user-approved result summary.  No task states are changed."
   (let ((selected (when (use-region-p)
@@ -194,23 +194,32 @@ optional, user-approved result summary.  No task states are changed."
               (line-number-at-pos (region-end))
               selected))
      ((and (derived-mode-p 'org-mode) buffer-file-name)
-    (when-let ((info (ai-code--implement-todo--get-org-todo-section-info t t)))
-      (when anchor-summary
-        (setq ai-code--org-summary-anchor
-              (list :name (replace-regexp-in-string
-                           "\\`\\*+[[:space:]]*" ""
-                           (plist-get info :heading-line))
-                    :end-line (plist-get info :end-line-number))))
-      (concat
-       (format "Org section from %s at line %d:\n%s"
-               (expand-file-name buffer-file-name)
-               (plist-get info :line-number)
-               (ai-code--implement-todo--format-org-section-block info))
-       (unless (plist-get info :inlined)
-         (format "\nRead the full section in %s at lines %d-%d."
-                 (expand-file-name buffer-file-name)
-                 (plist-get info :line-number)
-                 (plist-get info :end-line-number))))))
+      (when-let* ((info (ai-code--implement-todo--get-org-todo-section-info t t)))
+        (pcase (plist-get info :scope)
+          ('none 'none)
+          ('file
+           (if (plist-get info :inlined)
+               (format "Whole Org file %s:\n%s"
+                       (expand-file-name buffer-file-name) (plist-get info :content))
+             (format "Read the whole Org file %s for the requirements."
+                     (expand-file-name buffer-file-name))))
+          (_
+           (when anchor-summary
+             (setq ai-code--org-summary-anchor
+                   (list :name (replace-regexp-in-string
+                                "\\`\\*+[[:space:]]*" ""
+                                (plist-get info :heading-line))
+                         :end-line (plist-get info :end-line-number))))
+           (concat
+            (format "Org section from %s at line %d:\n%s"
+                    (expand-file-name buffer-file-name)
+                    (plist-get info :line-number)
+                    (ai-code--implement-todo--format-org-section-block info))
+            (unless (plist-get info :inlined)
+              (format "\nRead the full section in %s at lines %d-%d."
+                      (expand-file-name buffer-file-name)
+                      (plist-get info :line-number)
+                      (plist-get info :end-line-number))))))))
      (t nil))))
 
 (defun ai-code-verify--target-scope (target &optional pr-url)
@@ -248,10 +257,11 @@ optional, user-approved result summary.  No task states are changed."
         "Review the precise head, not an unrelated local branch.")))
     (_ (error "Unknown verification target: %S" target))))
 
-(defun ai-code-verify--prompt (target-scope requirements context)
+(defun ai-code-verify--prompt (target-scope requirements context &optional omit-repo-context)
   "Build a discussion-first verification brief.
 TARGET-SCOPE identifies the change; REQUIREMENTS are the user's problem
-description, and CONTEXT is selected editor text or an Org subtree."
+description, and CONTEXT is selected editor text or Org content.
+OMIT-REPO-CONTEXT skips stored repository context."
   (ai-code--compose-question-brief
    :goal
    (concat
@@ -261,7 +271,7 @@ description, and CONTEXT is selected editor text or an Org subtree."
    :scope target-scope
    :context
    (concat
-    (or (ai-code--format-repo-context-info) "")
+    (unless omit-repo-context (ai-code--format-repo-context-info))
     (when (and context (not (string-blank-p context)))
       (concat "\n\nSelected task/requirements context (may include original references and AI-generated notes):\n" context)))
    :boundaries
@@ -374,14 +384,17 @@ SOURCE-RULE replaces the default code-specific source rule when non-nil.
 SELECT-SESSION-PROMPT, when non-nil, offers to pick a live session when
 multiple sessions are running."
   (let* ((origin (current-buffer))
+         (observation (when code-state
+                        (concat "\n\nInitial code observation before Compose:\n"
+                                (ai-code-verify--code-state-text code-state))))
          current
          (sent
           (ai-code--confirm-and-send
            "Edit Verify prompt (read-only rule appended)"
-           (concat prompt
-                   (when code-state
-                     (concat "\n\nInitial code observation before Compose:\n"
-                             (ai-code-verify--code-state-text code-state))))
+           (concat prompt observation)
+           :transient-context observation
+           :constraints (concat extra-rule ai-code-verify--mandatory-read-only-suffix
+                                (or source-rule ai-code-verify--mandatory-source-rule))
            :force-compose t
            :select-session-prompt select-session-prompt
            :after-edit
@@ -393,10 +406,7 @@ multiple sessions are running."
                        (concat "\n\nCurrent code observation after Compose (supersedes the initial observation):\n"
                                (unless (ai-code-verify--same-code-state-p code-state current)
                                  "Code changed while Compose was open, or its identity is unavailable.\n")
-                               (ai-code-verify--code-state-text current)))
-                     extra-rule
-                     ai-code-verify--mandatory-read-only-suffix
-                     (or source-rule ai-code-verify--mandatory-source-rule))))))
+                               (ai-code-verify--code-state-text current))))))))
     ;; Sending selects the session window, so store in the invoking buffer.
     ;; A nil result means missing-session recovery was declined.
     (when (and sent current (buffer-live-p origin))
@@ -415,7 +425,8 @@ before sending; cancel without sending.  Continue discussing evidence
 without changing code, PR metadata, or Org task state."
   (interactive)
   (let* ((ai-code--org-summary-anchor nil)
-         (context (ai-code-verify--requirement-context t))
+         (editor-context (ai-code-verify--requirement-context t))
+         (context (and (stringp editor-context) editor-context))
          (target-choice
           (completing-read "Verify changes in: "
                            '("Current branch" "GitHub PR")
@@ -440,7 +451,7 @@ without changing code, PR metadata, or Org task state."
     ;; permitted write, and only after the user concludes the discussion.
     (ai-code-with-prompt-policy (:org-summary t)
       (ai-code-verify--confirm-and-send
-       (ai-code-verify--prompt target-scope requirements context)
+       (ai-code-verify--prompt target-scope requirements context (eq editor-context 'none))
        (when (eq target 'branch)
          (ai-code-verify--capture-code-state (ai-code--git-root)))
        nil nil "Verify with session: "))))
@@ -479,8 +490,10 @@ Ask for context or references if neither is available.  Reuse Verify's
 editable prompt and optional Org summary without observing Git state."
   (interactive)
   (let* ((ai-code--org-summary-anchor nil)
-         (context (ai-code-verify--requirement-context t))
-         (repo-context (ai-code--format-repo-context-info))
+         (editor-context (ai-code-verify--requirement-context t))
+         (context (and (stringp editor-context) editor-context))
+         (repo-context (unless (eq editor-context 'none)
+                         (ai-code--format-repo-context-info)))
          (manual (when (and (string-blank-p (or context ""))
                             (string-blank-p (or repo-context "")))
                    (ai-code-verify--read-optional
@@ -575,21 +588,23 @@ the original subtree.  No other agent writes are requested."
                          reference)))
     (unless (ai-code-backends-infra-session-buffers)
       (user-error "No AI sessions are running; start one first"))
-    (ai-code-with-prompt-policy ()
-      (when-let* ((edited
-                   (ai-code-compose-read
-                    "Edit independent section verification (mandatory rule appended)"
-                    prompt)))
-        (unless (string-blank-p edited)
-          (let ((reviewer (ai-code-send--select-session "Verify with session: "))
-                (ai-code--prompt-already-edited t))
-            (when (or (buffer-modified-p)
-                      (not (equal reference (ai-code-verify--org-section-reference))))
-              (user-error "Org section changed; restart verification"))
-            (ai-code--insert-prompt
-             (concat edited rule)
-             (lambda (text)
-               (ai-code--send-prompt-to-session-buffer text reviewer)))))))))
+    (ai-code--confirm-and-send
+     "Edit independent section verification (mandatory rule appended)"
+     prompt
+     :force-compose t
+     :constraints rule
+     :policy #'ai-code--call-with-prompt-policy
+     :before-send
+     (lambda (_text)
+       (when (or (buffer-modified-p)
+                 (not (equal reference (ai-code-verify--org-section-reference))))
+         (user-error "Org section changed; restart verification"))
+       t)
+     :resolve-send-function
+     (lambda (_text)
+       (when-let* ((reviewer (ai-code-send--select-session "Verify with session: ")))
+         (lambda (text)
+           (ai-code--send-prompt-to-session-buffer text reviewer)))))))
 
 (defconst ai-code-verify--mandatory-deployment-rule
   (concat
@@ -628,7 +643,7 @@ requirements or the enclosing Org task section, the Verify Compose
 flow and its optional result summary.  Do not perform deployment actions."
   (interactive)
   (let* ((ai-code--org-summary-anchor nil)
-         (context (ai-code-verify--requirement-context t))
+         (editor-context (ai-code-verify--requirement-context t))
          (url (ai-code-verify--read-change-url initial-url))
          (environment (ai-code-verify--read-optional
                        "Target deployment environment / hosts: ")))
@@ -648,7 +663,7 @@ flow and its optional result summary.  Do not perform deployment actions."
             ('gh-cli "gh CLI")
             (_ "GitHub MCP or gh CLI"))
           " when available. Use the actual merged and deployed revisions.")
-         nil context)
+         nil (and (stringp editor-context) editor-context) (eq editor-context 'none))
         ai-code-verify--mandatory-deployment-rule)
        nil ai-code-verify--mandatory-deployment-rule))))
 
@@ -720,7 +735,8 @@ named verify.org) and, optionally, the target environment.  Cases come
 from the AI coding session, the selected region or current Org task
 section when available, and an optional list of documents (RET to skip)."
   (interactive)
-  (let* ((context (ai-code-verify--requirement-context))
+  (let* ((editor-context (ai-code-verify--requirement-context))
+         (context (and (stringp editor-context) editor-context))
          (dir (read-directory-name
                "Directory for verify.org: "
                (if buffer-file-name
