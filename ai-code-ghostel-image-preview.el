@@ -1115,8 +1115,9 @@ non-blank row, and never match blank separator rows against `point-min'."
         (set-window-vscroll window vscroll t t)
       (set-window-vscroll window vscroll t))))
 
-(defun ai-code-ghostel-image-preview--anchor-window (window)
-  "Anchor WINDOW to the final display geometry at live terminal output."
+(defun ai-code-ghostel-image-preview--live-end-position (window)
+  "Return the (START . VSCROLL) that WINDOW has while following live output.
+Return nil when Emacs cannot measure it."
   (let* ((target (point-max))
          (body-height (window-body-height window t))
          (max-args
@@ -1129,16 +1130,44 @@ non-blank row, and never match blank separator rows against `point-min'."
                  (window-text-pixel-size
                   window (cons target (- body-height)) target nil nil))))
          (start (and (consp size) (nth 2 size))))
-    (if (integer-or-marker-p start)
-        (progn
-          (set-window-start window start)
-          (ai-code-ghostel-image-preview--set-window-vscroll
-           window (max 0 (- (nth 1 size) body-height))))
-      (with-selected-window window
-        (goto-char target)
-        (forward-line (- (floor (window-screen-lines))))
-        (set-window-start window (point))
-        (ai-code-ghostel-image-preview--set-window-vscroll window 0)))))
+    (when (integer-or-marker-p start)
+      (cons start (max 0 (- (nth 1 size) body-height))))))
+
+(defun ai-code-ghostel-image-preview--anchor-window (window)
+  "Anchor WINDOW to the final display geometry at live terminal output."
+  (if-let* ((position
+             (ai-code-ghostel-image-preview--live-end-position window)))
+      (progn
+        (set-window-start window (car position))
+        (ai-code-ghostel-image-preview--set-window-vscroll
+         window (cdr position)))
+    (with-selected-window window
+      (goto-char (point-max))
+      (forward-line (- (floor (window-screen-lines))))
+      (set-window-start window (point))
+      (ai-code-ghostel-image-preview--set-window-vscroll window 0))))
+
+(defun ai-code-ghostel-image-preview--at-live-end-p (window)
+  "Return non-nil when WINDOW shows the live end, or is scrolled past it."
+  (with-current-buffer (window-buffer window)
+    (when-let* ((position
+                 (ai-code-ghostel-image-preview--live-end-position window)))
+      (let ((start (window-start window)))
+        (or (> start (car position))
+            (and (= start (car position))
+                 (>= (window-vscroll window t) (cdr position))))))))
+
+(defun ai-code-ghostel-image-preview--stop-at-live-end (window)
+  "Keep a wheel scroll from taking WINDOW past the live end.
+Emacs scrolls on until the end of the buffer reaches the top of the
+window, which leaves a terminal window blank.  A window at the live end
+follows output again, even with an image next to it."
+  (when (ai-code-ghostel-image-preview--at-live-end-p window)
+    (with-current-buffer (window-buffer window)
+      (ai-code-ghostel-image-preview--anchor-window window)
+      (setq ai-code-ghostel-image-preview--user-scrolled-windows
+            (delq window
+                  ai-code-ghostel-image-preview--user-scrolled-windows)))))
 
 (defun ai-code-ghostel-image-preview--restore-exact-window-state (state)
   "Restore the exact viewport captured in window STATE.
@@ -1384,7 +1413,8 @@ Optional DELAYS overrides the default scan delays."
 Any other scroll that reaches live output, such as evil `G', resumes
 following it."
   (if (and (ai-code-ghostel-image-preview--wheel-event-p last-command-event)
-           (ai-code-ghostel-image-preview--window-has-image-p window))
+           (ai-code-ghostel-image-preview--window-has-image-p window)
+           (not (ai-code-ghostel-image-preview--at-live-end-p window)))
       (ai-code-ghostel-image-preview--note-user-scroll window)
     (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end window))
   (ai-code-ghostel-image-preview-schedule-visible-linkify
@@ -1436,6 +1466,7 @@ upwards, and then leave the window on the row below the preview."
      (t
       (mwheel-scroll event)))
     (when (window-live-p window)
+      (ai-code-ghostel-image-preview--stop-at-live-end window)
       (ai-code-ghostel-image-preview-schedule-visible-linkify
        window (list ai-code-ghostel-image-preview-scroll-linkify-delay)))))
 
@@ -1600,7 +1631,8 @@ the line-scroll command this one remaps."
 Scroll by pixels while a local image preview is visible; otherwise call
 the global `mwheel-scroll-up-function'."
   (unless (ai-code-ghostel-image-preview--scroll-lines arg)
-    (funcall (default-value 'mwheel-scroll-up-function) arg)))
+    (funcall (default-value 'mwheel-scroll-up-function) arg))
+  (ai-code-ghostel-image-preview--stop-at-live-end (selected-window)))
 
 (defun ai-code-ghostel-image-preview--wheel-scroll-down (&optional arg)
   "Scroll ARG lines toward earlier output for `mwheel-scroll'.
