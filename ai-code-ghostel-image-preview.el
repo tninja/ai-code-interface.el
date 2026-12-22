@@ -1523,6 +1523,51 @@ undoes the scroll."
              (forward-line -1))
            (point)))))))
 
+(defun ai-code-ghostel-image-preview--scroll-down-inside-preview
+    (window pixels)
+  "Scroll WINDOW down by PIXELS while it starts on a partly hidden preview.
+Return the pixels left to scroll once the preview is out of view, or
+PIXELS when WINDOW does not start on a preview's link row.
+
+`pixel-scroll-precision-scroll-down' takes such a window for one that
+has not shown the image yet, and goes back to the image's top."
+  (with-current-buffer (window-buffer window)
+    (let* ((start (window-start window))
+           (vscroll (window-vscroll window t))
+           (row-end (save-excursion
+                      (goto-char start)
+                      (line-end-position)))
+           (preview (and (> vscroll 0)
+                         (< start row-end)
+                         (cl-find-if
+                          (lambda (overlay)
+                            (overlay-get overlay
+                                         'ai-code-session-image-preview))
+                          (overlays-at row-end)))))
+      (if (not preview)
+          pixels
+        (let ((left (- (ai-code-ghostel-image-preview--preview-pixel-height
+                        preview window)
+                       ;; Below the preview, its trailing newline is drawn
+                       ;; as an empty row in place of its last pixels.
+                       (with-selected-window window (default-line-height))
+                       vscroll)))
+          (if (< pixels left)
+              (progn
+                ;; Keep point off the hidden link row, or redisplay goes
+                ;; back up to show it.
+                (when (< (window-point window) (overlay-start preview))
+                  (set-window-point window (overlay-start preview)))
+                (ai-code-ghostel-image-preview--set-window-vscroll
+                 window (+ vscroll pixels))
+                0)
+            (let ((below (overlay-end preview)))
+              (when (< (window-point window) below)
+                (set-window-point window below))
+              (set-window-start window below)
+              (ai-code-ghostel-image-preview--set-window-vscroll window 0)
+              (- pixels (max 0 left)))))))))
+
 (defun ai-code-ghostel-image-preview--scroll-pixels (pixels)
   "Scroll the selected window by PIXELS toward later text.
 Negative PIXELS scroll toward earlier text."
@@ -1530,7 +1575,11 @@ Negative PIXELS scroll toward earlier text."
          (start (window-start window))
          (forward (> pixels 0)))
     (if forward
-        (pixel-scroll-precision-scroll-down pixels)
+        (let ((pixels
+               (ai-code-ghostel-image-preview--scroll-down-inside-preview
+                window pixels)))
+          (when (> pixels 0)
+            (pixel-scroll-precision-scroll-down pixels)))
       (let ((pixels (- pixels)))
         ;; Emacs cannot always measure backwards across a preview.  From
         ;; the rows below one, `pixel-scroll-precision-scroll-up' can

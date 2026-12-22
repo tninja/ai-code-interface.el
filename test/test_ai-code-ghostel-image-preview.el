@@ -1238,6 +1238,46 @@ START and VSCROLL variables, and the line height is 18 pixels."
             ;; A scroll that stops below the preview is left to Emacs.
             (should (equal (run -18 3 0) '((up 18))))))))))
 
+(ert-deftest test-ai-code-ghostel-image-preview--pixel-scroll-continues-inside-preview ()
+  "Scrolling down with a preview partly hidden should carry on through it."
+  (test-ai-code-ghostel-image-preview--with-preview-rows
+    (let (log)
+      (cl-letf (((symbol-function
+                  'ai-code-ghostel-image-preview--preview-pixel-height)
+                 (lambda (_overlay _window) 420))
+                ((symbol-function 'set-window-start)
+                 (lambda (_window position &optional _noforce)
+                   (push (list 'start position) log)
+                   (setq start position)))
+                ((symbol-function
+                  'ai-code-ghostel-image-preview--set-window-vscroll)
+                 (lambda (_window value)
+                   (push (list 'vscroll value) log)
+                   (setq vscroll value)))
+                ((symbol-function 'pixel-scroll-precision-scroll-down)
+                 (lambda (delta) (push (list 'down delta) log))))
+        (cl-flet ((run (pixels from-row from-vscroll)
+                    (setq start (funcall row from-row)
+                          vscroll from-vscroll
+                          log nil)
+                    (set-window-point window (point-min))
+                    (ai-code-ghostel-image-preview--scroll-pixels pixels)
+                    (nreverse log)))
+          (let ((below (funcall row 2)))
+            (should (equal (run 18 1 100) '((vscroll 118))))
+            ;; Point leaves the hidden link row, or redisplay goes back to it.
+            (should (= (window-point window) (overlay-start overlay)))
+            ;; This undoes the first upward step onto the preview.
+            (should (equal (run 18 1 384)
+                           `((start ,below) (vscroll 0))))
+            (should (>= (window-point window) below))
+            ;; Past the preview, the rest is an ordinary scroll.
+            (should (equal (run 54 1 384)
+                           `((start ,below) (vscroll 0) (down 36))))
+            ;; Anywhere else, Emacs scrolls.
+            (should (equal (run 18 1 0) '((down 18))))
+            (should (equal (run 18 3 0) '((down 18))))))))))
+
 (ert-deftest test-ai-code-ghostel-image-preview--alignment-keeps-preview-link-row ()
   "A link row hiding part of its preview should keep its vscroll."
   (test-ai-code-ghostel-image-preview--with-preview-rows
