@@ -55,6 +55,14 @@ Emacs starts the local MCP HTTP server, stages any temporary MCP config or
 extension file on the remote host, and translates remote file paths and
 =file://= URIs bidirectionally.
 
+If TRAMP file operations hang while a remote terminal session (such as Ghostel)
+is active over a shared SSH =ControlMaster= socket (a known TRAMP connection
+sharing interaction), disable TRAMP SSH connection sharing in your init file:
+
+#+begin_src emacs-lisp
+(setq tramp-use-connection-share nil)
+#+end_src
+
 ** Make Sure It Works
 
 1. Start a supported session from the file or project you want to work on.

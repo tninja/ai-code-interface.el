@@ -6325,6 +6325,39 @@ Otherwise a lost end marker would keep batching every later chunk."
       (when (buffer-live-p source) (kill-buffer source))
       (when (buffer-live-p claude) (kill-buffer claude)))))
 
+(ert-deftest test-ai-code-backends-infra--normalize-session-directory-skips-remote-truename ()
+  "Remote TRAMP session directories should normalize lexically without `file-truename'."
+  (let ((truename-called nil))
+    (cl-letf (((symbol-function 'file-remote-p)
+               (lambda (path &rest _args)
+                 (and (stringp path) (string-prefix-p "/scp:" path) "/scp:taphonomy:")))
+              ((symbol-function 'file-truename)
+               (lambda (path &rest _args)
+                 (setq truename-called t)
+                 path)))
+      (should (equal "/scp:taphonomy:/var/repo/"
+                     (ai-code-backends-infra--normalize-session-directory
+                      "/scp:taphonomy:/var/repo")))
+      (should-not truename-called))))
+
+(ert-deftest test-ai-code-backends-infra--create-new-session-cleans-up-on-quit ()
+  "Interrupting session creation with `quit' should still invoke CLEANUP-FN."
+  (let ((cleaned nil)
+        (saw-quit nil)
+        (process-table (make-hash-table :test 'equal)))
+    (cl-letf (((symbol-function 'ai-code-backends-infra--create-terminal-session)
+               (lambda (&rest _args)
+                 (signal 'quit nil))))
+      (condition-case nil
+          (ai-code-backends-infra--create-new-session
+           "*claude[test]*" default-directory '("claude") nil
+           "key" process-table "default" "claude"
+           nil (lambda () (setq cleaned t))
+           nil nil nil (current-buffer))
+        (quit (setq saw-quit t)))
+      (should saw-quit)
+      (should cleaned))))
+
 (provide 'test_ai-code-backends-infra)
 
 ;;; test_ai-code-backends-infra.el ends here

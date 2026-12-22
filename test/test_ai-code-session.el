@@ -1673,6 +1673,21 @@ another frame's tab first."
          (kill-buffer hidden-session)
          (kill-buffer second-session))))))
 
+(ert-deftest test-ai-code-session--normalize-directory-skips-remote-truename ()
+  "Remote TRAMP session roots should normalize lexically without `file-truename'."
+  (let ((truename-called nil))
+    (cl-letf (((symbol-function 'file-remote-p)
+               (lambda (path &rest _args)
+                 (and (stringp path) (string-prefix-p "/scp:" path) "/scp:taphonomy:")))
+              ((symbol-function 'file-truename)
+               (lambda (path &rest _args)
+                 (setq truename-called t)
+                 path)))
+      (should (equal "/scp:taphonomy:/var/repo/"
+                     (ai-code-session--normalize-directory
+                      "/scp:taphonomy:/var/repo")))
+      (should-not truename-called))))
+
 (provide 'test_ai-code-session)
 
 ;;; test_ai-code-session.el ends here
