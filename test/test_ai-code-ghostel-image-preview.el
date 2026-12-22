@@ -21,6 +21,7 @@
 (defvar ai-code-ghostel-image-preview--output-tail-limit)
 (defvar ghostel-inhibit-anchor-functions)
 (defvar ghostel--cursor-char-pos)
+(defvar ultra-scroll-preserve-column)
 
 (declare-function ghostel--redraw-now "ghostel" (buffer &optional force))
 (declare-function ai-code-ghostel-image-preview--capture-output-sources
@@ -936,6 +937,41 @@ image path."
       (should (eq mac-event 'clamped-event))
       (should-not ultra-called))))
 
+;; `ultra-scroll' restores the starting column a moment after the wheel stops.
+;; With point on a preview taller than the window, that moves point below the
+;; image and out of view, and redisplay skips the image to show it.
+(ert-deftest test-ai-code-ghostel-image-preview--local-wheel-skips-column-restore ()
+  "Scrolling a local preview should not let `ultra-scroll' restore the column."
+  (dolist (mac '(nil t))
+    (let ((original-featurep (symbol-function 'featurep))
+          (ultra-scroll-preserve-column t)
+          (ai-code-ghostel-image-preview-prefer-ultra-scroll t)
+          (preserve 'not-called))
+      (cl-letf* ((record
+                  (lambda (_event &optional _arg)
+                    (setq preserve ultra-scroll-preserve-column)))
+                 ((symbol-function 'featurep)
+                  (lambda (feature &optional subfeature)
+                    (if (eq feature 'mac-win)
+                        mac
+                      (funcall original-featurep feature subfeature))))
+                 ((symbol-function 'ai-code-ghostel-image-preview--event-window)
+                  (lambda (_event) (selected-window)))
+                 ((symbol-function
+                   'ai-code-ghostel-image-preview--window-has-preview-p)
+                  (lambda (_window) t))
+                 ((symbol-function
+                   'ai-code-ghostel-image-preview--clamp-up-event)
+                  (lambda (event _window) event))
+                 ((symbol-function 'ultra-scroll-mac) record)
+                 ((symbol-function 'ultra-scroll) record)
+                 ((symbol-function
+                   'ai-code-ghostel-image-preview-schedule-visible-linkify)
+                  #'ignore))
+        (ai-code-ghostel-image-preview-scroll 'wheel-event))
+      (should-not preserve)
+      (should (eq ultra-scroll-preserve-column t)))))
+
 (ert-deftest test-ai-code-ghostel-image-preview--kitty-wheel-keeps-pixel-scroll ()
   "Native Kitty graphics should retain the ordinary pixel-scroll path."
   (let (pixel-event ultra-called)
@@ -1500,6 +1536,9 @@ BODY sees `start' and `vscroll', the window's current position."
              (start 1)
              (vscroll 0))
          (cl-letf (((symbol-function
+                     'ai-code-ghostel-image-preview--window-above-live-end-p)
+                    #'ignore)
+                   ((symbol-function
                      'ai-code-ghostel-image-preview--live-end-position)
                     (lambda (_window) '(201 . 6)))
                    ((symbol-function 'window-start)
@@ -1512,28 +1551,36 @@ BODY sees `start' and `vscroll', the window's current position."
                    ((symbol-function
                      'ai-code-ghostel-image-preview--set-window-vscroll)
                     (lambda (_window value) (setq vscroll value))))
+           (ignore window)
            ,@body)))))
 
 (ert-deftest test-ai-code-ghostel-image-preview--wheel-stops-at-live-end ()
   "A wheel scroll past the live end should go back to it and follow output."
   (test-ai-code-ghostel-image-preview--with-live-end
-    (cl-flet ((stop (at with-vscroll)
-                (setq start at
-                      vscroll with-vscroll
-                      ai-code-ghostel-image-preview--user-scrolled-windows
-                      (list window))
-                (ai-code-ghostel-image-preview--stop-at-live-end window)
-                (list start vscroll
-                      (and ai-code-ghostel-image-preview--user-scrolled-windows
-                           'scrolled))))
-      ;; Past it, by rows or by pixels.
-      (should (equal (stop 401 0) '(201 6 nil)))
-      (should (equal (stop 201 9) '(201 6 nil)))
-      ;; Right on it.
-      (should (equal (stop 201 6) '(201 6 nil)))
-      ;; Above it, the user is reading: leave the window alone.
-      (should (equal (stop 201 5) '(201 5 scrolled)))
-      (should (equal (stop 191 300) '(191 300 scrolled))))))
+    (let ((measurements 0))
+      (cl-letf (((symbol-function
+                  'ai-code-ghostel-image-preview--live-end-position)
+                 (lambda (_window)
+                   (setq measurements (1+ measurements))
+                   '(201 . 6))))
+        (cl-flet ((stop (at with-vscroll)
+                    (setq measurements 0
+                          start at
+                          vscroll with-vscroll
+                          ai-code-ghostel-image-preview--user-scrolled-windows
+                          (list window))
+                    (ai-code-ghostel-image-preview--stop-at-live-end window)
+                    (list start vscroll measurements
+                          (and ai-code-ghostel-image-preview--user-scrolled-windows
+                               'scrolled))))
+          ;; Past it, by rows or by pixels, measured only once.
+          (should (equal (stop 401 0) '(201 6 1 nil)))
+          (should (equal (stop 201 9) '(201 6 1 nil)))
+          ;; Right on it.
+          (should (equal (stop 201 6) '(201 6 1 nil)))
+          ;; Above it, the user is reading: leave the window alone.
+          (should (equal (stop 201 5) '(201 5 1 scrolled)))
+          (should (equal (stop 191 300) '(191 300 1 scrolled))))))))
 
 (ert-deftest test-ai-code-ghostel-image-preview--unmeasured-live-end-keeps-window ()
   "A wheel scroll should stand when Emacs cannot measure the live end."
@@ -1588,6 +1635,70 @@ An image can still be in view there."
         (should (memq window
                       ai-code-ghostel-image-preview--user-scrolled-windows))))))
 
+(ert-deftest test-ai-code-ghostel-image-preview--upward-wheel-does-not-snap-to-live-end ()
+  "An upward wheel event should keep both position and scrollback intent."
+  (test-ai-code-ghostel-image-preview--with-live-end
+    (cl-letf (((symbol-function
+                'ai-code-ghostel-image-preview--window-has-image-p)
+               (lambda (_window) t))
+              ((symbol-function
+                'ai-code-ghostel-image-preview--window-has-preview-p)
+               #'ignore)
+              ((symbol-function
+                'ai-code-ghostel-image-preview--scroll-up-onto-preview)
+               #'ignore)
+              ((symbol-function 'pixel-scroll-precision)
+               (lambda (_event) (setq start 331 vscroll 8)))
+              ((symbol-function
+                'ai-code-ghostel-image-preview-schedule-visible-linkify)
+               #'ignore))
+      (dolist (event '((wheel-up nil 1 1 (0 . 15))
+                       (wheel-up nil 1 (:scrolling-delta-y 2.0))))
+        (setq ai-code-ghostel-image-preview--user-scrolled-windows nil)
+        (ai-code-ghostel-image-preview-scroll event)
+        (should (= start 331))
+        (should (= vscroll 8))
+        (should (memq window
+                      ai-code-ghostel-image-preview--user-scrolled-windows))
+        (let ((last-command-event event))
+          (setq ai-code-ghostel-image-preview--user-scrolled-windows nil)
+          (ai-code-ghostel-image-preview--window-scroll window start)
+          (should (memq window
+                        ai-code-ghostel-image-preview--user-scrolled-windows)))))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--at-live-end-fast-paths-scrollback ()
+  "Far-scrolled windows should skip pixel live-end measurement."
+  (save-window-excursion
+    (with-temp-buffer
+      (dotimes (i 40) (insert (format "row %04d.\n" i)))
+      (switch-to-buffer (current-buffer) nil t)
+      (let ((window (selected-window))
+            (start 1)
+            (measured 0))
+        (cl-letf (((symbol-function 'display-graphic-p)
+                   (lambda (&optional _display) t))
+                  ((symbol-function 'window-body-height)
+                   (lambda (_window &optional _pixelwise) 180))
+                  ((symbol-function 'default-line-height)
+                   (lambda () 18))
+                  ((symbol-function 'window-start)
+                   (lambda (&optional _window) start))
+                  ((symbol-function 'window-vscroll)
+                   (lambda (&rest _args) 0))
+                  ((symbol-function
+                    'ai-code-ghostel-image-preview--live-end-position)
+                   (lambda (_window)
+                     (setq measured (1+ measured))
+                     '(301 . 0))))
+          ;; Row 2 (pos 21) is > 12 rows above `point-max' (401): skip pixel pass.
+          (setq start 21)
+          (should-not (ai-code-ghostel-image-preview--at-live-end-p window))
+          (should (= measured 0))
+          ;; Row 30 (pos 301) is within the bottom screenful: measure normally.
+          (setq start 301)
+          (should (equal (ai-code-ghostel-image-preview--at-live-end-p window)
+                         '(301 . 0)))
+          (should (= measured 1)))))))
 (ert-deftest test-ai-code-ghostel-image-preview--line-scroll-declares-evil-properties ()
   "Remapped evil scrolls should not replace the last change for `.'."
   (let (declared)

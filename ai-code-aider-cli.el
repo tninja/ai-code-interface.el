@@ -28,6 +28,13 @@
   :type '(repeat string)
   :group 'ai-code-aider-cli)
 
+(defcustom ai-code-aider-cli-multiline-input-sequence "\e\r"
+  "Terminal sequence used for multiline input in Aider CLI sessions.
+This sends Meta-Enter (Escape followed by Return), which inserts a
+newline in Aider's interactive prompt without submitting."
+  :type 'string
+  :group 'ai-code-aider-cli)
+
 (defconst ai-code-aider-cli--session-prefix "aider"
   "Session prefix used in Aider CLI buffer names.")
 
@@ -46,7 +53,8 @@ With prefix ARG, prompt for CLI args using
          :label "Aider"
          :process-table ai-code-aider-cli--processes
          :session-prefix ai-code-aider-cli--session-prefix
-         :escape-function #'ai-code-aider-cli-send-escape)
+         :escape-function #'ai-code-aider-cli-send-escape
+         :multiline-input-sequence ai-code-aider-cli-multiline-input-sequence)
    arg))
 
 ;;;###autoload

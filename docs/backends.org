@@ -213,6 +213,17 @@ How to setup [[https://www.openinterpreter.com/docs/terminal/kimi-k3?utm_source=
 
 You can add other backends by customizing =ai-code-backends=.
 
+** Aider CLI setup
+
+Install [[https://aider.chat/][Aider CLI]] and ensure the =aider= executable is on Emacs's PATH.
+Select =aider= with =ai-code-select-backend= or =(ai-code-set-backend 'aider)=.
+Customize =ai-code-aider-cli-program= and =ai-code-aider-cli-program-switches=
+to change the executable or startup flags.  Shift+Enter and Ctrl+Enter insert a
+newline (Meta-Enter, =\e\r=, by default); customize
+=ai-code-aider-cli-multiline-input-sequence= if needed.  Multiline prompts use
+bracketed paste by default; if you customized
+=ai-code-backends-infra-use-paste-backends=, include ="aider"= in that list.
+
 ** Add a new AI coding CLI backend
 
 - [[https://github.com/tninja/ai-code-interface.el/pull/2][This PR]] adds github-copilot-cli. It can be an example to add basic support for other AI coding CLI.
