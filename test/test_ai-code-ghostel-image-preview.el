@@ -21,6 +21,7 @@
 (defvar ai-code-ghostel-image-preview--output-tail-limit)
 (defvar ghostel-inhibit-anchor-functions)
 (defvar ghostel--cursor-char-pos)
+(defvar ultra-scroll-preserve-column)
 
 (declare-function ghostel--redraw-now "ghostel" (buffer &optional force))
 (declare-function ai-code-ghostel-image-preview--capture-output-sources
@@ -929,6 +930,41 @@ image path."
         (ai-code-ghostel-image-preview-scroll 'wheel-event))
       (should (eq mac-event 'clamped-event))
       (should-not ultra-called))))
+
+;; `ultra-scroll' restores the starting column a moment after the wheel stops.
+;; With point on a preview taller than the window, that moves point below the
+;; image and out of view, and redisplay skips the image to show it.
+(ert-deftest test-ai-code-ghostel-image-preview--local-wheel-skips-column-restore ()
+  "Scrolling a local preview should not let `ultra-scroll' restore the column."
+  (dolist (mac '(nil t))
+    (let ((original-featurep (symbol-function 'featurep))
+          (ultra-scroll-preserve-column t)
+          (ai-code-ghostel-image-preview-prefer-ultra-scroll t)
+          (preserve 'not-called))
+      (cl-letf* ((record
+                  (lambda (_event &optional _arg)
+                    (setq preserve ultra-scroll-preserve-column)))
+                 ((symbol-function 'featurep)
+                  (lambda (feature &optional subfeature)
+                    (if (eq feature 'mac-win)
+                        mac
+                      (funcall original-featurep feature subfeature))))
+                 ((symbol-function 'ai-code-ghostel-image-preview--event-window)
+                  (lambda (_event) (selected-window)))
+                 ((symbol-function
+                   'ai-code-ghostel-image-preview--window-has-preview-p)
+                  (lambda (_window) t))
+                 ((symbol-function
+                   'ai-code-ghostel-image-preview--clamp-up-event)
+                  (lambda (event _window) event))
+                 ((symbol-function 'ultra-scroll-mac) record)
+                 ((symbol-function 'ultra-scroll) record)
+                 ((symbol-function
+                   'ai-code-ghostel-image-preview-schedule-visible-linkify)
+                  #'ignore))
+        (ai-code-ghostel-image-preview-scroll 'wheel-event))
+      (should-not preserve)
+      (should (eq ultra-scroll-preserve-column t)))))
 
 (ert-deftest test-ai-code-ghostel-image-preview--kitty-wheel-keeps-pixel-scroll ()
   "Native Kitty graphics should retain the ordinary pixel-scroll path."

@@ -63,6 +63,7 @@
 (defvar ghostel-inhibit-anchor-functions)
 (defvar ghostel--cursor-char-pos)
 (defvar ghostel--term-cols)
+(defvar ultra-scroll-preserve-column)
 
 (defconst ai-code-ghostel-image-preview--captured-source-limit 8
   "Maximum number of temporary image sources retained per session.")
@@ -1426,7 +1427,12 @@ upwards, and then leave the window on the row below the preview."
            (or (fboundp 'ultra-scroll)
                (require 'ultra-scroll nil t)))
       (let ((event
-             (ai-code-ghostel-image-preview--clamp-up-event event window)))
+             (ai-code-ghostel-image-preview--clamp-up-event event window))
+            ;; `ultra-scroll' moves point back to its starting column a
+            ;; moment after the wheel stops.  Point sits on the preview
+            ;; then, and moving it lands below the image.  When that is out
+            ;; of view, redisplay skips the rest of the image to show point.
+            (ultra-scroll-preserve-column nil))
         (if (and (featurep 'mac-win)
                  (fboundp 'ultra-scroll-mac))
             (ultra-scroll-mac event)
