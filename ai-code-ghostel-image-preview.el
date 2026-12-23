@@ -394,11 +394,13 @@ at OVERLAY itself would start it in the middle of that line, and
   (when (and (window-live-p window)
              (buffer-live-p (window-buffer window)))
     (with-current-buffer (window-buffer window)
-      (when-let* ((end (ignore-errors (window-end window t)))
-                  ((>= end (point-max)))
-                  ((not
-                    (ai-code-ghostel-image-preview--window-has-image-p
-                     window))))
+      (when (and (memq window
+                       ai-code-ghostel-image-preview--user-scrolled-windows)
+                 (or (ai-code-ghostel-image-preview--at-live-end-p window)
+                     (when-let* ((end (ignore-errors (window-end window t)))
+                                 ((>= end (point-max))))
+                       (not (ai-code-ghostel-image-preview--window-has-image-p
+                             window)))))
         (setq ai-code-ghostel-image-preview--user-scrolled-windows
               (delq window
                     ai-code-ghostel-image-preview--user-scrolled-windows))))))
@@ -1129,9 +1131,22 @@ non-blank row, and never match blank separator rows against `point-min'."
         (set-window-vscroll window vscroll t t)
       (set-window-vscroll window vscroll t))))
 
+(defun ai-code-ghostel-image-preview--preview-ending-at (position)
+  "Return the local preview whose lower edge is at POSITION, or nil."
+  (cl-find-if
+   (lambda (overlay)
+     (and (overlay-get overlay 'ai-code-session-image-preview)
+          (= (overlay-end overlay) position)))
+   (overlays-in (max (point-min) (1- position)) position)))
+
 (defun ai-code-ghostel-image-preview--live-end-position (window)
   "Return the (START . VSCROLL) that WINDOW has while following live output.
-Return nil when Emacs cannot measure it."
+Return nil when Emacs cannot measure it.
+
+Emacs measures back from the end by whole lines when a preview is in the
+way.  If only part of the preview fits, it stops below it and leaves the
+rest of WINDOW blank.  Start on the preview's link row in that case, and
+hide what does not fit with the vscroll."
   (let* ((target (point-max))
          (body-height (window-body-height window t))
          (max-args
@@ -1145,7 +1160,18 @@ Return nil when Emacs cannot measure it."
                   window (cons target (- body-height)) target nil nil))))
          (start (and (consp size) (nth 2 size))))
     (when (integer-or-marker-p start)
-      (cons start (max 0 (- (nth 1 size) body-height))))))
+      (let* ((height (nth 1 size))
+             (preview (and (< height body-height)
+                           (ai-code-ghostel-image-preview--preview-ending-at
+                            start))))
+        (when preview
+          (setq start (save-excursion
+                        (goto-char (overlay-start preview))
+                        (line-beginning-position))
+                height (+ height
+                          (ai-code-ghostel-image-preview--preview-pixel-height
+                           preview window))))
+        (cons start (max 0 (- height body-height)))))))
 
 (defun ai-code-ghostel-image-preview--anchor-window-at (window position)
   "Anchor WINDOW to live-end POSITION."
@@ -1169,20 +1195,28 @@ Return nil when Emacs cannot measure it."
 Every buffer row takes at least `default-line-height' pixels, so the
 live end cannot start more than `body-height'/`line-height' + 2 line
 starts before `point-max'."
-  (let ((body-height (window-body-height window t))
-        (line-height (with-selected-window window (default-line-height))))
-    (and (> body-height 0)
-         (> line-height 0)
-         (< start
-            (save-excursion
-              (goto-char (point-max))
-              (forward-line (- (+ 2 (/ body-height line-height))))
-              (point))))))
+  (when (display-graphic-p (window-frame window))
+    (let ((body-height (window-body-height window t))
+          (line-height (with-selected-window window (default-line-height))))
+      (and (> body-height 0)
+           (> line-height 0)
+           (< start
+              (save-excursion
+                (goto-char (point-max))
+                (forward-line (- (+ 2 (/ body-height line-height))))
+                (point)))))))
 
 (defun ai-code-ghostel-image-preview--at-live-end-p (window)
   "Return WINDOW's live-end (START . VSCROLL) when at or past it."
   (with-current-buffer (window-buffer window)
-    (let ((start (window-start window)))
+    ;; A window can also start on a preview itself, below its link row.
+    ;; Both places take the same height, so compare them as one.
+    (let ((start (if (ai-code-ghostel-image-preview--preview-at-window-start-p
+                      window)
+                     (save-excursion
+                       (goto-char (window-start window))
+                       (line-beginning-position))
+                   (window-start window))))
       (unless (ai-code-ghostel-image-preview--window-above-live-end-p
                window start)
         (when-let* ((position
@@ -1205,6 +1239,22 @@ follows output again, even with an image next to it."
       (setq ai-code-ghostel-image-preview--user-scrolled-windows
             (delq window
                   ai-code-ghostel-image-preview--user-scrolled-windows)))))
+
+(defun ai-code-ghostel-image-preview--show-tall-preview-end (&optional window)
+  "Show the end of a tall preview that Ghostel anchored WINDOW below.
+WINDOW defaults to the selected window.
+
+Ghostel anchors on its own too, on input and on resize for example, and
+stops below a preview that does not fit, as Emacs measures it."
+  (let ((window (or window (selected-window))))
+    (when (and (window-live-p window)
+               (eq (window-buffer window) (current-buffer))
+               (ai-code-ghostel-image-preview--preview-ending-at
+                (window-start window))
+               (not (ai-code-ghostel-image-preview--user-scrolled-window-p
+                     window))
+               (ai-code-ghostel-image-preview--at-live-end-p window))
+      (ai-code-ghostel-image-preview--anchor-window window))))
 
 (defun ai-code-ghostel-image-preview--restore-exact-window-state (state)
   "Restore the exact viewport captured in window STATE.
@@ -1449,13 +1499,16 @@ Optional DELAYS overrides the default scan delays."
   "Record wheel intent and schedule image-layout recovery for WINDOW.
 Any other scroll that reaches live output, such as evil `G', resumes
 following it."
-  (if (and (ai-code-ghostel-image-preview--wheel-event-p last-command-event)
-           (ai-code-ghostel-image-preview--window-has-image-p window)
-           (not (and (ai-code-ghostel-image-preview--wheel-down-event-p
-                      last-command-event)
-                     (ai-code-ghostel-image-preview--at-live-end-p window))))
-      (ai-code-ghostel-image-preview--note-user-scroll window)
-    (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end window))
+  (cond
+   ((and (ai-code-ghostel-image-preview--wheel-event-p last-command-event)
+         (ai-code-ghostel-image-preview--window-has-image-p window)
+         (not (and (ai-code-ghostel-image-preview--wheel-down-event-p
+                    last-command-event)
+                   (ai-code-ghostel-image-preview--at-live-end-p window))))
+    (ai-code-ghostel-image-preview--note-user-scroll window))
+   ((not (eq (or this-command last-command)
+             'ai-code-ghostel-image-preview-scroll-line-up))
+    (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end window)))
   (ai-code-ghostel-image-preview-schedule-visible-linkify
    window (list ai-code-ghostel-image-preview-scroll-linkify-delay)))
 
@@ -1568,6 +1621,51 @@ undoes the scroll."
              (forward-line -1))
            (point)))))))
 
+(defun ai-code-ghostel-image-preview--scroll-down-inside-preview
+    (window pixels)
+  "Scroll WINDOW down by PIXELS while it starts on a partly hidden preview.
+Return the pixels left to scroll once the preview is out of view, or
+PIXELS when WINDOW does not start on a preview's link row.
+
+`pixel-scroll-precision-scroll-down' takes such a window for one that
+has not shown the image yet, and goes back to the image's top."
+  (with-current-buffer (window-buffer window)
+    (let* ((start (window-start window))
+           (vscroll (window-vscroll window t))
+           (row-end (save-excursion
+                      (goto-char start)
+                      (line-end-position)))
+           (preview (and (> vscroll 0)
+                         (< start row-end)
+                         (cl-find-if
+                          (lambda (overlay)
+                            (overlay-get overlay
+                                         'ai-code-session-image-preview))
+                          (overlays-at row-end)))))
+      (if (not preview)
+          pixels
+        (let ((left (- (ai-code-ghostel-image-preview--preview-pixel-height
+                        preview window)
+                       ;; Below the preview, its trailing newline is drawn
+                       ;; as an empty row in place of its last pixels.
+                       (with-selected-window window (default-line-height))
+                       vscroll)))
+          (if (< pixels left)
+              (progn
+                ;; Keep point off the hidden link row, or redisplay goes
+                ;; back up to show it.
+                (when (< (window-point window) (overlay-start preview))
+                  (set-window-point window (overlay-start preview)))
+                (ai-code-ghostel-image-preview--set-window-vscroll
+                 window (+ vscroll pixels))
+                0)
+            (let ((below (overlay-end preview)))
+              (when (< (window-point window) below)
+                (set-window-point window below))
+              (set-window-start window below)
+              (ai-code-ghostel-image-preview--set-window-vscroll window 0)
+              (- pixels (max 0 left)))))))))
+
 (defun ai-code-ghostel-image-preview--scroll-pixels (pixels)
   "Scroll the selected window by PIXELS toward later text.
 Negative PIXELS scroll toward earlier text."
@@ -1575,7 +1673,11 @@ Negative PIXELS scroll toward earlier text."
          (start (window-start window))
          (forward (> pixels 0)))
     (if forward
-        (pixel-scroll-precision-scroll-down pixels)
+        (let ((pixels
+               (ai-code-ghostel-image-preview--scroll-down-inside-preview
+                window pixels)))
+          (when (> pixels 0)
+            (pixel-scroll-precision-scroll-down pixels)))
       (let ((pixels (- pixels)))
         ;; Emacs cannot always measure backwards across a preview.  From
         ;; the rows below one, `pixel-scroll-precision-scroll-up' can
@@ -1647,14 +1749,16 @@ While a local image preview is visible, scroll by pixels so an image
 taller than one line does not pass in a single step.  Otherwise run
 the line-scroll command this one remaps."
   (interactive "p")
-  (unwind-protect
-      (unless (ai-code-ghostel-image-preview--scroll-lines (or count 1))
-        (funcall (ai-code-ghostel-image-preview--remapped-command
-                  '(evil-scroll-line-down scroll-up-line)
-                  #'scroll-up-line)
-                 count))
-    (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end
-     (selected-window))))
+  (let ((lines (or count 1)))
+    (unwind-protect
+        (unless (ai-code-ghostel-image-preview--scroll-lines lines)
+          (funcall (ai-code-ghostel-image-preview--remapped-command
+                    '(evil-scroll-line-down scroll-up-line)
+                    #'scroll-up-line)
+                   count))
+      (when (> lines 0)
+        (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end
+         (selected-window))))))
 
 (defun ai-code-ghostel-image-preview-scroll-line-up (&optional count)
   "Scroll COUNT lines toward earlier output in an enabled Ghostel session.
@@ -1662,14 +1766,16 @@ While a local image preview is visible, scroll by pixels so an image
 taller than one line does not pass in a single step.  Otherwise run
 the line-scroll command this one remaps."
   (interactive "p")
-  (unwind-protect
-      (unless (ai-code-ghostel-image-preview--scroll-lines (- (or count 1)))
-        (funcall (ai-code-ghostel-image-preview--remapped-command
-                  '(evil-scroll-line-up scroll-down-line)
-                  #'scroll-down-line)
-                 count))
-    (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end
-     (selected-window))))
+  (let ((lines (or count 1)))
+    (unwind-protect
+        (unless (ai-code-ghostel-image-preview--scroll-lines (- lines))
+          (funcall (ai-code-ghostel-image-preview--remapped-command
+                    '(evil-scroll-line-up scroll-down-line)
+                    #'scroll-down-line)
+                   count))
+      (when (< lines 0)
+        (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end
+         (selected-window))))))
 
 (defun ai-code-ghostel-image-preview--wheel-scroll-up (&optional arg)
   "Scroll ARG lines toward later output for `mwheel-scroll'.
@@ -1717,6 +1823,12 @@ the global `mwheel-scroll-down-function'."
             #'ai-code-ghostel-image-preview--inhibit-anchor-p nil t)
   (add-hook 'window-scroll-functions
             #'ai-code-ghostel-image-preview--window-scroll nil t)
+  (add-hook 'pre-redisplay-functions
+            #'ai-code-ghostel-image-preview--show-tall-preview-end nil t)
+  ;; Ghostel anchors a window that starts showing the session from window
+  ;; change functions.  They run after the hook above, and before this one.
+  (add-hook 'window-configuration-change-hook
+            #'ai-code-ghostel-image-preview--show-tall-preview-end nil t)
   (add-hook 'kill-buffer-hook
             #'ai-code-ghostel-image-preview-disable nil t)
   (ai-code-ghostel-image-preview-mode 1)
@@ -1731,6 +1843,10 @@ the global `mwheel-scroll-down-function'."
                #'ai-code-ghostel-image-preview--inhibit-anchor-p t)
   (remove-hook 'window-scroll-functions
                #'ai-code-ghostel-image-preview--window-scroll t)
+  (remove-hook 'pre-redisplay-functions
+               #'ai-code-ghostel-image-preview--show-tall-preview-end t)
+  (remove-hook 'window-configuration-change-hook
+               #'ai-code-ghostel-image-preview--show-tall-preview-end t)
   (remove-hook 'kill-buffer-hook
                #'ai-code-ghostel-image-preview-disable t)
   (setq-local ai-code-session-link-image-preview-position-function nil)

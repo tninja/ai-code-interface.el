@@ -586,11 +586,17 @@ image path."
                   ghostel-inhibit-anchor-functions))
     (should (memq #'ai-code-ghostel-image-preview--window-scroll
                   window-scroll-functions))
+    (dolist (hook '(pre-redisplay-functions window-configuration-change-hook))
+      (should (memq #'ai-code-ghostel-image-preview--show-tall-preview-end
+                    (buffer-local-value hook (current-buffer)))))
     (should (eq mwheel-scroll-up-function
                 #'ai-code-ghostel-image-preview--wheel-scroll-up))
     (should (eq mwheel-scroll-down-function
                 #'ai-code-ghostel-image-preview--wheel-scroll-down))
     (ai-code-ghostel-image-preview-disable)
+    (dolist (hook '(pre-redisplay-functions window-configuration-change-hook))
+      (should-not (memq #'ai-code-ghostel-image-preview--show-tall-preview-end
+                        (buffer-local-value hook (current-buffer)))))
     (should-not (local-variable-p 'mwheel-scroll-up-function))
     (should-not (local-variable-p 'mwheel-scroll-down-function))
     (should-not (bound-and-true-p ai-code-ghostel-image-preview-mode))
@@ -1069,7 +1075,7 @@ image path."
       (should-not pixel-called))))
 
 (ert-deftest test-ai-code-ghostel-image-preview--line-scroll-clears-scrollback-at-live-end ()
-  "Keyboard scrolling should resume following output once it reaches the end."
+  "Keyboard scrolling should resume following output only toward later text."
   (let (handled cleared)
     (cl-letf (((symbol-function
                 'ai-code-ghostel-image-preview--scroll-lines)
@@ -1080,12 +1086,22 @@ image path."
               ((symbol-function
                 'ai-code-ghostel-image-preview--clear-user-scroll-at-live-end)
                (lambda (window) (push window cleared)))
+              ((symbol-function
+                'ai-code-ghostel-image-preview-schedule-visible-linkify)
+               #'ignore)
               ((symbol-function 'scroll-up-line) #'ignore)
               ((symbol-function 'scroll-down-line) #'ignore))
       (dolist (state '(t nil))
         (setq handled state)
         (ai-code-ghostel-image-preview-scroll-line-down 1)
-        (ai-code-ghostel-image-preview-scroll-line-up 1))
+        (ai-code-ghostel-image-preview-scroll-line-up -1)
+        ;; Scrolling toward earlier output must preserve scrollback intent.
+        (ai-code-ghostel-image-preview-scroll-line-up 1)
+        (ai-code-ghostel-image-preview-scroll-line-down -1))
+      (let ((last-command 'ai-code-ghostel-image-preview-scroll-line-up)
+            (this-command nil)
+            (last-command-event ?\C-y))
+        (ai-code-ghostel-image-preview--window-scroll (selected-window) 1))
       ;; Reaching the end of the buffer is when the window meets live output.
       (setq handled 'error)
       (should-error (ai-code-ghostel-image-preview-scroll-line-down 1)
@@ -1273,6 +1289,132 @@ START and VSCROLL variables, and the line height is 18 pixels."
                            `((start ,link-row) (vscroll 0) (up 98))))
             ;; A scroll that stops below the preview is left to Emacs.
             (should (equal (run -18 3 0) '((up 18))))))))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--pixel-scroll-continues-inside-preview ()
+  "Scrolling down with a preview partly hidden should carry on through it."
+  (test-ai-code-ghostel-image-preview--with-preview-rows
+    (let (log)
+      (cl-letf (((symbol-function
+                  'ai-code-ghostel-image-preview--preview-pixel-height)
+                 (lambda (_overlay _window) 420))
+                ((symbol-function 'set-window-start)
+                 (lambda (_window position &optional _noforce)
+                   (push (list 'start position) log)
+                   (setq start position)))
+                ((symbol-function
+                  'ai-code-ghostel-image-preview--set-window-vscroll)
+                 (lambda (_window value)
+                   (push (list 'vscroll value) log)
+                   (setq vscroll value)))
+                ((symbol-function 'pixel-scroll-precision-scroll-down)
+                 (lambda (delta) (push (list 'down delta) log))))
+        (cl-flet ((run (pixels from-row from-vscroll)
+                    (setq start (funcall row from-row)
+                          vscroll from-vscroll
+                          log nil)
+                    (set-window-point window (point-min))
+                    (ai-code-ghostel-image-preview--scroll-pixels pixels)
+                    (nreverse log)))
+          (let ((below (funcall row 2)))
+            (should (equal (run 18 1 100) '((vscroll 118))))
+            ;; Point leaves the hidden link row, or redisplay goes back to it.
+            (should (= (window-point window) (overlay-start overlay)))
+            ;; This undoes the first upward step onto the preview.
+            (should (equal (run 18 1 384)
+                           `((start ,below) (vscroll 0))))
+            (should (>= (window-point window) below))
+            ;; Past the preview, the rest is an ordinary scroll.
+            (should (equal (run 54 1 384)
+                           `((start ,below) (vscroll 0) (down 36))))
+            ;; Anywhere else, Emacs scrolls.
+            (should (equal (run 18 1 0) '((down 18))))
+            (should (equal (run 18 3 0) '((down 18))))))))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--live-end-shows-end-of-tall-preview ()
+  "The live end should show the part of a preview that fits above the text."
+  (test-ai-code-ghostel-image-preview--with-preview-rows
+    (let ((body 200) measured)
+      (cl-letf (((symbol-function
+                  'ai-code-ghostel-image-preview--preview-pixel-height)
+                 (lambda (_overlay _window) 420))
+                ((symbol-function 'window-body-height)
+                 (lambda (&rest _args) body))
+                ((symbol-function 'subr-arity) (lambda (_subr) '(0 . 7)))
+                ((symbol-function 'window-text-pixel-size)
+                 (lambda (_window _from _to _x _y &optional _mode _ignore)
+                   measured)))
+        (cl-flet ((live-end (from height)
+                    (setq measured (list 100 height (funcall row from)))
+                    (ai-code-ghostel-image-preview--live-end-position window)))
+          ;; Emacs stopped below the preview with 146 pixels to spare.
+          (should (equal (live-end 2 54) (cons (funcall row 1) 274)))
+          ;; The text fills the window, or the rows above are plain text.
+          (should (equal (live-end 2 200) (cons (funcall row 2) 0)))
+          (should (equal (live-end 2 206) (cons (funcall row 2) 6)))
+          (should (equal (live-end 3 54) (cons (funcall row 3) 0))))))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--start-on-image-is-above-live-end ()
+  "A window starting on the image should compare like one on its link row."
+  (test-ai-code-ghostel-image-preview--with-preview-rows
+    (cl-letf (((symbol-function
+                'ai-code-ghostel-image-preview--live-end-position)
+               (lambda (_window) (cons (funcall row 1) 274))))
+      (setq start (overlay-start overlay)
+            vscroll 72)
+      (should-not (ai-code-ghostel-image-preview--at-live-end-p window))
+      (setq vscroll 274)
+      (should (ai-code-ghostel-image-preview--at-live-end-p window))
+      (setq start (funcall row 2)
+            vscroll 0)
+      (should (ai-code-ghostel-image-preview--at-live-end-p window)))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--anchor-below-tall-preview-is-corrected ()
+  "A window Ghostel anchored below a tall preview should show its end."
+  (test-ai-code-ghostel-image-preview--with-preview-rows
+    (let (anchored)
+      (cl-letf (((symbol-function
+                  'ai-code-ghostel-image-preview--live-end-position)
+                 (lambda (_window) (cons (funcall row 1) 274)))
+                ((symbol-function
+                  'ai-code-ghostel-image-preview--anchor-window)
+                 (lambda (_window) (setq anchored t))))
+        (cl-flet ((corrected-p (from-row &optional user-scrolled)
+                    (setq start (funcall row from-row)
+                          anchored nil
+                          ai-code-ghostel-image-preview--user-scrolled-windows
+                          (and user-scrolled (list window)))
+                    (ai-code-ghostel-image-preview--show-tall-preview-end
+                     window)
+                    anchored))
+          (should (corrected-p 2))
+          (should-not (corrected-p 2 'user-scrolled))
+          (should-not (corrected-p 1))
+          (should-not (corrected-p 3)))))))
+
+(ert-deftest test-ai-code-ghostel-image-preview--keys-at-live-end-follow-beside-image ()
+  "Reaching the live end by keyboard should follow output beside an image."
+  (test-ai-code-ghostel-image-preview--with-preview-rows
+    (let ((measured 0))
+      (cl-letf (((symbol-function
+                  'ai-code-ghostel-image-preview--live-end-position)
+                 (lambda (_window)
+                   (setq measured (1+ measured))
+                   (cons (funcall row 1) 274)))
+                ((symbol-function
+                  'ai-code-ghostel-image-preview--window-has-image-p)
+                 (lambda (_window) t)))
+        ;; Following windows skip `live-end-position' completely.
+        (setq ai-code-ghostel-image-preview--user-scrolled-windows nil)
+        (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end window)
+        (should (= measured 0))
+        (setq start (funcall row 1)
+              vscroll 256
+              ai-code-ghostel-image-preview--user-scrolled-windows (list window))
+        (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end window)
+        (should ai-code-ghostel-image-preview--user-scrolled-windows)
+        (setq vscroll 274)
+        (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end window)
+        (should-not ai-code-ghostel-image-preview--user-scrolled-windows)))))
 
 (ert-deftest test-ai-code-ghostel-image-preview--alignment-keeps-preview-link-row ()
   "A link row hiding part of its preview should keep its vscroll."
@@ -1550,7 +1692,9 @@ An image can still be in view there."
       (let ((window (selected-window))
             (start 1)
             (measured 0))
-        (cl-letf (((symbol-function 'window-body-height)
+        (cl-letf (((symbol-function 'display-graphic-p)
+                   (lambda (&optional _display) t))
+                  ((symbol-function 'window-body-height)
                    (lambda (_window &optional _pixelwise) 180))
                   ((symbol-function 'default-line-height)
                    (lambda () 18))
@@ -1572,7 +1716,6 @@ An image can still be in view there."
           (should (equal (ai-code-ghostel-image-preview--at-live-end-p window)
                          '(301 . 0)))
           (should (= measured 1)))))))
-
 (ert-deftest test-ai-code-ghostel-image-preview--line-scroll-declares-evil-properties ()
   "Remapped evil scrolls should not replace the last change for `.'."
   (let (declared)
