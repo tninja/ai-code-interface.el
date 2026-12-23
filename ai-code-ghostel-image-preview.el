@@ -394,11 +394,13 @@ at OVERLAY itself would start it in the middle of that line, and
   (when (and (window-live-p window)
              (buffer-live-p (window-buffer window)))
     (with-current-buffer (window-buffer window)
-      (when (or (ai-code-ghostel-image-preview--at-live-end-p window)
-                (when-let* ((end (ignore-errors (window-end window t)))
-                            ((>= end (point-max))))
-                  (not (ai-code-ghostel-image-preview--window-has-image-p
-                        window))))
+      (when (and (memq window
+                       ai-code-ghostel-image-preview--user-scrolled-windows)
+                 (or (ai-code-ghostel-image-preview--at-live-end-p window)
+                     (when-let* ((end (ignore-errors (window-end window t)))
+                                 ((>= end (point-max))))
+                       (not (ai-code-ghostel-image-preview--window-has-image-p
+                             window)))))
         (setq ai-code-ghostel-image-preview--user-scrolled-windows
               (delq window
                     ai-code-ghostel-image-preview--user-scrolled-windows))))))
@@ -1497,13 +1499,16 @@ Optional DELAYS overrides the default scan delays."
   "Record wheel intent and schedule image-layout recovery for WINDOW.
 Any other scroll that reaches live output, such as evil `G', resumes
 following it."
-  (if (and (ai-code-ghostel-image-preview--wheel-event-p last-command-event)
-           (ai-code-ghostel-image-preview--window-has-image-p window)
-           (not (and (ai-code-ghostel-image-preview--wheel-down-event-p
-                      last-command-event)
-                     (ai-code-ghostel-image-preview--at-live-end-p window))))
-      (ai-code-ghostel-image-preview--note-user-scroll window)
-    (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end window))
+  (cond
+   ((and (ai-code-ghostel-image-preview--wheel-event-p last-command-event)
+         (ai-code-ghostel-image-preview--window-has-image-p window)
+         (not (and (ai-code-ghostel-image-preview--wheel-down-event-p
+                    last-command-event)
+                   (ai-code-ghostel-image-preview--at-live-end-p window))))
+    (ai-code-ghostel-image-preview--note-user-scroll window))
+   ((not (eq (or this-command last-command)
+             'ai-code-ghostel-image-preview-scroll-line-up))
+    (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end window)))
   (ai-code-ghostel-image-preview-schedule-visible-linkify
    window (list ai-code-ghostel-image-preview-scroll-linkify-delay)))
 
@@ -1744,14 +1749,16 @@ While a local image preview is visible, scroll by pixels so an image
 taller than one line does not pass in a single step.  Otherwise run
 the line-scroll command this one remaps."
   (interactive "p")
-  (unwind-protect
-      (unless (ai-code-ghostel-image-preview--scroll-lines (or count 1))
-        (funcall (ai-code-ghostel-image-preview--remapped-command
-                  '(evil-scroll-line-down scroll-up-line)
-                  #'scroll-up-line)
-                 count))
-    (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end
-     (selected-window))))
+  (let ((lines (or count 1)))
+    (unwind-protect
+        (unless (ai-code-ghostel-image-preview--scroll-lines lines)
+          (funcall (ai-code-ghostel-image-preview--remapped-command
+                    '(evil-scroll-line-down scroll-up-line)
+                    #'scroll-up-line)
+                   count))
+      (when (> lines 0)
+        (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end
+         (selected-window))))))
 
 (defun ai-code-ghostel-image-preview-scroll-line-up (&optional count)
   "Scroll COUNT lines toward earlier output in an enabled Ghostel session.
@@ -1759,14 +1766,16 @@ While a local image preview is visible, scroll by pixels so an image
 taller than one line does not pass in a single step.  Otherwise run
 the line-scroll command this one remaps."
   (interactive "p")
-  (unwind-protect
-      (unless (ai-code-ghostel-image-preview--scroll-lines (- (or count 1)))
-        (funcall (ai-code-ghostel-image-preview--remapped-command
-                  '(evil-scroll-line-up scroll-down-line)
-                  #'scroll-down-line)
-                 count))
-    (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end
-     (selected-window))))
+  (let ((lines (or count 1)))
+    (unwind-protect
+        (unless (ai-code-ghostel-image-preview--scroll-lines (- lines))
+          (funcall (ai-code-ghostel-image-preview--remapped-command
+                    '(evil-scroll-line-up scroll-down-line)
+                    #'scroll-down-line)
+                   count))
+      (when (< lines 0)
+        (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end
+         (selected-window))))))
 
 (defun ai-code-ghostel-image-preview--wheel-scroll-up (&optional arg)
   "Scroll ARG lines toward later output for `mwheel-scroll'.

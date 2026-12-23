@@ -1075,7 +1075,7 @@ image path."
       (should-not pixel-called))))
 
 (ert-deftest test-ai-code-ghostel-image-preview--line-scroll-clears-scrollback-at-live-end ()
-  "Keyboard scrolling should resume following output once it reaches the end."
+  "Keyboard scrolling should resume following output only toward later text."
   (let (handled cleared)
     (cl-letf (((symbol-function
                 'ai-code-ghostel-image-preview--scroll-lines)
@@ -1086,12 +1086,22 @@ image path."
               ((symbol-function
                 'ai-code-ghostel-image-preview--clear-user-scroll-at-live-end)
                (lambda (window) (push window cleared)))
+              ((symbol-function
+                'ai-code-ghostel-image-preview-schedule-visible-linkify)
+               #'ignore)
               ((symbol-function 'scroll-up-line) #'ignore)
               ((symbol-function 'scroll-down-line) #'ignore))
       (dolist (state '(t nil))
         (setq handled state)
         (ai-code-ghostel-image-preview-scroll-line-down 1)
-        (ai-code-ghostel-image-preview-scroll-line-up 1))
+        (ai-code-ghostel-image-preview-scroll-line-up -1)
+        ;; Scrolling toward earlier output must preserve scrollback intent.
+        (ai-code-ghostel-image-preview-scroll-line-up 1)
+        (ai-code-ghostel-image-preview-scroll-line-down -1))
+      (let ((last-command 'ai-code-ghostel-image-preview-scroll-line-up)
+            (this-command nil)
+            (last-command-event ?\C-y))
+        (ai-code-ghostel-image-preview--window-scroll (selected-window) 1))
       ;; Reaching the end of the buffer is when the window meets live output.
       (setq handled 'error)
       (should-error (ai-code-ghostel-image-preview-scroll-line-down 1)
@@ -1384,20 +1394,27 @@ START and VSCROLL variables, and the line height is 18 pixels."
 (ert-deftest test-ai-code-ghostel-image-preview--keys-at-live-end-follow-beside-image ()
   "Reaching the live end by keyboard should follow output beside an image."
   (test-ai-code-ghostel-image-preview--with-preview-rows
-    (cl-letf (((symbol-function
-                'ai-code-ghostel-image-preview--live-end-position)
-               (lambda (_window) (cons (funcall row 1) 274)))
-              ((symbol-function
-                'ai-code-ghostel-image-preview--window-has-image-p)
-               (lambda (_window) t)))
-      (setq start (funcall row 1)
-            vscroll 256
-            ai-code-ghostel-image-preview--user-scrolled-windows (list window))
-      (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end window)
-      (should ai-code-ghostel-image-preview--user-scrolled-windows)
-      (setq vscroll 274)
-      (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end window)
-      (should-not ai-code-ghostel-image-preview--user-scrolled-windows))))
+    (let ((measured 0))
+      (cl-letf (((symbol-function
+                  'ai-code-ghostel-image-preview--live-end-position)
+                 (lambda (_window)
+                   (setq measured (1+ measured))
+                   (cons (funcall row 1) 274)))
+                ((symbol-function
+                  'ai-code-ghostel-image-preview--window-has-image-p)
+                 (lambda (_window) t)))
+        ;; Following windows skip `live-end-position' completely.
+        (setq ai-code-ghostel-image-preview--user-scrolled-windows nil)
+        (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end window)
+        (should (= measured 0))
+        (setq start (funcall row 1)
+              vscroll 256
+              ai-code-ghostel-image-preview--user-scrolled-windows (list window))
+        (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end window)
+        (should ai-code-ghostel-image-preview--user-scrolled-windows)
+        (setq vscroll 274)
+        (ai-code-ghostel-image-preview--clear-user-scroll-at-live-end window)
+        (should-not ai-code-ghostel-image-preview--user-scrolled-windows)))))
 
 (ert-deftest test-ai-code-ghostel-image-preview--alignment-keeps-preview-link-row ()
   "A link row hiding part of its preview should keep its vscroll."
