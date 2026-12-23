@@ -2,6 +2,14 @@
 * Release history
 
 ** Main branch change
+- Fix: Show the end of a tall Ghostel image preview above the last rows, by Silex (#724)
+- Fix: Stop mouse wheel scrolling at the last row of a Ghostel session, by Silex (#723)
+- Fix: Enable bracketed paste and Meta-Enter multiline input for Aider CLI sessions (#725)
+- Fix: Keep a tall Ghostel image preview in view when mouse wheel scrolling stops, by Silex (#722)
+- Refactor: Merge Create/Open task file into Task file action (=C-c a k=) (#721)
+- Feat: Offer the Grill Me harness for design and design implementation commands (#720)
+- Feat: Discuss and implement task designs in =ai-code-design.el= (#575, #584)
+- Fix: Preserve configured CLI arguments when accepting or editing the startup prompt, by sraizada42 (#719)
 - Feat: Add frame and tab-bar actions (=C-c a f=) to Task Management (#716, #717)
 - Fix: Use the configured Rovo CLI executable path for =C-c a u= upgrades, by sraizada42 (#715)
 - Refactor: Consolidate prompt editing, confirmation, and sending into =ai-code-prompt-pipeline.el= (#714)
