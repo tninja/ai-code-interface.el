@@ -202,11 +202,17 @@ When `ai-code-default-review-source' is set, return it directly."
   "Build a PR creation prompt.
 REVIEW-SOURCE, CURRENT-BRANCH, TARGET-BRANCH, and PR-TITLE
 define the PR request."
-  ;; DONE: it should ask user if this is a draft PR or not (y/n). If yes, the PR should be created as a draft PR. If no, the PR should be created as a normal PR.
   (let* ((source-instruction
           (ai-code--send-current-branch-pr-source-instruction review-source))
          (draft-pr-p
           (y-or-n-p "Create this PR as a draft? "))
+         (review-instruction
+          (if (y-or-n-p "Review the PR description locally before posting? ")
+              (concat "Show me the proposed title and description in this session. "
+                      "Ask whether to post or revise, then wait for my explicit approval "
+                      "before creating the PR. If I give feedback, show the revision "
+                      "and ask again. If I cancel, stop.\n   ")
+            ""))
          (pr-type-instruction
           (if draft-pr-p
               "Create a draft pull request. If you use GitHub CLI, pass `--draft`.\n"
@@ -217,8 +223,6 @@ define the PR request."
             (format "2. Use this PR title exactly: %s\n" pr-title))))
     (format "Create a pull request from branch %s into %s.
 
-%s
-
 PR Creation Steps:
 1. Inspect the exact committed branch diff against %s (base/head and changed files). Keep staged, unstaged, and unrelated work separate; do not describe them as part of the PR.
    %s
@@ -226,15 +230,16 @@ PR Creation Steps:
 4. Check reviewability of the actual diff: flag material unrelated changes, excessive formatting, redundant generated tests, or risk-heavy areas. Suggest a smaller/split PR only if it materially improves review; do not silently rewrite code or split branches.
 5. Gather existing verification evidence from the current AI coding session, linked task notes, actual test commands/results, CI for the relevant commit, and any completed deployment checks. Cite commands or links where useful; distinguish passed, failed, not run, not accessible, and unverified. Never invent test results, source links, or proof of correctness.
 6. Write a short, author-voiced PR description covering why, what changed, and verified evidence (with exact commands/links where useful). Call out material gaps, risks, and review hotspots without boilerplate or a large checklist for trivial changes.
-7. Create the requested PR using the chosen tool and draft/normal setting. Do not modify code, tests, Git commits, or branch contents as part of PR creation.
+7. %s%s Do not modify code, tests, Git commits, or branch contents as part of PR creation.
 8. Return the final PR URL, exact title, and exact description, plus any material reviewability concerns that could not be resolved.
 9. %s"
             current-branch
             target-branch
-            source-instruction
             target-branch
             pr-type-instruction
             title-instruction
+            review-instruction
+            source-instruction
             ai-code-github--pr-creation-no-code-change-note)))
 
 (defun ai-code--build-pr-feedback-check-init-prompt (review-source pr-url)

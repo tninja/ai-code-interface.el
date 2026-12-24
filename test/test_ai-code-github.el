@@ -318,6 +318,30 @@ Two overlapping lists would give the agent conflicting reporting rules."
       (should (string-match-p "create a normal pull request" (downcase prompt)))
       (should-not (string-match-p "draft pull request" (downcase prompt))))))
 
+(ert-deftest ai-code-test-send-pr-local-review-independent-of-draft ()
+  "Offer local review independently of draft status and PR source."
+  (dolist (source '(gh-cli github-mcp))
+    (dolist (draft '(nil t))
+      (dolist (review '(nil t))
+        (let (questions)
+          (cl-letf (((symbol-function 'y-or-n-p)
+                     (lambda (question)
+                       (push question questions)
+                       (if (string-match-p "draft" question) draft review))))
+            (let ((prompt (ai-code--build-send-current-branch-pr-init-prompt
+                           source "feature" "main")))
+              (should (equal (nreverse questions)
+                             '("Create this PR as a draft? "
+                               "Review the PR description locally before posting? ")))
+              (should (string-match-p (if draft "Create a draft" "Create a normal")
+                                      prompt))
+              (if review
+                  (progn
+                    (should (string-match-p "Show me the proposed title and description" prompt))
+                    (should (string-match-p "wait for my explicit approval" prompt))
+                    (should (string-match-p "show the revision" prompt)))
+                (should-not (string-match-p "wait for my explicit approval" prompt))))))))))
+
 (ert-deftest ai-code-test-send-pr-requires-original-intent-and-reviewable-scope ()
   "PR creation should trace original requirements and flag oversized changes."
   (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _args) nil)))
