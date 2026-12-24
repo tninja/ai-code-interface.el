@@ -14,6 +14,17 @@
 (require 'subr-x)
 (require 'ai-code-utils)
 
+(defcustom ai-code-ask-to-use-subagent nil
+  "When non-nil, offer to request a sub-agent before sending a prompt.
+Accepting adds an instruction for this send only.  The backend decides
+how to handle it.  Slash commands and restricted workflows skip the
+question."
+  :type 'boolean
+  :group 'ai-code)
+
+(defconst ai-code--subagent-prefix "Use a sub-agent for this task.\n\n"
+  "Instruction added to prompts when delegation is requested.")
+
 (defvar ai-code--prompt-already-edited nil
   "Non-nil when the complete prompt has already been edited for this send.")
 (defvar ai-code--suppress-org-summary-prompt nil)
@@ -91,7 +102,8 @@ Return nil when compose is cancelled."
 ORG-SUMMARY permits the opt-in Org result-summary question.  An enclosing
 summary suppression remains in effect.  ALLOW-PROVIDERS, when non-nil,
 retains only matching functions from `ai-code-prompt-suffix-functions'."
-  (let ((ai-code-use-prompt-suffix nil)
+  (let ((ai-code-ask-to-use-subagent nil)
+        (ai-code-use-prompt-suffix nil)
         (ai-code-prompt-suffix-functions
          (ai-code--filter-prompt-suffix-providers allow-providers))
         (ai-code--suppress-org-summary-prompt
@@ -109,7 +121,8 @@ suppression remains in effect.  Bindings are restored when BODY returns
 or signals an error.
 This controls prompt additions, not agent permissions or filesystem access."
   (declare (indent 1))
-  `(let ((ai-code-use-prompt-suffix nil)
+  `(let ((ai-code-ask-to-use-subagent nil)
+         (ai-code-use-prompt-suffix nil)
          (ai-code-prompt-suffix-functions
           (ai-code--filter-prompt-suffix-providers ,allow-providers))
          (ai-code--suppress-org-summary-prompt
@@ -251,7 +264,15 @@ SEND-FUNCTION, when non-nil, receives that same final text instead of
 the ordinary session transport.
 Provider errors abort both history and sending; history write errors
 are reported but do not prevent sending."
-  (let* ((final-prompt (ai-code--apply-prompt-suffixes prompt-text))
+  (let* ((prepared (ai-code--apply-prompt-suffixes prompt-text))
+         (final-prompt
+          (if (and ai-code-ask-to-use-subagent
+                   (not (string-blank-p prompt-text))
+                   (not (string-prefix-p "/" prompt-text))
+                   (not (string-prefix-p ai-code--subagent-prefix prompt-text))
+                   (y-or-n-p "Use a sub-agent for this prompt? "))
+              (concat ai-code--subagent-prefix prepared)
+            prepared))
          (full-prompt (concat final-prompt "\n"))
          (original-default-directory default-directory))
     (ai-code--record-prompt-history final-prompt)
