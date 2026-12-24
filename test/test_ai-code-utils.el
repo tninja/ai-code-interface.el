@@ -205,6 +205,102 @@
   (with-temp-buffer
     (should (equal (ai-code--get-context-files-string) ""))))
 
+(ert-deftest test-ai-code-utils-sensitive-context-file-detection ()
+  "Sensitive files should be detected while templates and normal code are allowed."
+  (dolist (sensitive '("/repo/.env"
+                       "/repo/.env.local"
+                       "/repo/.env.production"
+                       "/repo/.envrc"
+                       "/home/user/.authinfo"
+                       "/home/user/.authinfo.gpg"
+                       "/home/user/.netrc"
+                       "/home/user/.ssh/id_ed25519"
+                       "/repo/tls/server.key"
+                       "/repo/certs/client.pem"
+                       "/repo/config/secrets.yml"
+                       "/repo/gcp-credentials.json"
+                       "/home/user/.aws/credentials"
+                       "/home/user/.docker/config.json"
+                       "/home/user/.kube/config"
+                       "C:\\Users\\me\\.aws\\credentials"
+                       "C:\\repo\\.ENV.local"))
+    (should (ai-code--sensitive-context-file-p sensitive)))
+  (dolist (allowed '("/repo/.env.example"
+                     "/repo/.env.sample"
+                     "/repo/.env.template"
+                     "/repo/config/secrets.yml.example"
+                     "/home/user/.ssh/id_ed25519.pub"
+                     "/repo/src/secret_manager.py"
+                     "/repo/src/credentials_store.el"
+                     "/home/user/secret-project/main.el"))
+    (should-not (ai-code--sensitive-context-file-p allowed))))
+
+(ert-deftest test-ai-code-utils-get-window-files-skips-sensitive-files ()
+  "Skip sensitive buffers in `ai-code--get-window-files' and log a notice."
+  (let ((buf-code (generate-new-buffer " *test-code*"))
+        (buf-env (generate-new-buffer " *test-env*"))
+        (buf-key (generate-new-buffer " *test-key*"))
+        logged)
+    (unwind-protect
+        (progn
+          (with-current-buffer buf-code
+            (setq-local buffer-file-name "/repo/app.el"))
+          (with-current-buffer buf-env
+            (setq-local buffer-file-name "/repo/.env.local"))
+          (with-current-buffer buf-key
+            (setq-local buffer-file-name "/repo/tls/server.key"))
+          (cl-letf (((symbol-function 'window-list)
+                     (lambda (&rest _args) '(w1 w2 w3)))
+                    ((symbol-function 'window-buffer)
+                     (lambda (w)
+                       (pcase w
+                         ('w1 buf-code)
+                         ('w2 buf-env)
+                         ('w3 buf-key))))
+                    ((symbol-function 'message)
+                     (lambda (fmt &rest args)
+                       (setq logged (apply #'format fmt args)))))
+            (let ((result (ai-code--get-window-files)))
+              (should (equal result '("/repo/app.el")))
+              (should logged)
+              (should (string-match-p "omitted 2 sensitive file path(s)" logged))
+              (should (string-match-p "\\.env\\.local" logged))
+              (should (string-match-p "server\\.key" logged)))))
+      (kill-buffer buf-code)
+      (kill-buffer buf-env)
+      (kill-buffer buf-key))))
+
+(ert-deftest test-ai-code-utils-get-context-files-string-sensitive-current-file ()
+  "Keep the current file, omit other sensitive visible files, report only those."
+  (let ((buf-app (generate-new-buffer " *test-app*"))
+        (buf-secret (generate-new-buffer " *test-secret*"))
+        logged)
+    (unwind-protect
+        (with-temp-buffer
+          (setq-local buffer-file-name "/repo/.env")
+          (let ((buf-current (current-buffer)))
+            (with-current-buffer buf-app
+              (setq-local buffer-file-name "/repo/app.el"))
+            (with-current-buffer buf-secret
+              (setq-local buffer-file-name "/repo/secrets.yml"))
+            (cl-letf (((symbol-function 'window-list)
+                       (lambda (&rest _args) '(w1 w2 w3)))
+                      ((symbol-function 'window-buffer)
+                       (lambda (w)
+                         (pcase w
+                           ('w1 buf-current)
+                           ('w2 buf-app)
+                           ('w3 buf-secret))))
+                      ((symbol-function 'message)
+                       (lambda (fmt &rest args)
+                         (setq logged (apply #'format fmt args)))))
+              (should (equal (ai-code--get-context-files-string)
+                             "\nFiles:\n/repo/.env\n/repo/app.el"))
+              (should (string-match-p "secrets\\.yml" logged))
+              (should-not (string-match-p "\\.env" logged)))))
+      (kill-buffer buf-app)
+      (kill-buffer buf-secret))))
+
 (ert-deftest test-ai-code-utils-format-repo-context-info-nil-when-empty ()
   "format-repo-context-info should return nil when no context stored."
   (let ((ai-code--repo-context-info (make-hash-table :test #'equal)))
