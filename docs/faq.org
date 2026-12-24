@@ -8,6 +8,10 @@ See [[file:../README.org][installation in the README]], [[file:./backends.org][b
 
 AI Code preserves and displays the failed terminal buffer and adds a startup summary containing the backend, requested executable, working directory, process status, and exit status when known. The same summary appears in =*Messages*=. Arguments, environment values, and terminal output are omitted from the added diagnostics. Terminal setup errors, such as a missing dependency, retain their original error messages. A native terminal event pipe may not expose the CLI child's exit code, in which case the exit status is =unknown=.
 
+** How do I enter a literal prompt with Helm?
+
+Use =C-c RET= to accept exactly what you typed, including a leading =!=, ampersands or backslashes in paths. Helm can interpret your text as a search pattern and highlight a different history entry. Use =RET= to accept that selection as usual.
+
 ** How do I exit the Claude Code slash command menu?
 
 Try =Ctrl+Esc= if =Esc= alone does not work. See [[https://github.com/tninja/ai-code-interface.el/issues/398][issue #398]].

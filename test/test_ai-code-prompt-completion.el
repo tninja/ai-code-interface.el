@@ -635,6 +635,32 @@ walk through the release checklist
             (should (equal (car saved) "0"))))
       (delete-file file))))
 
+(defvar helm-comp-read-map)
+
+(ert-deftest ai-code-input-test-helm-literal-prompt ()
+  "Accept typed text even when Helm has selected a history match."
+  (let ((helm-comp-read-map (make-sparse-keymap))
+        (text "!find & C:\\tmp\\file")
+        saved)
+    (define-key helm-comp-read-map (kbd "RET") #'ignore)
+    (cl-letf (((symbol-function 'ai-code--read-input-history)
+               (lambda (_) '(t "old prompt")))
+              ((symbol-function 'ai-code--write-input-history)
+               (lambda (_ entries) (setq saved entries)))
+              ((symbol-function 'minibuffer-contents-no-properties) (lambda () text))
+              ((symbol-function 'helm-exit-and-execute-action)
+               (lambda (action) (funcall action "old prompt")))
+              ((symbol-function 'helm-comp-read)
+               (lambda (_prompt collection &rest args)
+                 (let ((map (plist-get args :keymap)))
+                   (should (equal collection '("old prompt")))
+                   (should (keymapp map))
+                   (should (eq (lookup-key map (kbd "RET")) #'ignore))
+                   (call-interactively (lookup-key map (kbd "C-c RET")))))))
+      (should (equal (ai-code-helm-read-string-with-history "Prompt: " "test.el") text))
+      (should (equal saved (list text "old prompt")))
+      (should-not (commandp (lookup-key helm-comp-read-map (kbd "C-c RET")))))))
+
 (ert-deftest ai-code-input-test-unparsable-history-is-not-overwritten ()
   "Reading a corrupt history file must not replace it with a single entry."
   (let* ((user-emacs-directory (file-name-as-directory
