@@ -21,6 +21,8 @@
 (require 'subr-x)
 
 (declare-function browse-url "browse-url" (url &optional new-window))
+(defvar helm-comp-read-map)
+(declare-function helm-exit-and-execute-action "helm-core" (action))
 (declare-function helm-comp-read "helm-mode" (prompt collection &rest args))
 (declare-function ai-code-backends-infra--session-buffer-p "ai-code-backends-infra" (buffer))
 (declare-function ai-code-backends-infra--linkify-session-region "ai-code-backends-infra" (start end))
@@ -90,6 +92,23 @@ always reads back as the list that was written."
           (recent (cl-subseq entries 0 (min (length entries) 1000))))
       (insert (prin1-to-string (mapcar #'substring-no-properties recent))))))
 
+(defun ai-code--helm-accept-literal-input ()
+  "Accept the minibuffer text verbatim regardless of the Helm selection."
+  (interactive)
+  (let ((input (minibuffer-contents-no-properties)))
+    (helm-exit-and-execute-action (lambda (_candidate) input))))
+
+(defun ai-code--helm-prompt-map ()
+  "Extend Helm's completion bindings only for AI Code prompts."
+  ;; The first call to `helm-comp-read' may still be an autoload.
+  (unless (boundp 'helm-comp-read-map)
+    (require 'helm-mode nil t))
+  (let ((map (make-sparse-keymap)))
+    (when (boundp 'helm-comp-read-map)
+      (set-keymap-parent map helm-comp-read-map))
+    (define-key map (kbd "C-c RET") #'ai-code--helm-accept-literal-input)
+    map))
+
 (defun ai-code-helm-read-string-with-history (prompt history-file-name &optional initial-input candidate-list)
   "Read a string with Helm completion using specified history file.
 PROMPT is the prompt string.
@@ -123,7 +142,8 @@ CANDIDATE-LIST is an optional list of candidate strings to show before history."
                  prompt
                  completion-list
                  :must-match nil
-                 :name "Helm Read String, Use C-c C-y to edit selected command. C-b and C-f to move cursor during editing"
+                 :keymap (ai-code--helm-prompt-map)
+                 :name "C-c RET: use typed text literally. C-c C-y: edit selection. C-b/C-f: move cursor."
                  :fuzzy nil
                  :initial-input initial-input)))
     ;; Add to history if non-empty, single-line and save.  Never rewrite a
