@@ -669,7 +669,7 @@ Return non-nil when an active transport session was removed."
          (active-buffer (current-buffer))
          (file-count (ai-code-mcp--count-project-files project-dir)))
     (format "Project: %s\nBuffer: %s\nFiles: %d"
-            project-dir
+            (ai-code-mcp--session-visible-path project-dir)
             (if (buffer-live-p active-buffer)
                 (buffer-name active-buffer)
               "No active buffer")
@@ -733,7 +733,8 @@ Coordinates ignore narrowing so they match `buffer_query' exact ranges."
         (with-current-buffer buffer
           `((ok . t)
             (buffer_name . ,(buffer-name buffer))
-            (file_path . ,(buffer-file-name buffer))
+            (file_path . ,(ai-code-mcp--session-visible-path
+                           (buffer-file-name buffer)))
             (major_mode . ,(symbol-name major-mode))
             (modified . ,(ai-code-mcp--json-bool
                           (buffer-modified-p)))
@@ -745,7 +746,8 @@ Coordinates ignore narrowing so they match `buffer_query' exact ranges."
             (column . ,(alist-get 'column position))
             (region_active . ,(alist-get 'region_active region-state))
             (region . ,(alist-get 'region region-state))
-            (default_directory . ,default-directory)
+            (default_directory . ,(ai-code-mcp--session-visible-path
+                                   default-directory))
             (snapshot_captured_at
              . ,(and (eq buffer source-buffer)
                      source-snapshot
@@ -774,7 +776,8 @@ Coordinates ignore narrowing so they match `buffer_query' exact ranges."
     (with-current-buffer buffer
       `((index . ,index)
         (buffer_name . ,(buffer-name buffer))
-        (file_path . ,(buffer-file-name buffer))
+        (file_path . ,(ai-code-mcp--session-visible-path
+                       (buffer-file-name buffer)))
         (major_mode . ,(symbol-name major-mode))
         (modified . ,(ai-code-mcp--json-bool
                       (buffer-modified-p)))
@@ -1443,7 +1446,9 @@ project buffer in scope has an active, idle diagnostics backend."
 The observation records an unavailable target when the file has no open
 buffer instead of incorrectly treating the missing diagnostics as clean."
   (let* ((file-path (ai-code-mcp--uri-to-file-path uri))
-         (buffer (and file-path (get-file-buffer file-path)))
+         (buffer (and file-path
+                      (or (get-file-buffer file-path)
+                          (find-buffer-visiting file-path))))
          (target
           (if buffer
               (ai-code-mcp--diagnostics-observe-buffer buffer)
@@ -1462,9 +1467,9 @@ buffer instead of incorrectly treating the missing diagnostics as clean."
   (let ((project-dir (ai-code-mcp--project-directory))
         targets)
     (dolist (buffer (buffer-list))
-      (when-let ((file-path (buffer-file-name buffer)))
+      (when-let* ((file-path (buffer-file-name buffer)))
         (when (or (not project-dir)
-                  (file-in-directory-p file-path project-dir))
+                  (ai-code-mcp--path-in-project-p file-path project-dir))
           (push (ai-code-mcp--diagnostics-observe-buffer buffer) targets))))
     (ai-code-mcp--make-diagnostics-observation
      "open_project_buffers"
@@ -1703,33 +1708,46 @@ Accepts local file URIs with no authority or with localhost authority."
       (url-unhex-string path))))
 
 (defun ai-code-mcp--uri-to-file-path (uri)
-  "Return file path for URI."
+  "Return file path for URI resolved in the active session."
   (when uri
-    (if (string-prefix-p "file://" uri)
-        (or (ai-code-mcp--local-file-uri-path uri)
-            (url-unhex-string (substring uri 7)))
-      uri)))
+    (ai-code-mcp--resolve-session-file-path
+     (if (string-prefix-p "file://" uri)
+         (or (ai-code-mcp--local-file-uri-path uri)
+             (url-unhex-string (substring uri 7)))
+       uri))))
 
 (defun ai-code-mcp--file-path-to-uri (file-path)
   "Return canonical file URI for FILE-PATH."
-  (url-encode-url (concat "file://" (expand-file-name file-path))))
+  (url-encode-url
+   (concat "file://"
+           (ai-code-mcp--session-visible-path
+            (expand-file-name file-path)))))
 
 (defun ai-code-mcp--project-files (project-dir)
   "Return absolute regular files inside PROJECT-DIR."
   (let* ((default-directory (file-name-as-directory project-dir))
          (project (project-current nil project-dir))
-         (project-root default-directory))
+         (project-root (file-name-as-directory
+                        (expand-file-name default-directory)))
+         (remote-prefix (file-remote-p project-root)))
     (or (ignore-errors
           (when (and project (fboundp 'project-files))
             (let ((vcs-root (expand-file-name (project-root project))))
               (seq-filter
                (lambda (file)
-                 (and (file-in-directory-p file project-root)
-                      (file-regular-p file)))
+                 (if remote-prefix
+                     (and (ai-code-mcp--same-host-p file project-root)
+                          (string-prefix-p project-root
+                                           (expand-file-name file)))
+                   (and (file-in-directory-p file project-root)
+                        (file-regular-p file))))
                (mapcar (lambda (file)
-                         (if (file-name-absolute-p file)
-                             file
-                           (expand-file-name file vcs-root)))
+                         (cond
+                          ((file-remote-p file) file)
+                          ((and remote-prefix (file-name-absolute-p file))
+                           (concat remote-prefix file))
+                          ((file-name-absolute-p file) file)
+                          (t (expand-file-name file vcs-root))))
                        (project-files project (list project-root)))))))
         (cl-labels
             ((collect-files (dir)
@@ -2402,13 +2420,63 @@ the tool supplies its own richer object schema and result shape.")
                "\n"))
    (t (format "%s" result))))
 
+(defun ai-code-mcp--same-host-p (left right)
+  "Return non-nil when paths LEFT and RIGHT belong to the same host."
+  (equal (and (stringp left) (file-remote-p left))
+         (and (stringp right) (file-remote-p right))))
+
+(defun ai-code-mcp--path-in-project-p (path project-dir)
+  "Return non-nil when PATH is inside PROJECT-DIR on the same host.
+Remote paths are compared lexically because same-host TRAMP
+`file-in-directory-p' costs one remote `file-truename' per PATH."
+  (and (stringp path)
+       (stringp project-dir)
+       (ai-code-mcp--same-host-p path project-dir)
+       (if (file-remote-p project-dir)
+           ;; ponytail: lexical check ignores remote symlinks; switch to
+           ;; `file-in-directory-p' if symlinked remote projects matter.
+           (string-prefix-p
+            (file-name-as-directory (expand-file-name project-dir))
+            (file-name-as-directory (expand-file-name path)))
+         (file-in-directory-p path project-dir))))
+
+(defun ai-code-mcp--session-base-directory ()
+  "Return the active session `:project-dir', or `default-directory'."
+  (or (plist-get (ai-code-mcp-get-session-context) :project-dir)
+      default-directory))
+
+(defun ai-code-mcp--resolve-session-file-path (file-path)
+  "Resolve FILE-PATH in the active session, preserving any TRAMP prefix."
+  (let* ((base-dir (ai-code-mcp--session-base-directory))
+         (remote-prefix (and (stringp base-dir) (file-remote-p base-dir))))
+    (cond
+     ((not (stringp file-path)) nil)
+     ((file-remote-p file-path)
+      (expand-file-name file-path))
+     ((and remote-prefix (file-name-absolute-p file-path))
+      (expand-file-name (concat remote-prefix file-path)))
+     (t
+      (expand-file-name file-path
+                        (and (stringp base-dir)
+                             (file-name-as-directory base-dir)))))))
+
+(defun ai-code-mcp--session-visible-path (file-path)
+  "Return FILE-PATH stripped of the active session TRAMP prefix when matching."
+  (when (stringp file-path)
+    (let ((base-dir (ai-code-mcp--session-base-directory)))
+      (if (and (stringp base-dir)
+               (file-remote-p base-dir)
+               (ai-code-mcp--same-host-p file-path base-dir))
+          (file-local-name file-path)
+        file-path))))
+
 (defun ai-code-mcp--project-buffer-entry (buffer project-dir)
   "Return buffer metadata for BUFFER when it belongs to PROJECT-DIR."
   (when (ai-code-mcp--buffer-in-project-p buffer project-dir)
     (with-current-buffer buffer
       `((name . ,(buffer-name buffer))
         (mode . ,major-mode)
-        (file . ,(buffer-file-name))
+        (file . ,(ai-code-mcp--session-visible-path (buffer-file-name)))
         (modified . ,(buffer-modified-p buffer))))))
 
 (defun ai-code-mcp--buffer-in-project-p (buffer project-dir)
@@ -2418,15 +2486,15 @@ the tool supplies its own richer object schema and result shape.")
          (let ((file (buffer-file-name))
                (buffer-dir default-directory))
            (or (and file
-                    (file-in-directory-p file project-dir))
+                    (ai-code-mcp--path-in-project-p file project-dir))
                (and buffer-dir
-                    (file-in-directory-p buffer-dir project-dir)))))))
+                    (ai-code-mcp--path-in-project-p buffer-dir project-dir)))))))
 
 (defun ai-code-mcp--project-directory ()
   "Return the best available project directory."
-  (or (when-let ((context (ai-code-mcp-get-session-context)))
+  (or (when-let* ((context (ai-code-mcp-get-session-context)))
         (plist-get context :project-dir))
-      (when-let ((project (project-current nil default-directory)))
+      (when-let* ((project (project-current nil default-directory)))
         (expand-file-name (project-root project)))
       default-directory))
 
@@ -2441,22 +2509,23 @@ internals) instead of walking the whole directory tree again."
 
 (defun ai-code-mcp--display-path (file-path)
   "Return FILE-PATH relative to the active project when possible."
-  (let* ((expanded-path (and file-path (expand-file-name file-path)))
+  (let* ((expanded-path
+          (and file-path (ai-code-mcp--resolve-session-file-path file-path)))
          (project-dir (ai-code-mcp--project-directory))
          (project-root (and project-dir
                             (file-name-as-directory
                              (expand-file-name project-dir)))))
     (if (and expanded-path
              project-root
-             (file-in-directory-p expanded-path project-root))
+             (ai-code-mcp--path-in-project-p expanded-path project-root))
         (file-relative-name expanded-path project-root)
-      expanded-path)))
+      (ai-code-mcp--session-visible-path expanded-path))))
 
 (defun ai-code-mcp--require-file-path (file-path)
   "Return FILE-PATH as an absolute path or signal an error."
   (unless file-path
     (error "Argument file_path is required"))
-  (expand-file-name file-path))
+  (ai-code-mcp--resolve-session-file-path file-path))
 
 (defun ai-code-mcp--file-buffer (file-path)
   "Return a live buffer visiting FILE-PATH, refreshing clean stale buffers."

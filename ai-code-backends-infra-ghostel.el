@@ -1271,15 +1271,17 @@ Ghostel owns terminal-model resizing through its mode-local window hooks."
 
 (defun ai-code-backends-infra-ghostel--resolve-program (program)
   "Resolve the active bare AI CLI PROGRAM to an executable path when possible.
-Explicit paths and programs outside the current AI CLI launch are preserved.
-An unresolved AI CLI name falls back to PROGRAM so Ghostel can report its
-normal startup error."
+Explicit paths, remote TRAMP directories, and programs outside the current
+AI CLI launch are preserved.  An unresolved AI CLI name falls back to PROGRAM
+so Ghostel can report its normal startup error."
   (let ((launch-program
          (and (boundp 'ai-code-backends-infra--launch-program)
               ai-code-backends-infra--launch-program)))
     (if (and (stringp program)
              (stringp launch-program)
              (string= program launch-program)
+             (not (and (stringp default-directory)
+                       (file-remote-p default-directory)))
              (not (file-name-directory program)))
         (or (executable-find program) program)
       program)))

@@ -1673,6 +1673,20 @@ another frame's tab first."
          (kill-buffer hidden-session)
          (kill-buffer second-session))))))
 
+(ert-deftest test-ai-code-session--normalize-directory-skips-remote-truename ()
+  "Remote TRAMP session roots should normalize lexically without `file-truename'."
+  (let ((truename-called nil))
+    (cl-letf (((symbol-function 'file-remote-p)
+               (lambda (path &rest _args)
+                 (and (stringp path) (string-prefix-p "/scp:" path) "/scp:taphonomy:")))
+              ((symbol-function 'file-truename)
+               (lambda (path &rest _args)
+                 (setq truename-called t)
+                 path)))
+      (should (equal "/scp:taphonomy:/var/repo/"
+                     (ai-code-session--normalize-directory
+                      "/scp:taphonomy:/var/repo")))
+      (should-not truename-called))))
 
 (ert-deftest ai-code-test-session-refresh-shares-git-without-changing-activity ()
   "Share Git data within one worktree and one refresh only."
@@ -1702,6 +1716,7 @@ another frame's tab first."
                                 (mapcar #'seconds-to-time '(3 2 1))))
                  (should (= 6 (length calls) (length (delete-dups calls))))))))
        (mapc #'kill-buffer buffers)))))
+
 (provide 'test_ai-code-session)
 
 ;;; test_ai-code-session.el ends here

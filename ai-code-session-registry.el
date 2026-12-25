@@ -64,11 +64,16 @@ reuse this cache.  `ai-code-session-refresh' clears it.")
    (t nil)))
 
 (defun ai-code-session--normalize-directory (directory)
-  "Return DIRECTORY as a canonical absolute directory path."
+  "Return DIRECTORY as a canonical absolute directory path.
+Remote TRAMP paths are normalized lexically without remote `file-truename'
+round trips."
   (when (and (stringp directory)
              (not (string-empty-p directory)))
-    (file-name-as-directory
-     (file-truename (expand-file-name directory)))))
+    (let ((expanded (expand-file-name directory)))
+      (file-name-as-directory
+       (if (file-remote-p expanded)
+           expanded
+         (file-truename expanded))))))
 
 (defun ai-code-session--project-root (directory)
   "Return the main Git repository root for DIRECTORY, or normalized DIRECTORY.
