@@ -342,7 +342,7 @@ When NO-RENEW is non-nil, do not extend the session's token expiry yet."
        process id
        (or (plist-get transport-error :code) -32600)
        (or (plist-get transport-error :message) transport-error)
-       400
+       (or (plist-get transport-error :http-status) 400)
        (plist-get transport-error :data)))
      ((not (ai-code-mcp-http-server--method-allowed-p
             method context modern request))
@@ -352,12 +352,15 @@ When NO-RENEW is non-nil, do not extend the session's token expiry yet."
       (let* ((transport-session-id
               (when (equal method "initialize")
                 (ai-code-mcp-http-server--begin-legacy-session params)))
-             (_completed
+             (completed
               (when (equal method "notifications/initialized")
                 (ai-code-mcp-http-server--complete-legacy-session request)))
              (response-headers
               (when transport-session-id
                 `(("MCP-Session-Id" . ,transport-session-id)))))
+        (unless (or modern transport-session-id completed)
+          (ai-code-mcp-touch-transport-session
+           context (cdr (assoc "mcp-session-id" (plist-get request :headers)))))
         (ai-code-mcp-http-server--dispatch-request
          process json-object modern response-headers))))))
 
@@ -509,38 +512,28 @@ to a successful response."
     (let* ((headers (plist-get request :headers))
            (actual-session-id (cdr (assoc "mcp-session-id" headers)))
            (actual-version (cdr (assoc "mcp-protocol-version" headers)))
-           (has-transport-table
-            (or (equal method "notifications/initialized")
-                (plist-get context :legacy-initialized)
-                (plist-get context :transport-sessions))))
-      (if has-transport-table
-          (let ((transport-entry
-                 (ai-code-mcp-get-transport-session context actual-session-id)))
-            (cond
-             ((null transport-entry)
-              (list :code -32600
-                    :message "Missing or invalid MCP-Session-Id header"))
-             ((let ((expected-version
-                     (plist-get transport-entry :protocol-version)))
-                (and expected-version
-                     (not (equal expected-version
-                                 (ai-code-mcp--effective-protocol-version
-                                  expected-version actual-version)))))
-              (list :code -32600
-                    :message "Missing or invalid MCP-Protocol-Version header"))))
-        (let ((expected-session-id (plist-get context :transport-session-id))
-              (expected-version (plist-get context :protocol-version)))
-          (cond
-           ((and expected-session-id
-                 (not (equal expected-session-id actual-session-id)))
-            (list :code -32600
-                  :message "Missing or invalid MCP-Session-Id header"))
-           ((and expected-version
-                 (not (equal expected-version
-                             (ai-code-mcp--effective-protocol-version
-                              expected-version actual-version))))
-            (list :code -32600
-                  :message "Missing or invalid MCP-Protocol-Version header"))))))))
+           (use-table (or (equal method "notifications/initialized")
+                          (plist-get context :legacy-initialized)
+                          (plist-get context :transport-sessions)))
+           (entry (if use-table
+                      (ai-code-mcp-get-transport-session context actual-session-id)
+                    context))
+           (expected-version (plist-get entry :protocol-version))
+           (expected-id (plist-get context :transport-session-id)))
+      (cond
+       ((and (not actual-session-id) (or use-table expected-id))
+        (list :code -32600 :message "Missing MCP-Session-Id header"))
+       ((and actual-session-id
+             (if use-table
+                 (null entry)
+               (not (equal actual-session-id expected-id))))
+        (list :code -32600 :http-status 404 :message "Unknown MCP session"))
+       ((and expected-version
+             (not (equal expected-version
+                         (ai-code-mcp--effective-protocol-version
+                          expected-version actual-version))))
+        (list :code -32600
+              :message "Missing or invalid MCP-Protocol-Version header"))))))
 
 (defun ai-code-mcp-http-server--method-allowed-p
     (method context modern &optional request)

@@ -497,11 +497,28 @@ prompt can resume an idle agent without restarting its CLI process."
                 (plist-get context :transport-sessions)))))
 
 (defun ai-code-mcp--put-transport-session (sessions transport-session-id entry)
-  "Store ENTRY for TRANSPORT-SESSION-ID at the front of SESSIONS."
-  (let ((updated (cons (cons transport-session-id entry)
-                       (assoc-delete-all transport-session-id
-                                         (copy-sequence sessions)))))
-    (seq-take updated ai-code-mcp--max-transport-sessions)))
+  "Store ENTRY for TRANSPORT-SESSION-ID at the front of SESSIONS.
+At capacity, evict the least recently used unfinished handshake first,
+falling back to the least recently used ready transport."
+  (let ((others (assoc-delete-all transport-session-id (copy-sequence sessions))))
+    (when (>= (length others) ai-code-mcp--max-transport-sessions)
+      (let* ((oldest-first (reverse others))
+             (pending (seq-find (lambda (pair)
+                                  (eq (plist-get (cdr pair) :state) 'initializing))
+                                oldest-first)))
+        (setq others (delq (or pending (car oldest-first)) others))))
+    (cons (cons transport-session-id entry) others)))
+
+(defun ai-code-mcp-touch-transport-session (context transport-session-id)
+  "Record activity on TRANSPORT-SESSION-ID in CONTEXT after validation."
+  (when-let ((entry (ai-code-mcp-get-transport-session
+                     context transport-session-id)))
+    (setf (plist-get entry :updated-at) (current-time))
+    (let ((sessions (plist-get context :transport-sessions)))
+      (unless (equal transport-session-id (caar sessions))
+        (setf (plist-get context :transport-sessions)
+              (ai-code-mcp--put-transport-session
+               sessions transport-session-id entry))))))
 
 (defun ai-code-mcp--effective-protocol-version (expected-version actual-version)
   "Resolve ACTUAL-VERSION against EXPECTED-VERSION.
