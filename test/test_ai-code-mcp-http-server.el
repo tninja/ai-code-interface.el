@@ -158,6 +158,8 @@
          (source-buffer (generate-new-buffer " *ai-code-mcp-http-fixture*")))
      (unwind-protect
          (progn
+           ;; Match agent startup and keep tool loading outside the HTTP timeout.
+           (ai-code-mcp-builtins-setup)
            (ai-code-mcp-register-session
             ,(or session-id "modern-session") project-dir source-buffer
             (list :token ,token :state ,state))
@@ -950,6 +952,144 @@
             (should (time-equal-p renewed-expiry
                                   (plist-get (ai-code-mcp-get-session-context "http-session")
                                              :expires-at)))))))))
+
+(ert-deftest ai-code-test-mcp-http-server-isolates-concurrent-legacy-transport-sessions ()
+  "Multiple MCP clients sharing one bearer token must not clobber each other."
+  (ai-code-test-mcp-http--with-server
+      (port "multi-client-token" 'ready "multi-client-session")
+    (let* ((base-headers
+            '(("Authorization" . "Bearer multi-client-token")
+              ("Content-Type" . "application/json")
+              ("Accept" . "application/json, text/event-stream")))
+           (init-client
+            (lambda (version client-name)
+              (let ((resp
+                     (ai-code-test-mcp-http--exchange
+                      port "POST" "/mcp" base-headers
+                      (json-encode
+                       `((jsonrpc . "2.0")
+                         (id . 1)
+                         (method . "initialize")
+                         (params . ((protocolVersion . ,version)
+                                    (capabilities . ())
+                                    (clientInfo . ((name . ,client-name)
+                                                   (version . "1"))))))))))
+                (should (= 200 (ai-code-test-mcp-http-response-status resp)))
+                (cdr (assoc "mcp-session-id"
+                            (ai-code-test-mcp-http-response-headers resp))))))
+           (ready-client
+            (lambda (tid version)
+              (ai-code-test-mcp-http--exchange
+               port "POST" "/mcp"
+               (append base-headers
+                       `(("MCP-Session-Id" . ,tid)
+                         ,@(when version
+                             `(("MCP-Protocol-Version" . ,version)))))
+               (json-encode
+                '((jsonrpc . "2.0")
+                  (method . "notifications/initialized"))))))
+           (list-tools
+            (lambda (tid version)
+              (ai-code-test-mcp-http--exchange
+               port "POST" "/mcp"
+               (append base-headers
+                       `(("MCP-Session-Id" . ,tid)
+                         ,@(when version
+                             `(("MCP-Protocol-Version" . ,version)))))
+               (json-encode
+                '((jsonrpc . "2.0")
+                  (id . 2)
+                  (method . "tools/list")))))))
+      ;; 1. Overlapping handshakes (init A, init B, ready A, ready B) both succeed.
+      (let ((tid-a (funcall init-client "2025-06-18" "codex-main"))
+            (tid-b (funcall init-client "2025-11-25" "codex-probe")))
+        (should-not (equal tid-a tid-b))
+        (should (= 202 (ai-code-test-mcp-http-response-status
+                        (funcall ready-client tid-a "2025-06-18"))))
+        ;; While B is still initializing, A is usable and B is gated as not ready.
+        (should (= 200 (ai-code-test-mcp-http-response-status
+                        (funcall list-tools tid-a "2025-06-18"))))
+        (should (= 400 (ai-code-test-mcp-http-response-status
+                        (funcall list-tools tid-b "2025-11-25"))))
+        ;; Cross-client protocol version mismatch is rejected per transport session.
+        (should (= 400 (ai-code-test-mcp-http-response-status
+                        (funcall list-tools tid-a "2025-11-25"))))
+        ;; Completing B makes both A and B usable concurrently.
+        (should (= 202 (ai-code-test-mcp-http-response-status
+                        (funcall ready-client tid-b "2025-11-25"))))
+        (should (= 200 (ai-code-test-mcp-http-response-status
+                        (funcall list-tools tid-a "2025-06-18"))))
+        (should (= 200 (ai-code-test-mcp-http-response-status
+                        (funcall list-tools tid-b "2025-11-25"))))
+        ;; 2025-03-26 client omitting MCP-Protocol-Version header also coexists.
+        (let ((tid-c (funcall init-client "2025-03-26" "legacy-client")))
+          (should (= 202 (ai-code-test-mcp-http-response-status
+                          (funcall ready-client tid-c nil))))
+          (should (= 200 (ai-code-test-mcp-http-response-status
+                          (funcall list-tools tid-c nil)))))
+        ;; DELETE /mcp terminates only tid-b while tid-a stays active.
+        (should (= 202 (ai-code-test-mcp-http-response-status
+                        (ai-code-test-mcp-http--exchange
+                         port "DELETE" "/mcp"
+                         `(("Authorization" . "Bearer multi-client-token")
+                           ("MCP-Session-Id" . ,tid-b))
+                         ""))))
+        (should (= 404 (ai-code-test-mcp-http-response-status
+                        (ai-code-test-mcp-http--exchange
+                         port "DELETE" "/mcp"
+                         `(("Authorization" . "Bearer multi-client-token")
+                           ("MCP-Session-Id" . ,tid-b))
+                         ""))))
+        (should (= 404 (ai-code-test-mcp-http-response-status
+                        (funcall list-tools tid-b "2025-11-25"))))
+        (should (= 200 (ai-code-test-mcp-http-response-status
+                        (funcall list-tools tid-a "2025-06-18"))))))))
+
+(defun ai-code-test-mcp-http--list-status (port token tid &optional version)
+  "Return the tools/list status for PORT, TOKEN, transport TID and VERSION."
+  (ai-code-test-mcp-http-response-status
+   (ai-code-test-mcp-http--exchange
+    port "POST" "/mcp"
+    `(("Authorization" . ,(concat "Bearer " token))
+      ("Content-Type" . "application/json")
+      ("Accept" . "application/json, text/event-stream")
+      ("MCP-Session-Id" . ,tid)
+      ("MCP-Protocol-Version" . ,(or version "2025-11-25")))
+    (json-encode '((jsonrpc . "2.0") (id . 2) (method . "tools/list"))))))
+
+(ert-deftest ai-code-test-mcp-http-server-rejects-unknown-transport-id ()
+  "A stale ID should trigger reinitialization even before the first handshake."
+  (ai-code-test-mcp-http--with-server (port "token" 'ready)
+    (should (= 404 (ai-code-test-mcp-http--list-status
+                    port "token" "stale")))))
+
+(ert-deftest ai-code-test-mcp-http-server-evicts-incomplete-handshake-first ()
+  "An unfinished handshake should be evicted before a ready transport."
+  (ai-code-test-mcp-http--with-server (port "token" 'ready)
+    (let* ((ai-code-mcp--max-transport-sessions 2)
+           (main (ai-code-test-mcp-http--legacy-ready port "token"))
+           (probe (ai-code-test-mcp-http--legacy-initialize port "token"))
+           (pending (cdr (assoc "mcp-session-id"
+                                (ai-code-test-mcp-http-response-headers probe))))
+           (new (ai-code-test-mcp-http--legacy-ready port "token")))
+      (should (= 200 (ai-code-test-mcp-http--list-status port "token" main)))
+      (should (= 404 (ai-code-test-mcp-http--list-status
+                      port "token" pending)))
+      (should (= 200 (ai-code-test-mcp-http--list-status port "token" new))))))
+
+(ert-deftest ai-code-test-mcp-http-server-evicts-least-recently-used-transport ()
+  "Only valid traffic should refresh the recency of a ready transport."
+  (ai-code-test-mcp-http--with-server (port "token" 'ready)
+    (let* ((ai-code-mcp--max-transport-sessions 2)
+           (a (ai-code-test-mcp-http--legacy-ready port "token"))
+           (b (ai-code-test-mcp-http--legacy-ready port "token")))
+      (should (= 200 (ai-code-test-mcp-http--list-status port "token" a)))
+      (should (= 400 (ai-code-test-mcp-http--list-status
+                      port "token" b "2025-06-18")))
+      (let ((c (ai-code-test-mcp-http--legacy-ready port "token")))
+        (should (= 200 (ai-code-test-mcp-http--list-status port "token" a)))
+        (should (= 404 (ai-code-test-mcp-http--list-status port "token" b)))
+        (should (= 200 (ai-code-test-mcp-http--list-status port "token" c)))))))
 
 (provide 'test_ai-code-mcp-http-server)
 

@@ -173,6 +173,16 @@ baseline in the model context itself.")
   '("2025-11-25" "2025-06-18" "2025-03-26")
   "Initialization-based MCP protocol versions supported by the server.")
 
+(defconst ai-code-mcp--max-transport-sessions 64
+  "Maximum concurrent legacy HTTP transport sessions kept per bearer token.")
+
+(defconst ai-code-mcp--server-instructions
+  (concat "Live Emacs editor, project, and debugging tools "
+          "(diagnostics_baseline, get_diagnostics, get_org_heading_context, "
+          "buffer_query, imenu_list_symbols, xref_find_references) "
+          "for live context and validation.")
+  "Server instructions returned by MCP initialization and discovery.")
+
 (defconst ai-code-mcp--builtin-tool-specs
   '((:function ai-code-mcp-project-info
      :name "project_info"
@@ -480,6 +490,43 @@ prompt can resume an idle agent without restarting its CLI process."
     (puthash session-id context ai-code-mcp--sessions)
     context))
 
+(defun ai-code-mcp-get-transport-session (context transport-session-id)
+  "Return transport session plist for TRANSPORT-SESSION-ID in CONTEXT, or nil."
+  (when (and context (stringp transport-session-id))
+    (cdr (assoc transport-session-id
+                (plist-get context :transport-sessions)))))
+
+(defun ai-code-mcp--put-transport-session (sessions transport-session-id entry)
+  "Store ENTRY for TRANSPORT-SESSION-ID at the front of SESSIONS.
+At capacity, evict the least recently used unfinished handshake first,
+falling back to the least recently used ready transport."
+  (let ((others (assoc-delete-all transport-session-id (copy-sequence sessions))))
+    (when (>= (length others) ai-code-mcp--max-transport-sessions)
+      (let* ((oldest-first (reverse others))
+             (pending (seq-find (lambda (pair)
+                                  (eq (plist-get (cdr pair) :state) 'initializing))
+                                oldest-first)))
+        (setq others (delq (or pending (car oldest-first)) others))))
+    (cons (cons transport-session-id entry) others)))
+
+(defun ai-code-mcp-touch-transport-session (context transport-session-id)
+  "Record activity on TRANSPORT-SESSION-ID in CONTEXT after validation."
+  (when-let ((entry (ai-code-mcp-get-transport-session
+                     context transport-session-id)))
+    (setf (plist-get entry :updated-at) (current-time))
+    (let ((sessions (plist-get context :transport-sessions)))
+      (unless (equal transport-session-id (caar sessions))
+        (setf (plist-get context :transport-sessions)
+              (ai-code-mcp--put-transport-session
+               sessions transport-session-id entry))))))
+
+(defun ai-code-mcp--effective-protocol-version (expected-version actual-version)
+  "Resolve ACTUAL-VERSION against EXPECTED-VERSION.
+MCP 2025-03-26 predates the `MCP-Protocol-Version' request header, so an
+absent header defaults to \"2025-03-26\" when that version was negotiated."
+  (or actual-version
+      (and (equal expected-version "2025-03-26") "2025-03-26")))
+
 (defun ai-code-mcp-begin-legacy-session
     (session-id transport-session-id protocol-version client-info)
   "Begin legacy MCP initialization for SESSION-ID.
@@ -488,29 +535,77 @@ PROTOCOL-VERSION and CLIENT-INFO record the negotiated client metadata."
   (let ((context (ai-code-mcp-get-session-context session-id)))
     (unless context
       (error "Unknown MCP session: %s" session-id))
-    (setq context (plist-put context :transport-session-id transport-session-id))
-    (setq context (plist-put context :protocol-version protocol-version))
-    (setq context (plist-put context :client-info client-info))
-    (setq context (plist-put context :state 'initializing))
-    (setq context (plist-put context :updated-at (current-time)))
-    (puthash session-id context ai-code-mcp--sessions)
-    context))
+    (let* ((now (current-time))
+           (transport-entry (list :protocol-version protocol-version
+                                  :client-info client-info
+                                  :state 'initializing
+                                  :updated-at now))
+           (transport-sessions
+            (ai-code-mcp--put-transport-session
+             (plist-get context :transport-sessions)
+             transport-session-id
+             transport-entry)))
+      (setq context (plist-put context :legacy-initialized t))
+      (setq context (plist-put context :transport-sessions transport-sessions))
+      (setq context (plist-put context :transport-session-id transport-session-id))
+      (setq context (plist-put context :protocol-version protocol-version))
+      (setq context (plist-put context :client-info client-info))
+      (unless (eq (plist-get context :state) 'ready)
+        (setq context (plist-put context :state 'initializing)))
+      (setq context (plist-put context :updated-at now))
+      (puthash session-id context ai-code-mcp--sessions)
+      context)))
 
 (defun ai-code-mcp-complete-legacy-session
     (session-id transport-session-id protocol-version)
   "Complete legacy initialization for SESSION-ID.
 TRANSPORT-SESSION-ID and PROTOCOL-VERSION must match the initialized session."
-  (let ((context (ai-code-mcp-get-session-context session-id)))
+  (let* ((context (ai-code-mcp-get-session-context session-id))
+         (transport-entry
+          (ai-code-mcp-get-transport-session context transport-session-id))
+         (expected-version (plist-get transport-entry :protocol-version))
+         (effective-version
+          (ai-code-mcp--effective-protocol-version
+           expected-version protocol-version)))
     (unless (and context
-                 (eq (plist-get context :state) 'initializing)
-                 (equal transport-session-id
-                        (plist-get context :transport-session-id))
-                 (equal protocol-version (plist-get context :protocol-version)))
+                 transport-entry
+                 (memq (plist-get transport-entry :state) '(initializing ready))
+                 (equal effective-version expected-version))
       (error "Invalid MCP initialized notification"))
-    (setq context (plist-put context :state 'ready))
-    (setq context (plist-put context :updated-at (current-time)))
-    (puthash session-id context ai-code-mcp--sessions)
-    context))
+    (let* ((now (current-time))
+           (ready-entry (plist-put (copy-sequence transport-entry)
+                                   :state 'ready))
+           (ready-entry (plist-put ready-entry :updated-at now))
+           (transport-sessions
+            (ai-code-mcp--put-transport-session
+             (plist-get context :transport-sessions)
+             transport-session-id
+             ready-entry)))
+      (setq context (plist-put context :transport-sessions transport-sessions))
+      (setq context (plist-put context :state 'ready))
+      (setq context (plist-put context :updated-at now))
+      (puthash session-id context ai-code-mcp--sessions)
+      context)))
+
+(defun ai-code-mcp-end-legacy-session (session-id transport-session-id)
+  "Terminate legacy TRANSPORT-SESSION-ID for SESSION-ID.
+Return non-nil when an active transport session was removed."
+  (let* ((context (ai-code-mcp-get-session-context session-id))
+         (existing (ai-code-mcp-get-transport-session
+                    context transport-session-id)))
+    (when (and context existing)
+      (let ((remaining
+             (assoc-delete-all
+              transport-session-id
+              (copy-sequence (plist-get context :transport-sessions)))))
+        (setq context (plist-put context :transport-sessions remaining))
+        (when (equal transport-session-id
+                     (plist-get context :transport-session-id))
+          (setq context
+                (plist-put context :transport-session-id (caar remaining))))
+        (setq context (plist-put context :updated-at (current-time)))
+        (puthash session-id context ai-code-mcp--sessions)
+        t))))
 
 (defmacro ai-code-mcp-with-session-context (session-id &rest body)
   "Run BODY with SESSION-ID project context."
@@ -1851,9 +1946,10 @@ When WHOLE-FILE is non-nil, inspect the root node instead."
          (ai-code-mcp-negotiate-legacy-version
           (alist-get 'protocolVersion params))))
     `((protocolVersion . ,protocol-version)
-    (capabilities . ((tools . ((listChanged . :json-false)))))
-    (serverInfo . ((name . "ai-code-mcp-tools")
-                   (version . "0.1.0"))))))
+      (capabilities . ((tools . ((listChanged . :json-false)))))
+      (serverInfo . ((name . "ai-code-mcp-tools")
+                     (version . "0.1.0")))
+      (instructions . ,ai-code-mcp--server-instructions))))
 
 (defun ai-code-mcp-negotiate-legacy-version (requested)
   "Return the supported legacy version negotiated for REQUESTED."
@@ -1867,8 +1963,7 @@ When WHOLE-FILE is non-nil, inspect the root node instead."
     (supportedVersions . [,ai-code-mcp--modern-protocol-version])
     (capabilities . ((tools . ((listChanged . :json-false)))))
     (_meta . ,(ai-code-mcp--server-meta))
-    (instructions
-     . "Use these tools for live Emacs context and Emacs-side validation.")
+    (instructions . ,ai-code-mcp--server-instructions)
     (ttlMs . 5000)
     (cacheScope . "private")))
 

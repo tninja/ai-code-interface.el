@@ -224,6 +224,9 @@ When nil, an available port is selected automatically."
             (ai-code-mcp-touch-session (car session))
             (let ((ai-code-mcp--current-session-id (car session)))
               (ai-code-mcp-http-server--handle-post process request)))
+           ((equal (plist-get request :method) "DELETE")
+            (ai-code-mcp-http-server--handle-delete
+             process request (car session)))
            (t
             (ai-code-mcp-http-server--send-response
              process 405 "text/plain" "Method Not Allowed"))))))
@@ -339,22 +342,25 @@ When NO-RENEW is non-nil, do not extend the session's token expiry yet."
        process id
        (or (plist-get transport-error :code) -32600)
        (or (plist-get transport-error :message) transport-error)
-       400
+       (or (plist-get transport-error :http-status) 400)
        (plist-get transport-error :data)))
      ((not (ai-code-mcp-http-server--method-allowed-p
-            method context modern))
+            method context modern request))
       (ai-code-mcp-http-server--send-json-error
        process id -32600 "MCP session is not ready" 400))
      (t
       (let* ((transport-session-id
               (when (equal method "initialize")
                 (ai-code-mcp-http-server--begin-legacy-session params)))
-             (_completed
+             (completed
               (when (equal method "notifications/initialized")
                 (ai-code-mcp-http-server--complete-legacy-session request)))
              (response-headers
               (when transport-session-id
                 `(("MCP-Session-Id" . ,transport-session-id)))))
+        (unless (or modern transport-session-id completed)
+          (ai-code-mcp-touch-transport-session
+           context (cdr (assoc "mcp-session-id" (plist-get request :headers)))))
         (ai-code-mcp-http-server--dispatch-request
          process json-object modern response-headers))))))
 
@@ -489,32 +495,66 @@ to a successful response."
          (not (listp (alist-get 'params json-object))))
     "JSON-RPC params must be an object")))
 
+(defun ai-code-mcp-http-server--handle-delete (process request session-id)
+  "Handle DELETE REQUEST on PROCESS for authenticated SESSION-ID."
+  (let ((transport-session-id
+         (cdr (assoc "mcp-session-id" (plist-get request :headers)))))
+    (if (ai-code-mcp-end-legacy-session session-id transport-session-id)
+        (progn
+          (ai-code-mcp-touch-session session-id)
+          (ai-code-mcp-http-server--send-accepted process))
+      (ai-code-mcp-http-server--send-response
+       process 404 "text/plain" "Not Found"))))
+
 (defun ai-code-mcp-http-server--legacy-transport-error (method request context)
   "Return a legacy transport error for METHOD, REQUEST, and CONTEXT."
   (unless (equal method "initialize")
     (let* ((headers (plist-get request :headers))
-           (expected-session-id (plist-get context :transport-session-id))
            (actual-session-id (cdr (assoc "mcp-session-id" headers)))
-           (expected-version (plist-get context :protocol-version))
-           (actual-version (cdr (assoc "mcp-protocol-version" headers))))
+           (actual-version (cdr (assoc "mcp-protocol-version" headers)))
+           (use-table (or (equal method "notifications/initialized")
+                          (plist-get context :legacy-initialized)
+                          (plist-get context :transport-sessions)))
+           (entry (if use-table
+                      (ai-code-mcp-get-transport-session context actual-session-id)
+                    context))
+           (expected-version (plist-get entry :protocol-version))
+           (expected-id (plist-get context :transport-session-id)))
       (cond
-       ((and expected-session-id
-             (not (equal expected-session-id actual-session-id)))
-        (list :code -32600
-              :message "Missing or invalid MCP-Session-Id header"))
+       ((and (not actual-session-id) (or use-table expected-id))
+        (list :code -32600 :message "Missing MCP-Session-Id header"))
+       ((and actual-session-id
+             (if use-table
+                 (null entry)
+               (not (equal actual-session-id expected-id))))
+        (list :code -32600 :http-status 404 :message "Unknown MCP session"))
        ((and expected-version
-             (not (equal expected-version actual-version)))
+             (not (equal expected-version
+                         (ai-code-mcp--effective-protocol-version
+                          expected-version actual-version))))
         (list :code -32600
               :message "Missing or invalid MCP-Protocol-Version header"))))))
 
-(defun ai-code-mcp-http-server--method-allowed-p (method context modern)
-  "Return non-nil when METHOD is valid for CONTEXT and protocol era MODERN."
+(defun ai-code-mcp-http-server--method-allowed-p
+    (method context modern &optional request)
+  "Return non-nil when METHOD is valid for CONTEXT and protocol era MODERN.
+When REQUEST is supplied for an initialized legacy session, check the
+readiness of its specific `MCP-Session-Id' transport entry."
   (if modern
       (or (member method '("server/discover" "tools/list" "ping"))
           (not (equal method "tools/call"))
           (eq (plist-get context :state) 'ready))
     (or (member method '("initialize" "notifications/initialized" "ping"))
-        (eq (plist-get context :state) 'ready))))
+        (if (or (plist-get context :legacy-initialized)
+                (plist-get context :transport-sessions))
+            (let* ((headers (and request (plist-get request :headers)))
+                   (actual-session-id (cdr (assoc "mcp-session-id" headers)))
+                   (transport-entry
+                    (ai-code-mcp-get-transport-session
+                     context actual-session-id)))
+              (and (eq (plist-get transport-entry :state) 'ready)
+                   (eq (plist-get context :state) 'ready)))
+          (eq (plist-get context :state) 'ready)))))
 
 (defun ai-code-mcp-http-server--begin-legacy-session (params)
   "Record a legacy MCP session initialized with PARAMS."

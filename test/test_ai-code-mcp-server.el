@@ -73,14 +73,23 @@ DIAGNOSTICS is an expression returning a list of mock diagnostic structs."
   "Expected built-in MCP tool names.")
 
 (ert-deftest ai-code-test-mcp-dispatch-initialize-returns-server-info ()
-  "Initialize should expose MCP protocol metadata."
+  "Initialize should expose MCP protocol metadata and server instructions."
   (should (fboundp 'ai-code-mcp-dispatch))
-  (let ((result (ai-code-mcp-dispatch "initialize")))
+  (let ((result (ai-code-mcp-dispatch "initialize"))
+        (discover (ai-code-mcp-dispatch "server/discover")))
     (should (equal "2025-11-25"
                    (alist-get 'protocolVersion result)))
     (should (alist-get 'tools (alist-get 'capabilities result)))
     (should (equal "ai-code-mcp-tools"
-                   (alist-get 'name (alist-get 'serverInfo result))))))
+                   (alist-get 'name (alist-get 'serverInfo result))))
+    (should (stringp (alist-get 'instructions result)))
+    (should (equal (alist-get 'instructions discover)
+                   (alist-get 'instructions result)))
+    (dolist (anchor '("diagnostics_baseline"
+                      "get_diagnostics"
+                      "get_org_heading_context"))
+      (should (string-match-p (regexp-quote anchor)
+                              (alist-get 'instructions result))))))
 
 (ert-deftest ai-code-test-mcp-make-tool-registers-schema-and-dispatches-call ()
   "Custom tools should appear in tools/list and run through tools/call."
