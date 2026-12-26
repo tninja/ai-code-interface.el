@@ -110,6 +110,50 @@
     (should (equal (ai-code--apply-prompt-suffixes "Prompt\nFIRST\nSECOND")
                    "Prompt\nFIRST\nSECOND"))))
 
+(ert-deftest ai-code-test-subagent-choice-applies-only-to-this-send ()
+  "Save and send the same prefix without changing the editable draft."
+  (let ((ai-code-ask-to-use-subagent t)
+        (ai-code-prompt-suffix-functions (list (lambda (_) "Rules")))
+        (ai-code--last-sent-prompt nil)
+        (ai-code--last-prompt-request nil)
+        (choices '(t nil))
+        saved sent)
+    (cl-letf (((symbol-function 'y-or-n-p)
+               (lambda (question)
+                 (should (equal question "Use a sub-agent for this prompt? "))
+                 (pop choices)))
+              ((symbol-function 'ai-code--record-prompt-history)
+               (lambda (text) (push text saved))))
+      (dotimes (_ 2)
+        (ai-code--insert-prompt "Check this" (lambda (text) (push text sent))
+                                :preprocess nil)
+        (should (equal ai-code--last-sent-prompt "Check this")))
+      (should-not choices)
+      (should (equal saved '("Check this\nRules"
+                             "Use a sub-agent for this task.\n\nCheck this\nRules")))
+      (should (equal sent (mapcar (lambda (text) (concat text "\n")) saved))))))
+
+(ert-deftest ai-code-test-subagent-skips-disabled-restricted-and-slash-sends ()
+  "Leave ordinary sends alone by default and respect prompt policies."
+  (let ((ai-code-ask-to-use-subagent nil)
+        (ai-code-prompt-suffix-functions nil)
+        (ai-code--last-sent-prompt nil)
+        (ai-code--last-prompt-request nil)
+        sent)
+    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) (ert-fail "Unexpected question")))
+              ((symbol-function 'ai-code--record-prompt-history) #'ignore)
+              ((symbol-function 'ai-code--send-prompt) (lambda (text) (push text sent))))
+      (ai-code--write-prompt-to-file-and-send "Default")
+      (let ((ai-code-ask-to-use-subagent t))
+        (ai-code-with-prompt-policy ()
+          (ai-code--write-prompt-to-file-and-send "Restricted"))
+        (ai-code--call-with-prompt-policy
+         (lambda () (ai-code--write-prompt-to-file-and-send "Policy")))
+        (ai-code--write-prompt-to-file-and-send "/review branch")
+        (ai-code--write-prompt-to-file-and-send "Use a sub-agent for this task.\n\nReplay"))
+      (should (equal sent '("Use a sub-agent for this task.\n\nReplay\n"
+                            "/review branch\n" "Policy\n" "Restricted\n" "Default\n"))))))
+
 (ert-deftest ai-code-test-submit-prompt-uses-one-prepared-text ()
   "Persist and send the same prepared prompt, evaluating providers once."
   (let* ((suffix-calls 0)

@@ -122,6 +122,7 @@ test results before accepting the work.
 - =ai-code-tdd-cycle=: run a guided TDD flow from the menu, including separate Red, Green, Blue stages or the combined one-prompt flows. Source: Kent Beck's [[https://newsletter.kentbeck.com/p/canon-tdd][Canon TDD]] and the Red-Green-Refactor cycle; the staged agent commands and Blue label are this package's presentation.
 - =ai-code-build-or-test-project=: run build, test, lint, or scoped Flycheck fixes from =C-c a b= when you want a direct verification or diagnostics step in the middle of the loop.
 - =ai-code-prompt-suffix=: add persistent project rules when needed, so repeated instructions such as response language, coding constraints, or test expectations do not have to be retyped in every prompt.
+- =ai-code-ask-to-use-subagent= (default =nil=): set this to =t= to choose whether to request a sub-agent before each send. Answering yes prefixes the prompt with “Use a sub-agent for this task.” The backend handles delegation. Slash commands and workflows that suppress automatic prompt additions skip the question.
 - =ai-code-grill-me-enabled=: offers /"Grill me before acting?"/ at send time for eligible prompts such as code changes, questions, TODOs, and general commands. Answer in the current agent session as the AI asks rounds of questions and waits for your confirmation before acting. Disabled by default; enable it with:
   #+begin_src emacs-lisp
   (setq ai-code-grill-me-enabled t)
