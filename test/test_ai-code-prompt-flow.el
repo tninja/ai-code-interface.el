@@ -68,6 +68,57 @@
       (should (equal replayed "Check the retry behavior independently\n"))
       (should (equal ai-code--last-sent-prompt "Check the retry behavior independently")))))
 
+(ert-deftest ai-code-flow-test-resend-last-prompt-asks-for-subagent-again ()
+  "Replay offers a fresh delegation choice but not automatic suffixes."
+  (with-temp-buffer
+    (let* ((target (current-buffer))
+           (draft "Review the PR")
+           (constraints "\n\nDo not edit files.")
+           (ai-code-ask-to-use-subagent t)
+           (ai-code--last-sent-prompt nil)
+           (ai-code--last-prompt-request nil)
+           (ai-code-use-compose-buffer nil)
+           (ai-code-prompt-preprocess-filepaths nil)
+           (ai-code-prompt-suffix-functions (list (lambda (_) "Automatic suffix")))
+           (choices '(t nil t))
+           saved sent)
+      (cl-letf (((symbol-function 'ai-code-compose-read)
+                 (lambda (_label initial)
+                   (should (equal initial draft))
+                   initial))
+                ((symbol-function 'y-or-n-p)
+                 (lambda (question)
+                   (should (equal question "Use a sub-agent for this prompt? "))
+                   (should choices)
+                   (pop choices)))
+                ((symbol-function 'ai-code--record-prompt-history)
+                 (lambda (text) (push text saved)))
+                ((symbol-function 'ai-code--send-prompt)
+                 (lambda (text) (push text sent)))
+                ((symbol-function 'ai-code-backends-infra-current-buffer-session)
+                 (lambda () target))
+                ((symbol-function 'ai-code--live-session-buffer-p)
+                 (lambda (buffer) (eq buffer target)))
+                ((symbol-function 'ai-code--send-prompt-to-session-buffer)
+                 (lambda (text buffer &optional _remember)
+                   (should (eq buffer target))
+                   (push text sent))))
+        (should (ai-code--confirm-and-send "Review: " draft
+                                          :force-compose t
+                                          :constraints constraints))
+        (should (equal ai-code--last-sent-prompt draft))
+        (org-mode)
+        (dotimes (_ 2)
+          (should (ai-code-send-last-prompt))
+          (should (equal ai-code--last-sent-prompt draft))))
+      (should-not choices)
+      (should (equal saved
+                     '("Use a sub-agent for this task.\n\nReview the PR\n\nDo not edit files."
+                       "Review the PR\n\nDo not edit files."
+                       "Use a sub-agent for this task.\n\nReview the PR\n\nDo not edit files.\nAutomatic suffix")))
+      (should (equal sent (mapcar (lambda (text) (concat text "\n")) saved)))
+      (should ai-code-ask-to-use-subagent))))
+
 (ert-deftest ai-code-flow-test-resend-last-prompt-cancel-and-dead-target ()
   "Skip sending and history if Compose is cancelled or the target goes away."
   (let ((ai-code--last-sent-prompt "Previous prompt")

@@ -11,6 +11,9 @@
 (require 'cl-lib)
 (require 'subr-x)
 
+(defconst ai-code--subagent-prefix "Use a sub-agent for this task.\n\n"
+  "Instruction added to prompts when delegation is requested.")
+
 (cl-defstruct ai-code-prompt-request draft constraints)
 
 (defvar ai-code--prompt-request nil

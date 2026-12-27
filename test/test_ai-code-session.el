@@ -183,6 +183,19 @@
   (should (equal (ai-code-session--prompt-summary "\n\n  fix the flaky login test  \nmore detail\n")
                  "fix the flaky login test")))
 
+(ert-deftest ai-code-test-session-prompt-summary-ignores-subagent-prefix ()
+  "Summarize the task rather than its automatic delegation instruction."
+  (let* ((prompt "Use a sub-agent for this task.\n\nFix the login bug\nMore detail")
+         (cell (ai-code-session-dashboard--prompt-cell prompt)))
+    (should (equal (substring-no-properties cell) "Fix the login bug"))
+    (should (equal (get-text-property 0 'help-echo cell) prompt))
+    (should (equal (ai-code-session--prompt-summary
+                    "Use a sub-agent for this task.\n\nGoal:\nFix the cache\nScope:\nFile: a.el")
+                   "Fix the cache"))
+    (should (equal (ai-code-session--prompt-summary
+                    "Explain this text\nUse a sub-agent for this task.\n\n")
+                   "Explain this text"))))
+
 (ert-deftest ai-code-test-session-note-prompt-keeps-bounded-copy ()
   "Recording a prompt keeps at most a bounded prefix of it."
   (ai-code-test-session--with-clean-registry
