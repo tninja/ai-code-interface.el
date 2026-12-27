@@ -699,7 +699,7 @@
              (ai-code--menu-agile-development
               ai-code-init-project ai-code-git-worktree-action)
              (ai-code--menu-other-tools
-              ai-code-speech-to-text-input ai-code-frame-tab-action)))
+              ai-code-take-notes ai-code-speech-to-text-input)))
     (pcase-let ((`(,group ,first ,second) group-and-pair))
       (let ((commands (mapcar (lambda (suffix)
                                (plist-get (cdr suffix) :command))

@@ -881,10 +881,10 @@ directly modify agent configurations."
 
 (transient-define-group ai-code--menu-other-tools
   (ai-code--infix-toggle-auto-follow-up)
-  (":" "Speech to text input" ai-code-speech-to-text-input)
   ("f" "Frame / tab-bar actions" ai-code-frame-tab-action)
   ("/" "Search notes with AI" ai-code-search-notes-with-ai)
   ("n" "Take notes from AI session" ai-code-take-notes)
+  (":" "Speech to text input" ai-code-speech-to-text-input)
   ("p" "Open prompt history file" ai-code-open-prompt-file)
   ("+" "Create file or dir with AI" ai-code-create-file-or-dir)
   ("P" "Migrate MCPs/plugins from agent" ai-code-migrate-agent-integrations)
