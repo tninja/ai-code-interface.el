@@ -836,7 +836,6 @@ directly modify agent configurations."
   ("@" "Context (copy/add/show/clear)" ai-code-context-action)
   ("Q" "Send quick prompt" ai-code-send-quick-prompt)
   ;; ("y" "Send last prompt" ai-code-send-last-prompt)
-  (":" "Speech to text input" ai-code-speech-to-text-input)
   )
 
 ;;;###autoload (autoload 'ai-code-insert-menu "ai-code" nil t)
@@ -872,16 +871,17 @@ directly modify agent configurations."
   ("v" "GitHub PR AI Action" ai-code-pull-or-review-diff-file)
   ;; DONE: Move ai-code-derive-architecture-guardrails ai-code-file.el. Add a new menu item: "Derive architecture document", bind to D. It let user choose from complet-reading: Derive Architecture Guardrails, and Derive DDD Context for Repo. No need to keep other two separate menu items
   ("d" "Derive Repo Document" ai-code-derive-architecture-document)
+  ("!" "Run Current File or Command" ai-code-run-current-file-or-shell-cmd)
   ("b" "Build/Test/Diagnostics (AI follow-up)" ai-code-build-or-test-project)
   ("e" "Investigate exception (C-u: clipboard)" ai-code-investigate-exception)
   ("j" "Debug Emacs runtime" ai-code-debug-emacs-runtime)
+  ("." "Init projectile and gtags" ai-code-init-project)
   ("w" "Git worktree actions" ai-code-git-worktree-action)
   )
 
 (transient-define-group ai-code--menu-other-tools
   (ai-code--infix-toggle-auto-follow-up)
-  ("." "Init projectile and gtags" ai-code-init-project)
-  ("!" "Run Current File or Command" ai-code-run-current-file-or-shell-cmd)
+  (":" "Speech to text input" ai-code-speech-to-text-input)
   ("f" "Frame / tab-bar actions" ai-code-frame-tab-action)
   ("/" "Search notes with AI" ai-code-search-notes-with-ai)
   ("n" "Take notes from AI session" ai-code-take-notes)

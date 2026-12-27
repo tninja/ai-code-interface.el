@@ -676,16 +676,17 @@
     (should (equal (plist-get (cdr entry) :description) "Task file action"))))
 
 (ert-deftest ai-code-test-menu-prioritizes-task-file-action ()
-  "Place task actions above code change and run below init in both layouts."
+  "Prioritize task actions and move speech input in both layouts."
   (should-error (transient-get-suffix 'ai-code--menu-other-tools "k")
                 :type 'error)
-  (should-error (transient-get-suffix 'ai-code--menu-agile-development "!")
-                :type 'error)
-  (should-error (transient-get-suffix 'ai-code--menu-agile-development ".")
+  (should-error (transient-get-suffix 'ai-code--menu-actions-with-context ":")
                 :type 'error)
   (dolist (key-and-command '(("." . ai-code-init-project)
                              ("!" . ai-code-run-current-file-or-shell-cmd)))
-    (let ((suffix (transient-get-suffix 'ai-code--menu-other-tools
+    (should-error (transient-get-suffix 'ai-code--menu-other-tools
+                                        (car key-and-command))
+                  :type 'error)
+    (let ((suffix (transient-get-suffix 'ai-code--menu-agile-development
                                         (car key-and-command))))
       (should (eq (plist-get (cdr suffix) :command) (cdr key-and-command)))))
   (dolist (prefix '(ai-code-menu-default ai-code-menu-2-columns))
@@ -696,10 +697,15 @@
                                suffixes)))
          (should (eq (cadr (memq 'ai-code-task-file-action commands))
                      'ai-code-code-change))
+         (should (eq (cadr (memq 'ai-code-run-current-file-or-shell-cmd commands))
+                     'ai-code-build-or-test-project))
          (should (eq (cadr (memq 'ai-code-init-project commands))
-                     'ai-code-run-current-file-or-shell-cmd))
+                     'ai-code-git-worktree-action))
+         (should (eq (cadr (memq 'ai-code-speech-to-text-input commands))
+                     'ai-code-frame-tab-action))
          (dolist (key-and-command '(("k" . ai-code-task-file-action)
                                     ("c" . ai-code-code-change)
+                                    (":" . ai-code-speech-to-text-input)
                                     ("." . ai-code-init-project)
                                     ("!" . ai-code-run-current-file-or-shell-cmd)))
            (should (= 1 (cl-count (cdr key-and-command) commands)))
@@ -947,9 +953,9 @@
     (should (fboundp cmd))
     (should (commandp cmd))))
 
-(ert-deftest ai-code-test-menu-actions-with-context-includes-speech-to-text-input ()
-  "Test that Actions With Context menu exposes speech-to-text input."
-  (let ((suffix (transient-get-suffix 'ai-code--menu-actions-with-context ":")))
+(ert-deftest ai-code-test-menu-other-tools-includes-speech-to-text-input ()
+  "Test that Other Tools exposes speech-to-text input."
+  (let ((suffix (transient-get-suffix 'ai-code--menu-other-tools ":")))
     (should suffix)
     (should (eq (plist-get (cdr suffix) :command)
                 'ai-code-speech-to-text-input))
