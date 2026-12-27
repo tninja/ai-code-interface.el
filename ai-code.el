@@ -825,6 +825,7 @@ directly modify agent configurations."
 
 (transient-define-group ai-code--menu-actions-with-context
   (ai-code--infix-toggle-auto-commit)
+  ("k" "Task file action" ai-code-task-file-action)
   ("c" "Code change (C-u: clipboard)" ai-code-code-change)
   ("i" "Implement TODO (C-u: clipboard)" ai-code-implement-todo)
   ("q" "Ask question (C-u: clipboard)" ai-code-ask-question)
@@ -871,17 +872,16 @@ directly modify agent configurations."
   ("v" "GitHub PR AI Action" ai-code-pull-or-review-diff-file)
   ;; DONE: Move ai-code-derive-architecture-guardrails ai-code-file.el. Add a new menu item: "Derive architecture document", bind to D. It let user choose from complet-reading: Derive Architecture Guardrails, and Derive DDD Context for Repo. No need to keep other two separate menu items
   ("d" "Derive Repo Document" ai-code-derive-architecture-document)
-  ("!" "Run Current File or Command" ai-code-run-current-file-or-shell-cmd)
   ("b" "Build/Test/Diagnostics (AI follow-up)" ai-code-build-or-test-project)
   ("e" "Investigate exception (C-u: clipboard)" ai-code-investigate-exception)
   ("j" "Debug Emacs runtime" ai-code-debug-emacs-runtime)
-  ("." "Init projectile and gtags" ai-code-init-project)
   ("w" "Git worktree actions" ai-code-git-worktree-action)
   )
 
 (transient-define-group ai-code--menu-other-tools
   (ai-code--infix-toggle-auto-follow-up)
-  ("k" "Task file action" ai-code-task-file-action)
+  ("." "Init projectile and gtags" ai-code-init-project)
+  ("!" "Run Current File or Command" ai-code-run-current-file-or-shell-cmd)
   ("f" "Frame / tab-bar actions" ai-code-frame-tab-action)
   ("/" "Search notes with AI" ai-code-search-notes-with-ai)
   ("n" "Take notes from AI session" ai-code-take-notes)
@@ -900,7 +900,7 @@ directly modify agent configurations."
    ["AI CLI session" ai-code--menu-ai-cli-session]
    ["AI Code Actions With Context" ai-code--menu-actions-with-context]
    ["AI Agile Development With Harness" ai-code--menu-agile-development]
-   ["Task Management / Other Tools" ai-code--menu-other-tools]])
+   ["Other Tools" ai-code--menu-other-tools]])
 
 (transient-define-prefix ai-code-menu-2-columns ()
   "Narrower two-column transient menu for AI Code Interface interactive functions."
@@ -908,7 +908,7 @@ directly modify agent configurations."
    ["AI CLI session" ai-code--menu-ai-cli-session]
    ["AI Code Actions With Context" ai-code--menu-actions-with-context]]
   [["AI Agile Development With Harness" ai-code--menu-agile-development]
-   ["Task Management / Other Tools" ai-code--menu-other-tools]])
+   ["Other Tools" ai-code--menu-other-tools]])
 
 (defun ai-code--menu-prefix-command ()
   "Return the transient prefix command selected by `ai-code-menu-layout`."
