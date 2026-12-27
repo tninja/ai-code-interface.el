@@ -689,20 +689,28 @@
     (let ((suffix (transient-get-suffix 'ai-code--menu-agile-development
                                         (car key-and-command))))
       (should (eq (plist-get (cdr suffix) :command) (cdr key-and-command)))))
+  ;; Transient's flattened suffix list is for dispatch and can be
+  ;; reversed in newer versions.  Check display order in the group itself.
+  (dolist (group-and-pair
+           '((ai-code--menu-actions-with-context
+              ai-code-task-file-action ai-code-code-change)
+             (ai-code--menu-agile-development
+              ai-code-run-current-file-or-shell-cmd ai-code-build-or-test-project)
+             (ai-code--menu-agile-development
+              ai-code-init-project ai-code-git-worktree-action)
+             (ai-code--menu-other-tools
+              ai-code-speech-to-text-input ai-code-frame-tab-action)))
+    (pcase-let ((`(,group ,first ,second) group-and-pair))
+      (let ((commands (mapcar (lambda (suffix)
+                               (plist-get (cdr suffix) :command))
+                             (transient--get-children group))))
+        (should (eq (cadr (memq first commands)) second)))))
   (dolist (prefix '(ai-code-menu-default ai-code-menu-2-columns))
     (ai-code-test--call-with-menu-state
      prefix
      (lambda (suffixes keymap)
        (let ((commands (mapcar (lambda (suffix) (oref suffix command))
                                suffixes)))
-         (should (eq (cadr (memq 'ai-code-task-file-action commands))
-                     'ai-code-code-change))
-         (should (eq (cadr (memq 'ai-code-run-current-file-or-shell-cmd commands))
-                     'ai-code-build-or-test-project))
-         (should (eq (cadr (memq 'ai-code-init-project commands))
-                     'ai-code-git-worktree-action))
-         (should (eq (cadr (memq 'ai-code-speech-to-text-input commands))
-                     'ai-code-frame-tab-action))
          (dolist (key-and-command '(("k" . ai-code-task-file-action)
                                     ("c" . ai-code-code-change)
                                     (":" . ai-code-speech-to-text-input)
