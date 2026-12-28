@@ -268,8 +268,9 @@ ARG is the prefix argument."
 (defun ai-code-send-last-prompt ()
   "Review the last AI Code prompt in Compose and send it to the current session.
 Restore mandatory workflow rules after editing the saved draft.
-Omit optional suffixes and summary instructions.  Require a live terminal
-session in the current buffer or one associated with it."
+Omit optional suffixes and summary instructions, but offer a fresh
+sub-agent choice when enabled.  Require a live terminal session in the
+current buffer or one associated with it."
   (interactive)
   (unless ai-code--last-sent-prompt
     (user-error "No AI Code prompt has been sent in this Emacs session"))
@@ -288,7 +289,9 @@ session in the current buffer or one associated with it."
      :constraints (ai-code-prompt-request-constraints request)
      :preprocess nil
      :org-summary nil
-     :policy #'ai-code--call-with-prompt-policy
+     :policy (lambda (send)
+               (ai-code-with-prompt-policy (:allow-subagent t)
+                 (funcall send)))
      :before-send
      (lambda (_text)
        (unless (ai-code--live-session-buffer-p target)
