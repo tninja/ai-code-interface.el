@@ -325,6 +325,29 @@ Prefer its remembered agent window, then a visible session in scope."
     (ai-code-backends-infra--sync-terminal-dimensions buffer window))
   window)
 
+(defun ai-code-session-dashboard--before-session-kill ()
+  "Replace windows displaying the dying session with an adjacent group member.
+Prefer the next tab, then the previous one.  If none remain, let Emacs
+handle the last session window as usual."
+  (let* ((buffer (current-buffer))
+         (buffers (ai-code-session--workspace-buffers buffer))
+         (index (cl-position buffer buffers))
+         (replacement (and index
+                           (or (nth (1+ index) buffers)
+                               (and (> index 0) (nth (1- index) buffers))))))
+    (when replacement
+      ;; The kill hook must leave the dying buffer current, even when
+      ;; replacing the selected window's buffer.
+      (save-current-buffer
+        (dolist (window (get-buffer-window-list buffer nil t))
+          (ai-code-session-dashboard--replace-session-window window replacement))))
+    (when (and (boundp 'ai-code-backends-infra--last-accessed-buffer)
+               (eq ai-code-backends-infra--last-accessed-buffer buffer))
+      (setq ai-code-backends-infra--last-accessed-buffer replacement))))
+
+(add-hook 'ai-code-session-before-kill-hook
+          #'ai-code-session-dashboard--before-session-kill)
+
 (defun ai-code-session-dashboard--visit-existing-tab (buffer)
   "Select an existing tab displaying BUFFER and return its window, or nil.
 Prefer the selected frame over other visible frames.  Never create a tab."
@@ -487,21 +510,10 @@ Keep point unchanged at the list boundaries."
 (defun ai-code-session-dashboard-kill-session ()
   "Kill the session on the current line, after confirmation when needed."
   (interactive)
-  (let* ((session (or (ai-code-session-dashboard--session-at-point)
-                      (user-error "No AI session on this line")))
-         (buffer (ai-code-session-buffer session))
-         (process (and (buffer-live-p buffer) (get-buffer-process buffer))))
-    (when (and process
-               (process-live-p process)
-               (not (y-or-n-p (format "Kill AI session %s? "
-                                      (ai-code-session-id session)))))
-      (user-error "Session kill canceled"))
-    (when (and process (process-live-p process))
-      (delete-process process))
+  (let ((session (or (ai-code-session-dashboard--session-at-point)
+                     (user-error "No AI session on this line"))))
     (let ((ai-code-session--in-refresh t))
-      (ai-code-session-unregister (ai-code-session-id session))
-      (when (buffer-live-p buffer)
-        (kill-buffer buffer)))
+      (ai-code-session-close (ai-code-session-buffer session)))
     (ai-code-session-dashboard-refresh)))
 
 (defun ai-code-session-dashboard-open-diff ()

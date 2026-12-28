@@ -36,27 +36,13 @@ This does not affect the frame-level tab bar or ordinary editor tabs."
   "Tab-line settings saved before AI Code took ownership of this buffer.")
 
 (defun ai-code-session-tab-line--buffers ()
-  "Return live buffers in the current session's branch/worktree.
-Return them in creation order, independent of prompt activity.
-Do not query Git or refresh the dashboard during redisplay."
-  (when-let* ((session (ai-code-session-get (current-buffer)))
-              (workspace (ai-code-session-repo-root session)))
-    (let ((branch (plist-get (ai-code-session-metadata session) :branch)))
-      (mapcar
-       #'ai-code-session-buffer
-       (sort
-        (cl-remove-if-not
-         (lambda (candidate)
-           (and (buffer-live-p (ai-code-session-buffer candidate))
-                (ai-code-session--matches-workspace-p candidate workspace branch)))
-         (hash-table-values ai-code-session--sessions))
-        (lambda (left right)
-          (let ((a (ai-code-session-created-at left))
-                (b (ai-code-session-created-at right)))
-            (if (time-equal-p a b)
-                (string-version-lessp (ai-code-session-id left)
-                                      (ai-code-session-id right))
-              (time-less-p a b)))))))))
+  "Return live buffers in the current session's branch/worktree."
+  (ai-code-session--workspace-buffers (current-buffer)))
+
+(defun ai-code-session-tab-line--close (buffer)
+  "Close BUFFER only if it still belongs to the current session group."
+  (when (memq buffer (ai-code-session-tab-line--buffers))
+    (ai-code-session-close buffer)))
 
 (defun ai-code-session-tab-line--name (buffer &optional _buffers)
   "Return the optional state badge and short session label for BUFFER."
@@ -110,8 +96,8 @@ Do not query Git or refresh the dashboard during redisplay."
                 tab-line-tab-name-format-function #'ai-code-session-tab-line--format
                 tab-line-cache-key-function #'ai-code-session-tab-line--cache-key
                 tab-line-new-button-show nil
-                tab-line-close-button-show nil
-                tab-line-close-tab-function #'ignore)))
+                tab-line-close-button-show t
+                tab-line-close-tab-function #'ai-code-session-tab-line--close)))
 
 (defun ai-code-session-tab-line--sync ()
   "Synchronize session tabs with the registry and branch metadata.

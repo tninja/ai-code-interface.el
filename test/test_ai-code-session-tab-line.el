@@ -61,7 +61,7 @@
         (with-current-buffer a
           (should tab-line-mode)
           (should (equal (funcall tab-line-tabs-function) (list a b c)))
-          (should-not tab-line-close-button-show)
+          (should tab-line-close-button-show)
           (should-not tab-line-new-button-show)
           (should (equal (funcall tab-line-tab-name-function b) "Claude")))
         (dolist (buffer (list other different unknown))
@@ -315,6 +315,155 @@
         (should (= (length (window-list)) count))
         (should (eq (window-buffer editor) original))))))
 
+(ert-deftest ai-code-test-tab-line-close-active-preserves-side-window ()
+  "Close the selected tab, preferring the next tab, then the previous one."
+  (ai-code-test-tab-line--with-sessions
+    (delete-other-windows)
+    (let* ((editor (selected-window))
+           (original (window-buffer editor))
+           (a (session "codex" "/tmp/ai-tab-main/" "feature"))
+           (b (session "claude" "/tmp/ai-tab-main/" "feature"))
+           (c (session "pi" "/tmp/ai-tab-main/" "feature"))
+           (panel (display-buffer-in-side-window
+                   b '((side . right) (slot . 0))))
+           (edges (window-edges panel))
+           (count (length (window-list))))
+      (set-window-dedicated-p panel t)
+      (select-window panel)
+      (setq ai-code-backends-infra--last-accessed-buffer b)
+      (with-selected-window panel
+        (funcall tab-line-close-tab-function b))
+      (should-not (buffer-live-p b))
+      (should (eq (window-buffer panel) c))
+      (should (eq (selected-window) panel))
+      (should (eq ai-code-backends-infra--last-accessed-buffer c))
+      (with-selected-window panel
+        (should (equal (ai-code-session-tab-line--buffers) (list a c)))
+        (funcall tab-line-close-tab-function c))
+      (should-not (buffer-live-p c))
+      (should (eq (window-buffer panel) a))
+      (should-not (buffer-local-value 'tab-line-mode a))
+      (should (eq (selected-window) panel))
+      (should (equal (window-edges panel) edges))
+      (should (eq (window-dedicated-p panel) t))
+      (should (= (length (window-list)) count))
+      (should (eq (window-buffer editor) original))
+      (should (= (length (ai-code-session-list)) 1)))))
+
+(ert-deftest ai-code-test-tab-line-close-inactive-and-ignore-stale-tab ()
+  "Close only the clicked session; do not switch the selected session."
+  (ai-code-test-tab-line--with-sessions
+    (delete-other-windows)
+    (let* ((a (session "codex" "/tmp/ai-tab-main/" "feature"))
+           (b (session "claude" "/tmp/ai-tab-main/" "feature"))
+           (foreign (session "pi" "/tmp/ai-tab-other/" "feature"))
+           (panel (display-buffer-in-side-window
+                   a '((side . right) (slot . 0))))
+           (edges (window-edges panel)))
+      (setq ai-code-backends-infra--last-accessed-buffer a)
+      (with-selected-window panel
+        (funcall tab-line-close-tab-function foreign)
+        (should (buffer-live-p foreign))
+        (funcall tab-line-close-tab-function b))
+      (should-not (buffer-live-p b))
+      (should (eq (window-buffer panel) a))
+      (should (eq ai-code-backends-infra--last-accessed-buffer a))
+      (should (equal (window-edges panel) edges))
+      (should (ai-code-session-get foreign))
+      (should-not (buffer-local-value 'tab-line-mode a)))))
+
+(ert-deftest ai-code-test-session-kill-buffer-preserves-all-displaying-windows ()
+  "Plain kill-buffer replaces the session in every window that displays it."
+  (ai-code-test-tab-line--with-sessions
+    (delete-other-windows)
+    (let* ((a (session "codex" "/tmp/ai-tab-main/" "feature"))
+           (b (session "claude" "/tmp/ai-tab-main/" "feature"))
+           (foreign (session "pi" "/tmp/ai-tab-main/" "other"))
+           (editor (selected-window))
+           (panel (display-buffer-in-side-window
+                   a '((side . right) (slot . 0))))
+           (other-window (split-window editor nil 'below))
+           (edges (window-edges panel))
+           (other-edges (window-edges other-window)))
+      (set-window-buffer other-window a)
+      (set-window-dedicated-p panel t)
+      (set-window-dedicated-p other-window t)
+      (kill-buffer a)
+      (should-not (buffer-live-p a))
+      (should (eq (window-buffer panel) b))
+      (should (eq (window-buffer other-window) b))
+      (should (eq (selected-window) editor))
+      (should (equal (window-edges panel) edges))
+      (should (equal (window-edges other-window) other-edges))
+      (should (window-dedicated-p panel))
+      (should (window-dedicated-p other-window))
+      (should (buffer-live-p foreign)))))
+
+(ert-deftest ai-code-test-session-close-cancellation-preserves-buffer-and-window ()
+  "Both a refused process confirmation and a kill query veto are non-destructive."
+  (ai-code-test-tab-line--with-sessions
+    (delete-other-windows)
+    (let* ((a (session "codex" "/tmp/ai-tab-main/" "feature"))
+           (b (session "claude" "/tmp/ai-tab-main/" "feature"))
+           (panel (display-buffer-in-side-window
+                   a '((side . right) (slot . 0))))
+           (process (make-pipe-process :name "ai-code-tab-close" :buffer a))
+           (edges (window-edges panel))
+           (registered (ai-code-session-get a)))
+      (unwind-protect
+          (progn
+            (set-process-query-on-exit-flag process t)
+            (with-selected-window panel
+              (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) nil)))
+                (should-error (funcall tab-line-close-tab-function a)
+                              :type 'user-error))
+              (add-hook 'kill-buffer-query-functions #'ignore nil t)
+              (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+                (should-error (funcall tab-line-close-tab-function a)
+                              :type 'user-error))
+              (remove-hook 'kill-buffer-query-functions #'ignore t))
+            (should (buffer-live-p a))
+            (should (buffer-live-p b))
+            (should (process-live-p process))
+            (should (process-query-on-exit-flag process))
+            (should (eq (ai-code-session-get a) registered))
+            (should (eq (window-buffer panel) a))
+            (should (equal (window-edges panel) edges)))
+        (when (process-live-p process)
+          (delete-process process))))))
+
+(ert-deftest ai-code-test-session-close-normal-exit-preserves-side-window ()
+  "A normal CLI exit keeps the session group available until buffer kill."
+  (ai-code-test-tab-line--with-sessions
+    (delete-other-windows)
+    (let* ((root "/tmp/ai-tab-main/")
+           (a (session "codex" root "feature"))
+           (b (session "claude" root "feature"))
+           (panel (display-buffer-in-side-window
+                   a '((side . right) (slot . 0))))
+           (table (make-hash-table :test 'equal)))
+      (set-window-dedicated-p panel t)
+      (ai-code-backends-infra--cleanup-session
+       root (buffer-name a) table nil nil "finished\\n")
+      (should-not (buffer-live-p a))
+      (should (eq (window-buffer panel) b))
+      (should (buffer-live-p b))
+      (should-not (buffer-local-value 'tab-line-mode b)))))
+
+(ert-deftest ai-code-test-session-kill-last-does-not-switch-to-other-worktree ()
+  "Leave the last-session window to Emacs instead of displaying an unrelated AI."
+  (ai-code-test-tab-line--with-sessions
+    (delete-other-windows)
+    (let* ((a (session "codex" "/tmp/ai-tab-main/" "feature"))
+           (foreign (session "pi" "/tmp/ai-tab-other/" "feature"))
+           (panel (display-buffer-in-side-window
+                   a '((side . right) (slot . 0)))))
+      (set-window-dedicated-p panel t)
+      (kill-buffer a)
+      (should-not (buffer-live-p a))
+      (should-not (window-live-p panel))
+      (should (buffer-live-p foreign)))))
+
 (ert-deftest ai-code-test-tab-line-non-session-buffer-keeps-native-selection ()
   "Selecting a non-session buffer from a session tab window stays native.
 Only AI session buffers are routed through the session window helper."
@@ -338,7 +487,8 @@ Only AI session buffers are routed through the session window helper."
     (let ((a (session "codex" "/tmp/ai-tab-main/" "feature")))
       (with-current-buffer a
         (setq-local tab-line-tabs-function #'ignore)
-        (setq-local tab-line-close-button-show t)
+        (setq-local tab-line-close-button-show nil
+                    tab-line-close-tab-function #'bury-buffer)
         (tab-line-mode 1))
       (let ((b (session "claude" "/tmp/ai-tab-main/" "feature")))
         (with-current-buffer a
@@ -348,16 +498,21 @@ Only AI session buffers are routed through the session window helper."
           (with-current-buffer a
             (should tab-line-mode)
             (should (eq tab-line-tabs-function #'ignore))
-            (should tab-line-close-button-show))
+            (should-not tab-line-close-button-show)
+            (should (eq tab-line-close-tab-function #'bury-buffer)))
           (with-current-buffer b
             (should-not tab-line-mode)))))))
 
 (ert-deftest ai-code-test-tab-line-dashboard-kill-restores-survivor ()
-  "Killing one of two sessions from the dashboard restores the survivor."
+  "Dashboard kill keeps the session window and restores the survivor's tabs."
   (ai-code-test-tab-line--with-sessions
+    (delete-other-windows)
     (let* ((root (make-temp-file "ai-tab-dashboard-kill-" t))
            (a (session "codex" root "feature"))
-           (b (session "claude" root "feature")))
+           (b (session "claude" root "feature"))
+           (panel (display-buffer-in-side-window
+                   a '((side . right) (slot . 0))))
+           (id (ai-code-session-id (ai-code-session-get a))))
       (unwind-protect
           (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
                     ((symbol-function 'magit-get-current-branch)
@@ -368,15 +523,17 @@ Only AI session buffers are routed through the session window helper."
             (ai-code-session-dashboard)
             (with-current-buffer ai-code-session-dashboard-buffer-name
               (goto-char (point-min))
-              (while (and (not (eobp)) (not (tabulated-list-get-id)))
+              (while (and (not (eobp))
+                          (not (equal (tabulated-list-get-id) id)))
                 (forward-line 1))
-              (should (tabulated-list-get-id))
+              (should (equal (tabulated-list-get-id) id))
               (ai-code-session-dashboard-kill-session))
-            (let ((survivor (if (buffer-live-p a) a b)))
-              (should (buffer-live-p survivor))
-              (with-current-buffer survivor
-                (should-not tab-line-mode)
-                (should-not ai-code-session-tab-line--saved-state))))
+            (should-not (buffer-live-p a))
+            (should (window-live-p panel))
+            (should (eq (window-buffer panel) b))
+            (with-current-buffer b
+              (should-not tab-line-mode)
+              (should-not ai-code-session-tab-line--saved-state)))
         (when-let* ((dashboard (get-buffer ai-code-session-dashboard-buffer-name)))
           (kill-buffer dashboard))
         (when (file-directory-p root)
@@ -423,8 +580,8 @@ Only AI session buffers are routed through the session window helper."
                 (should tab-line-mode)
                 (should (eq tab-line-tabs-function
                             #'ai-code-session-tab-line--buffers))
-                (should-not tab-line-close-button-show)
-                (should (eq tab-line-close-tab-function #'ignore)))))
+                (should tab-line-close-button-show)
+                (should (eq tab-line-close-tab-function #'ai-code-session-tab-line--close)))))
         (remove-hook 'tab-line-mode-hook hook)))))
 
 (provide 'test_ai-code-session-tab-line)

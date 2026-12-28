@@ -41,6 +41,17 @@
 EVENT is `registered', `removed', `metadata' or `refreshed'.  DATA is the
 previous buffer, removed buffer, changed plist or nil respectively.")
 
+(defvar ai-code-session-before-kill-hook nil
+  "Hook run before killing a registered session buffer.
+The session is still registered, and its buffer is current.  Run only
+after Emacs has accepted its kill-buffer queries.")
+
+(defun ai-code-session--on-buffer-kill ()
+  "Notify session views and unregister the buffer before it is destroyed."
+  (when-let* ((session (ai-code-session-get (current-buffer))))
+    (run-hooks 'ai-code-session-before-kill-hook)
+    (ai-code-session-unregister (ai-code-session-id session))))
+
 (defvar ai-code-session--next-id 0
   "Counter used to generate lightweight AI session ids.")
 
@@ -170,6 +181,12 @@ describe the session.  ID is optional and mainly useful when restoring state."
              :updated-at now
              :metadata (copy-sequence metadata)))
       (puthash (ai-code-session-id session) session ai-code-session--sessions))
+    ;; Run before terminal-specific kill hooks can unregister this session.
+    (when (and (buffer-live-p old-buffer) (not (eq old-buffer buffer)))
+      (with-current-buffer old-buffer
+        (remove-hook 'kill-buffer-hook #'ai-code-session--on-buffer-kill t)))
+    (with-current-buffer buffer
+      (add-hook 'kill-buffer-hook #'ai-code-session--on-buffer-kill -90 t))
     (when (or changed
               (not (eq old-buffer buffer))
               (plist-member metadata :branch))
@@ -181,6 +198,9 @@ describe the session.  ID is optional and mainly useful when restoring state."
   "Remove the session identified by ID-OR-BUFFER from the registry."
   (when-let* ((session (ai-code-session-get id-or-buffer)))
     (remhash (ai-code-session-id session) ai-code-session--sessions)
+    (when (buffer-live-p (ai-code-session-buffer session))
+      (with-current-buffer (ai-code-session-buffer session)
+        (remove-hook 'kill-buffer-hook #'ai-code-session--on-buffer-kill t)))
     (run-hook-with-args 'ai-code-session-changed-hook 'removed
                         (ai-code-session-buffer session))))
 
@@ -334,6 +354,40 @@ The new label must be unique among existing AI sessions."
     (run-hook-with-args 'ai-code-session-changed-hook 'refreshed nil))
   (ai-code-session-list))
 
+(defun ai-code-session-close (buffer)
+  "Close registered session BUFFER, confirming a live process once.
+Respect all other kill-buffer queries; a refusal leaves the session intact."
+  (let* ((session (or (ai-code-session-get buffer)
+                      (user-error "No live AI session")))
+         (process (get-buffer-process buffer))
+         (live (and process (process-live-p process)))
+         (query (and live (process-query-on-exit-flag process))))
+    (when (and live
+               (not (y-or-n-p (format "Kill AI session %s? "
+                                      (or (ai-code-session-label session)
+                                          (ai-code-session-id session))))))
+      (user-error "Session kill canceled"))
+    (unwind-protect
+        (progn
+          ;; The explicit confirmation replaces only Emacs's process prompt.
+          ;; Leave other buffer-local query functions in effect.
+          (when (and query (process-live-p process))
+            (set-process-query-on-exit-flag process nil))
+          (when (buffer-live-p buffer)
+            (unless (and (eq (ai-code-session-get buffer) session)
+                         (eq (get-buffer-process buffer) process))
+              (user-error "AI session changed while confirming close"))
+            (unless (kill-buffer buffer)
+              (user-error "Session kill canceled")))
+          ;; kill-buffer sends subprocesses SIGHUP.  Explicit session
+          ;; close also terminates a process that has not exited yet,
+          ;; but never before the buffer's kill queries have succeeded.
+          (when (and process (process-live-p process))
+            (delete-process process))
+          t)
+      (when (and query (process-live-p process))
+        (set-process-query-on-exit-flag process t)))))
+
 ;;; Prompts
 
 (defconst ai-code-session--prompt-max-chars 2000
@@ -358,6 +412,28 @@ Use only stored session data; this is also used during tab-line redisplay."
          (or (null branch)
              (null session-branch)
              (equal branch session-branch)))))
+
+(defun ai-code-session--workspace-buffers (buffer)
+  "Return live session buffers in BUFFER's branch/worktree, in creation order.
+Use stored metadata only, so this is safe during tab-line redisplay."
+  (when-let* ((session (ai-code-session-get buffer))
+              (workspace (ai-code-session-repo-root session)))
+    (let ((branch (plist-get (ai-code-session-metadata session) :branch)))
+      (mapcar
+       #'ai-code-session-buffer
+       (sort
+        (cl-remove-if-not
+         (lambda (candidate)
+           (and (buffer-live-p (ai-code-session-buffer candidate))
+                (ai-code-session--matches-workspace-p candidate workspace branch)))
+         (hash-table-values ai-code-session--sessions))
+        (lambda (left right)
+          (let ((a (ai-code-session-created-at left))
+                (b (ai-code-session-created-at right)))
+            (if (time-equal-p a b)
+                (string-version-lessp (ai-code-session-id left)
+                                      (ai-code-session-id right))
+              (time-less-p a b)))))))))
 
 (provide 'ai-code-session-registry)
 ;;; ai-code-session-registry.el ends here
