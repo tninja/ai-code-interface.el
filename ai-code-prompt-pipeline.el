@@ -22,9 +22,6 @@ question."
   :type 'boolean
   :group 'ai-code)
 
-(defconst ai-code--subagent-prefix "Use a sub-agent for this task.\n\n"
-  "Instruction added to prompts when delegation is requested.")
-
 (defvar ai-code--prompt-already-edited nil
   "Non-nil when the complete prompt has already been edited for this send.")
 (defvar ai-code--suppress-org-summary-prompt nil)
@@ -97,12 +94,14 @@ Return nil when compose is cancelled."
      (lambda (provider) (memq provider allow-providers))
      ai-code-prompt-suffix-functions)))
 
-(defun ai-code--call-with-prompt-policy (thunk &optional org-summary allow-providers)
+(defun ai-code--call-with-prompt-policy (thunk &optional org-summary allow-providers allow-subagent)
   "Call THUNK without automatic suffixes.
 ORG-SUMMARY permits the opt-in Org result-summary question.  An enclosing
 summary suppression remains in effect.  ALLOW-PROVIDERS, when non-nil,
-retains only matching functions from `ai-code-prompt-suffix-functions'."
-  (let ((ai-code-ask-to-use-subagent nil)
+retains only matching functions from `ai-code-prompt-suffix-functions'.
+ALLOW-SUBAGENT permits the optional delegation question when enabled
+outside this policy."
+  (let ((ai-code-ask-to-use-subagent (and allow-subagent ai-code-ask-to-use-subagent))
         (ai-code-use-prompt-suffix nil)
         (ai-code-prompt-suffix-functions
          (ai-code--filter-prompt-suffix-providers allow-providers))
@@ -110,18 +109,19 @@ retains only matching functions from `ai-code-prompt-suffix-functions'."
          (or ai-code--suppress-org-summary-prompt (not org-summary))))
     (funcall thunk)))
 
-(cl-defmacro ai-code-with-prompt-policy ((&key org-summary allow-providers) &body body)
+(cl-defmacro ai-code-with-prompt-policy ((&key org-summary allow-providers allow-subagent) &body body)
   "Run BODY without automatic prompt suffixes.
 Custom suffixes, test/commit harnesses, and extension suffix providers
 are disabled for this send, except functions listed in ALLOW-PROVIDERS
 that are already registered in `ai-code-prompt-suffix-functions'.
 ORG-SUMMARY permits the existing opt-in Org summary question; by default
 it is suppressed so BODY owns any writeback.  An enclosing summary
-suppression remains in effect.  Bindings are restored when BODY returns
-or signals an error.
+suppression remains in effect.  ALLOW-SUBAGENT permits the optional
+delegation question when enabled outside this policy.
+Bindings are restored when BODY returns or signals an error.
 This controls prompt additions, not agent permissions or filesystem access."
   (declare (indent 1))
-  `(let ((ai-code-ask-to-use-subagent nil)
+  `(let ((ai-code-ask-to-use-subagent (and ,allow-subagent ai-code-ask-to-use-subagent))
          (ai-code-use-prompt-suffix nil)
          (ai-code-prompt-suffix-functions
           (ai-code--filter-prompt-suffix-providers ,allow-providers))

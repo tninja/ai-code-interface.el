@@ -154,6 +154,25 @@
       (should (equal sent '("Use a sub-agent for this task.\n\nReplay\n"
                             "/review branch\n" "Policy\n" "Restricted\n" "Default\n"))))))
 
+(ert-deftest ai-code-test-subagent-policy-opt-in-respects-enclosing-suppression ()
+  "Permit a fresh choice only when the setting is active outside the policy."
+  (let ((ai-code-ask-to-use-subagent t))
+    (ai-code--call-with-prompt-policy
+     (lambda () (should ai-code-ask-to-use-subagent)) nil nil t)
+    (ai-code-with-prompt-policy (:allow-subagent t)
+      (should ai-code-ask-to-use-subagent))
+    (ai-code-with-prompt-policy ()
+      (ai-code--call-with-prompt-policy
+       (lambda () (should-not ai-code-ask-to-use-subagent)) nil nil t)
+      (ai-code-with-prompt-policy (:allow-subagent t)
+        (should-not ai-code-ask-to-use-subagent)))
+    (should ai-code-ask-to-use-subagent))
+  (let ((ai-code-ask-to-use-subagent nil))
+    (ai-code--call-with-prompt-policy
+     (lambda () (should-not ai-code-ask-to-use-subagent)) nil nil t)
+    (ai-code-with-prompt-policy (:allow-subagent t)
+      (should-not ai-code-ask-to-use-subagent))))
+
 (ert-deftest ai-code-test-submit-prompt-uses-one-prepared-text ()
   "Persist and send the same prepared prompt, evaluating providers once."
   (let* ((suffix-calls 0)

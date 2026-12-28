@@ -15,6 +15,7 @@
 (require 'face-remap)
 (require 'hl-line)
 (require 'ai-code-session-registry)
+(require 'ai-code-prompt-request)
 
 (declare-function ai-code--session-project-root "ai-code-utils" (&optional project-only))
 (declare-function ai-code--worktree-main-repo-root "ai-code-utils" (&optional dir))
@@ -64,8 +65,10 @@ A subject follows a location line ending in a colon, such as
 (defun ai-code-session--prompt-summary (prompt)
   "Return a one-line summary of PROMPT.
 Structured prompts use their Goal line, preceded by the headline or
-comment their Scope points at; other prompts use their first line."
-  (let* ((lines (mapcar #'string-trim (split-string prompt "\n")))
+comment their Scope points at; other prompts use their first line.
+Ignore the automatic sub-agent instruction when it prefixes PROMPT."
+  (let* ((text (string-remove-prefix ai-code--subagent-prefix prompt))
+         (lines (mapcar #'string-trim (split-string text "\n")))
          (main (or (ai-code-session--prompt-goal lines)
                    (seq-find (lambda (line)
                                (not (or (string-empty-p line)
