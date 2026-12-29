@@ -312,7 +312,7 @@
   (let ((context-suffix
          (transient-get-suffix 'ai-code--menu-actions-with-context "@"))
         (task-suffix
-         (transient-get-suffix 'ai-code--menu-other-tools "k")))
+         (transient-get-suffix 'ai-code--menu-actions-with-context "k")))
     (should context-suffix)
     (should (eq (plist-get (cdr context-suffix) :command)
                 'ai-code-context-action))
@@ -670,10 +670,55 @@
 
 (ert-deftest test-task--resume-menu-entry ()
   "Expose the merged task file action on k in both layouts."
-  (let ((entry (transient-get-suffix 'ai-code--menu-other-tools "k")))
+  (let ((entry (transient-get-suffix 'ai-code--menu-actions-with-context "k")))
     (should entry)
     (should (eq (plist-get (cdr entry) :command) 'ai-code-task-file-action))
     (should (equal (plist-get (cdr entry) :description) "Task file action"))))
+
+(ert-deftest ai-code-test-menu-prioritizes-task-file-action ()
+  "Prioritize task actions and move speech input in both layouts."
+  (should-error (transient-get-suffix 'ai-code--menu-other-tools "k")
+                :type 'error)
+  (should-error (transient-get-suffix 'ai-code--menu-actions-with-context ":")
+                :type 'error)
+  (dolist (key-and-command '(("." . ai-code-init-project)
+                             ("!" . ai-code-run-current-file-or-shell-cmd)))
+    (should-error (transient-get-suffix 'ai-code--menu-other-tools
+                                        (car key-and-command))
+                  :type 'error)
+    (let ((suffix (transient-get-suffix 'ai-code--menu-agile-development
+                                        (car key-and-command))))
+      (should (eq (plist-get (cdr suffix) :command) (cdr key-and-command)))))
+  ;; Transient's flattened suffix list is for dispatch and can be
+  ;; reversed in newer versions.  Check display order in the group itself.
+  (dolist (group-and-pair
+           '((ai-code--menu-actions-with-context
+              ai-code-task-file-action ai-code-code-change)
+             (ai-code--menu-agile-development
+              ai-code-run-current-file-or-shell-cmd ai-code-build-or-test-project)
+             (ai-code--menu-agile-development
+              ai-code-init-project ai-code-git-worktree-action)
+             (ai-code--menu-other-tools
+              ai-code-take-notes ai-code-speech-to-text-input)))
+    (pcase-let ((`(,group ,first ,second) group-and-pair))
+      (let ((commands (mapcar (lambda (suffix)
+                               (plist-get (cdr suffix) :command))
+                             (transient--get-children group))))
+        (should (eq (cadr (memq first commands)) second)))))
+  (dolist (prefix '(ai-code-menu-default ai-code-menu-2-columns))
+    (ai-code-test--call-with-menu-state
+     prefix
+     (lambda (suffixes keymap)
+       (let ((commands (mapcar (lambda (suffix) (oref suffix command))
+                               suffixes)))
+         (dolist (key-and-command '(("k" . ai-code-task-file-action)
+                                    ("c" . ai-code-code-change)
+                                    (":" . ai-code-speech-to-text-input)
+                                    ("." . ai-code-init-project)
+                                    ("!" . ai-code-run-current-file-or-shell-cmd)))
+           (should (= 1 (cl-count (cdr key-and-command) commands)))
+           (should (eq (lookup-key keymap (kbd (car key-and-command)))
+                       (cdr key-and-command)))))))))
 
 (ert-deftest test-ai-code--frame-tab-action-dispatches-menu-choices ()
   "Expose the frame and tab actions in order and dispatch the selection."
@@ -916,9 +961,9 @@
     (should (fboundp cmd))
     (should (commandp cmd))))
 
-(ert-deftest ai-code-test-menu-actions-with-context-includes-speech-to-text-input ()
-  "Test that Actions With Context menu exposes speech-to-text input."
-  (let ((suffix (transient-get-suffix 'ai-code--menu-actions-with-context ":")))
+(ert-deftest ai-code-test-menu-other-tools-includes-speech-to-text-input ()
+  "Test that Other Tools exposes speech-to-text input."
+  (let ((suffix (transient-get-suffix 'ai-code--menu-other-tools ":")))
     (should suffix)
     (should (eq (plist-get (cdr suffix) :command)
                 'ai-code-speech-to-text-input))
@@ -970,9 +1015,9 @@
     (should (equal (plist-get (cdr suffix) :description)
                    "Create file or dir with AI"))))
 
-(ert-deftest ai-code-test-menu-other-tools-binds-k-to-task-file ()
-  "Test that Other Tools exposes merged task file actions on k."
-  (let ((suffix (transient-get-suffix 'ai-code--menu-other-tools "k")))
+(ert-deftest ai-code-test-menu-actions-with-context-binds-k-to-task-file ()
+  "Test that Actions With Context exposes merged task file actions on k."
+  (let ((suffix (transient-get-suffix 'ai-code--menu-actions-with-context "k")))
     (should suffix)
     (should (eq (plist-get (cdr suffix) :command)
                 'ai-code-task-file-action))

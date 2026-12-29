@@ -7,6 +7,10 @@ Choose a command from the current buffer. Use =C-u= for variants such as
 adding clipboard context or copying a full path. On a narrow frame, set
 =ai-code-menu-layout= to =two-columns=.
 
+Task file actions (=k=) appear above code changes (=c=) in AI Code Actions
+With Context. Speech-to-text input (=:=) is just below Take notes from AI
+session (=n=) in Other Tools.
+
 See Key Features in the [[file:../README.org][README]] for the shortcut summary table,
 [[file:./sessions.org][sessions]] to switch between agents, [[file:./tasks.org][Org tasks]] to save work for later,
 and [[file:./verification.org][testing and review]] to check a branch or PR.

@@ -828,6 +828,7 @@ directly modify agent configurations."
 
 (transient-define-group ai-code--menu-actions-with-context
   (ai-code--infix-toggle-auto-commit)
+  ("k" "Task file action" ai-code-task-file-action)
   ("c" "Code change (C-u: clipboard)" ai-code-code-change)
   ("i" "Implement TODO (C-u: clipboard)" ai-code-implement-todo)
   ("q" "Ask question (C-u: clipboard)" ai-code-ask-question)
@@ -838,7 +839,6 @@ directly modify agent configurations."
   ("@" "Context (copy/add/show/clear)" ai-code-context-action)
   ("Q" "Send quick prompt" ai-code-send-quick-prompt)
   ;; ("y" "Send last prompt" ai-code-send-last-prompt)
-  (":" "Speech to text input" ai-code-speech-to-text-input)
   )
 
 ;;;###autoload (autoload 'ai-code-insert-menu "ai-code" nil t)
@@ -884,10 +884,10 @@ directly modify agent configurations."
 
 (transient-define-group ai-code--menu-other-tools
   (ai-code--infix-toggle-auto-follow-up)
-  ("k" "Task file action" ai-code-task-file-action)
   ("f" "Frame / tab-bar actions" ai-code-frame-tab-action)
   ("/" "Search notes with AI" ai-code-search-notes-with-ai)
   ("n" "Take notes from AI session" ai-code-take-notes)
+  (":" "Speech to text input" ai-code-speech-to-text-input)
   ("p" "Open prompt history file" ai-code-open-prompt-file)
   ("+" "Create file or dir with AI" ai-code-create-file-or-dir)
   ("P" "Migrate MCPs/plugins from agent" ai-code-migrate-agent-integrations)
@@ -903,7 +903,7 @@ directly modify agent configurations."
    ["AI CLI session" ai-code--menu-ai-cli-session]
    ["AI Code Actions With Context" ai-code--menu-actions-with-context]
    ["AI Agile Development With Harness" ai-code--menu-agile-development]
-   ["Task Management / Other Tools" ai-code--menu-other-tools]])
+   ["Other Tools" ai-code--menu-other-tools]])
 
 (transient-define-prefix ai-code-menu-2-columns ()
   "Narrower two-column transient menu for AI Code Interface interactive functions."
@@ -911,7 +911,7 @@ directly modify agent configurations."
    ["AI CLI session" ai-code--menu-ai-cli-session]
    ["AI Code Actions With Context" ai-code--menu-actions-with-context]]
   [["AI Agile Development With Harness" ai-code--menu-agile-development]
-   ["Task Management / Other Tools" ai-code--menu-other-tools]])
+   ["Other Tools" ai-code--menu-other-tools]])
 
 (defun ai-code--menu-prefix-command ()
   "Return the transient prefix command selected by `ai-code-menu-layout`."
