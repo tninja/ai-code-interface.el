@@ -194,6 +194,8 @@ The first menu invocation opens a short guide. Press =C-c a h= to reopen it. To 
 
 Choose an agent with =C-c a s= and its terminal with =C-c a l=. To set the default agent,
 use the backend symbol in your init file, as in =(ai-code-set-backend 'github-copilot-cli)=.
+If you use several agents without a primary one, set =ai-code-select-agent-on-start-or-resume= to =t=
+to choose an agent each time you start (=C-c a a=) or resume (=C-c a R=) a session.
 
 | Native agent | Backend symbol | Executable |
 |--------------+----------------+------------|

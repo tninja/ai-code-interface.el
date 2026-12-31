@@ -495,15 +495,22 @@
             "Please stop and output a CHECKPOINT:\n- Goal\n- Files changed\n- Current hypothesis\n- Tests/build result\n- Blockers\n- Recommended next action\nDo not continue editing after this checkpoint"))))
 
 (ert-deftest ai-code-test-cli-resume-with-session-checkpoint-delegates-to-resume ()
-  "Test that resume delegates to `ai-code-cli-resume`."
-  (let (resume-arg)
+  "Resume's wrapper preserves the interactive entry point and prefix argument."
+  (let (resume-arg interactive-called)
     (cl-letf (((symbol-function 'ai-code-cli-resume)
                (lambda (&optional arg)
-                 (interactive "P")
+                 (interactive
+                  (progn (setq interactive-called t)
+                         (list current-prefix-arg)))
                  (setq resume-arg arg))))
       (let ((current-prefix-arg '(4)))
-        (call-interactively #'ai-code-cli-resume-with-session-checkpoint)))
-    (should (equal resume-arg '(4)))))
+        (call-interactively #'ai-code-cli-resume-with-session-checkpoint))
+      (should interactive-called)
+      (should (equal resume-arg '(4)))
+      (setq interactive-called nil)
+      (ai-code-cli-resume-with-session-checkpoint '(16))
+      (should-not interactive-called)
+      (should (equal resume-arg '(16))))))
 
 (ert-deftest ai-code-test-menu-other-tools-removes-session-checkpoint-entry ()
   "Test that session checkpoint no longer owns a dedicated Other Tools key."
