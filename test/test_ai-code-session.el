@@ -618,8 +618,8 @@ another frame's tab first."
        (when (buffer-live-p dashboard-buffer)
          (kill-buffer dashboard-buffer))))))
 
-(ert-deftest ai-code-test-session-dashboard-kill-session-unregisters-live-buffer ()
-  "Killing a session should unregister it even when the buffer stays live."
+(ert-deftest ai-code-test-session-dashboard-kill-session-veto-keeps-live-buffer ()
+  "A refused buffer kill must not terminate or unregister the session."
   (ai-code-test-session--with-clean-registry
    (let ((session-buffer (get-buffer-create "*codex[kill-live-buffer]*"))
          (repo-root (make-temp-file "ai-code-dashboard-kill-live-buffer-" t))
@@ -648,10 +648,11 @@ another frame's tab first."
              (ai-code-session-dashboard)
              (with-current-buffer dashboard-buffer
                (ai-code-test-session-dashboard-goto-first-entry)
-               (ai-code-session-dashboard-kill-session))
+               (should-error (ai-code-session-dashboard-kill-session)
+                             :type 'user-error))
              (should (buffer-live-p session-buffer))
-             (should-not (ai-code-session-get session-buffer))
-             (should-not (process-live-p process))))
+             (should (ai-code-session-get session-buffer))
+             (should (process-live-p process))))
        (when (and process (process-live-p process))
          (delete-process process))
        (when (buffer-live-p session-buffer)

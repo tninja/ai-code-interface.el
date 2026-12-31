@@ -237,10 +237,13 @@ buffer name, or nil when BUFFER does not use managed session naming."
       (when (eq existing buffer)
         (remhash key ai-code-backends-infra--directory-buffer-map)))))
 
-(defun ai-code-session-lifecycle--release (buffer process table prefix directory)
+(defun ai-code-session-lifecycle--release
+    (buffer process table prefix directory &optional close-buffer)
   "Release PROCESS entries in TABLE and detach its BUFFER for PREFIX and DIRECTORY.
 Return non-nil if BUFFER still belongs to this session.  Match by object
-identity even if a rename changed the key or a new session reused the name."
+identity even if a rename changed the key or a new session reused the name.
+When CLOSE-BUFFER is non-nil, kill it before unregistering so the session
+kill hook can still find its workspace peers."
   (when (and table process)
     (maphash (lambda (key owner)
                (when (eq process owner) (remhash key table)))
@@ -250,7 +253,9 @@ identity even if a rename changed the key or a new session reused the name."
                  (eq process (buffer-local-value
                               'ai-code-backends-infra--session-process buffer))))
     (ai-code-backends-infra--forget-session-buffer prefix directory buffer)
-    (ai-code-session-unregister buffer)
+    (unwind-protect
+        (when close-buffer (kill-buffer buffer))
+      (ai-code-session-unregister buffer))
     t))
 
 (defun ai-code-backends-infra--cleanup-session
@@ -266,11 +271,9 @@ Keep abnormal exits visible for diagnostics."
                             (and prefix (ai-code-backends-infra--session-instance-name
                                          buffer-name prefix))))
              process-table))
-  (when (and (ai-code-session-lifecycle--release
-              buffer process process-table prefix directory)
-             (or (null event) (string-prefix-p "finished" event))
-             (buffer-live-p buffer))
-    (kill-buffer buffer)))
+  (ai-code-session-lifecycle--release
+   buffer process process-table prefix directory
+   (or (null event) (string-prefix-p "finished" event))))
 
 (defun ai-code-backends-infra--install-session-sentinel
     (process working-dir buffer-name process-table resolved-instance prefix
