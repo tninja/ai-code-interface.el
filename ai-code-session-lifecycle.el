@@ -39,8 +39,14 @@
   "Task file associated with the current session buffer, when available.")
 
 (defun ai-code-backends-infra--normalize-session-directory (directory)
-  "Return DIRECTORY normalized for robust session matching."
-  (file-name-as-directory (file-truename (expand-file-name directory))))
+  "Return DIRECTORY normalized for robust session matching.
+Remote TRAMP paths are normalized lexically without remote `file-truename'
+round trips."
+  (let ((expanded (expand-file-name directory)))
+    (file-name-as-directory
+     (if (file-remote-p expanded)
+         expanded
+       (file-truename expanded)))))
 
 (defun ai-code-backends-infra--set-session-directory (buffer directory)
   "Store DIRECTORY on BUFFER for exact session matching."

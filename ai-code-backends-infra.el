@@ -1958,15 +1958,18 @@ MULTILINE-INPUT-SEQUENCE, and POST-START-FN configure startup behavior.
 TASK-FILE and SOURCE-BUFFER preserve file-to-session binding."
   (let* ((editor-environment
           (ai-code-backends-infra--session-editor-environment working-dir env-vars))
+         (created nil)
          (buffer-and-process
-          (condition-case err
-              (ai-code-backends-infra--create-terminal-session
-               resolved-buffer-name working-dir command editor-environment)
-            (error
-             (ai-code-backends-infra--cleanup-failed-launch cleanup-fn)
-             (signal (car err) (cdr err)))))
+          (unwind-protect
+              (prog1
+                  (ai-code-backends-infra--create-terminal-session
+                   resolved-buffer-name working-dir command editor-environment)
+                (setq created t))
+            (unless created
+              (ai-code-backends-infra--cleanup-failed-launch cleanup-fn))))
          (new-buffer (car buffer-and-process))
          (process (cdr buffer-and-process))
+         (checked nil)
          started)
     (unwind-protect
         (progn
@@ -1978,14 +1981,19 @@ TASK-FILE and SOURCE-BUFFER preserve file-to-session binding."
               (funcall ai-code-backends-infra--launch-buffer-init-fn new-buffer)))
           (puthash session-key process process-table)
           (sleep-for ai-code-backends-infra-terminal-initialization-delay)
-          (setq started (and process (process-live-p process))))
+          (setq started (and process (process-live-p process))
+                checked t))
       ;; Roll back a failed pre-display before startup diagnostics are shown.
       (when-let* (((processp process))
                   (restore-window
                    (process-get process 'ai-code-backends-infra--restore-startup-window)))
         (process-put process 'ai-code-backends-infra--restore-startup-window nil)
         (unless started
-          (funcall restore-window))))
+          (funcall restore-window)))
+      (unless checked
+        (when (eq (gethash session-key process-table) process)
+          (remhash session-key process-table))
+        (ai-code-backends-infra--cleanup-failed-launch cleanup-fn)))
     (if started
         (progn
           (ai-code-backends-infra--finalize-started-session

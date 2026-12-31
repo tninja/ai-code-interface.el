@@ -16,6 +16,7 @@
 
 (declare-function ai-code-mcp-get-session-context "ai-code-mcp-server")
 (declare-function ai-code-mcp-make-tool "ai-code-mcp-server")
+(declare-function ai-code-mcp--session-visible-path "ai-code-mcp-server")
 
 (defconst ai-code-mcp-org--reference-regexp
   "\\(?:https?://[^][ \t\n<>]+\\|rdar://\\(?:problem/\\)?[0-9]+\\)"
@@ -104,7 +105,8 @@ opt-in expands to the full subtree, while MAX-CHARS limits raw text."
               (json-encode
                `((ok . t)
                  (buffer_name . ,(buffer-name buffer))
-                 (file_path . ,(buffer-file-name buffer))
+                 (file_path . ,(ai-code-mcp--session-visible-path
+                                (buffer-file-name buffer)))
                  (heading . ,heading)
                  (line . ,heading-line)
                  (todo . ,todo)

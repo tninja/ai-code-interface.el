@@ -53,6 +53,10 @@ When nil, an available port is selected automatically."
 (defvar ai-code-mcp-http-server--port nil
   "Port for `ai-code-mcp-http-server--server'.")
 
+(defun ai-code-mcp-http-server--valid-port-p (port)
+  "Return non-nil when PORT is a valid TCP port number in 1..65535."
+  (and (integerp port) (<= 1 port 65535)))
+
 (defun ai-code-mcp-http-server-live-p ()
   "Return non-nil when the local MCP HTTP server is running."
   (and ai-code-mcp-http-server--server
@@ -61,6 +65,15 @@ When nil, an available port is selected automatically."
 
 (defun ai-code-mcp-http-server-ensure ()
   "Start the local MCP HTTP server when needed and return its port."
+  (when (and (ai-code-mcp-http-server--valid-port-p ai-code-mcp-http-server-port)
+             (ai-code-mcp-http-server-live-p)
+             (/= ai-code-mcp-http-server--port ai-code-mcp-http-server-port))
+    (if (zerop (ai-code-mcp-session-count))
+        (ai-code-mcp-http-server-stop)
+      (user-error
+       "MCP HTTP server is bound to port %d for active sessions; cannot switch to %d"
+       ai-code-mcp-http-server--port
+       ai-code-mcp-http-server-port)))
   (unless (ai-code-mcp-http-server-live-p)
     (ai-code-mcp-http-server--start))
   ai-code-mcp-http-server--port)

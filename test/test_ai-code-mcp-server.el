@@ -2605,6 +2605,404 @@ Error messages often embed argument values."
         (kill-buffer session-buffer))
       (delete-directory project-dir t))))
 
+(defun ai-code-test-mcp--with-mock-tramp-hosts (fn)
+  "Call FN with `(DEVBOX-PREFIX DEVBOX-ROOT)' and disconnected `/mockssh:other:'."
+  (let* ((root (directory-file-name
+                (file-truename (make-temp-file "ai-code-mcp-tramp-" t))))
+         (devbox "/mockssh:devbox:")
+         (other "/mockssh:other:")
+         (pure-ops '(file-remote-p expand-file-name file-name-directory
+                     file-name-nondirectory file-name-as-directory
+                     directory-file-name file-local-name
+                     unhandled-file-name-directory))
+         (translate
+          (lambda (arg)
+            (if (and (stringp arg) (string-prefix-p devbox arg))
+                (concat root (substring arg (length devbox)))
+              arg)))
+         (untranslate
+          (lambda (res)
+            (if (and (stringp res) (string-prefix-p root res))
+                (concat devbox (let ((rest (substring res (length root))))
+                                 (if (string-empty-p rest) "/" rest)))
+              res)))
+         devbox-handler
+         other-handler)
+    (make-directory (concat root "/tmp") t)
+    (make-directory (concat root "/repo/src") t)
+    (make-directory (concat root "/shared") t)
+    (setq devbox-handler
+          (lambda (op &rest args)
+            (pcase op
+              ('file-remote-p
+               (let ((file (nth 0 args))
+                     (id (nth 1 args)))
+                 (when (and (stringp file) (string-prefix-p devbox file))
+                   (pcase id
+                     ('method "mockssh")
+                     ('host "devbox")
+                     ('user nil)
+                     ('localname (substring file (length devbox)))
+                     (_ devbox)))))
+              ('make-nearby-temp-file
+               (let* ((p (nth 0 args))
+                      (dir-flag (nth 1 args))
+                      (suffix (nth 2 args))
+                      (local-tmp (make-temp-file
+                                  (expand-file-name p (concat root "/tmp"))
+                                  dir-flag suffix)))
+                 (funcall untranslate local-tmp)))
+              ('temporary-file-directory
+               (concat devbox "/tmp/"))
+              ('get-file-buffer
+               (let ((fn (expand-file-name (nth 0 args))))
+                 (seq-find (lambda (b) (equal (buffer-file-name b) fn))
+                           (buffer-list))))
+              ('verify-visited-file-modtime
+               (let ((buf (or (nth 0 args) (current-buffer))))
+                 (with-current-buffer buf
+                   (let ((orig-name buffer-file-name)
+                         (inhibit-file-name-handlers
+                          (cons devbox-handler inhibit-file-name-handlers))
+                         (inhibit-file-name-operation op))
+                     (unwind-protect
+                         (progn
+                           (setq buffer-file-name (funcall translate orig-name))
+                           (verify-visited-file-modtime buf))
+                       (setq buffer-file-name orig-name))))))
+              ('insert-file-contents
+               (let* ((filename (nth 0 args))
+                      (visit (nth 1 args))
+                      (inhibit-file-name-handlers
+                       (cons devbox-handler inhibit-file-name-handlers))
+                      (inhibit-file-name-operation op)
+                      (res (apply #'insert-file-contents
+                                  (funcall translate filename)
+                                  (cdr args))))
+                 (when visit
+                   (setq buffer-file-name filename
+                         buffer-file-truename filename))
+                 (cons filename (cdr res))))
+              ('expand-file-name
+               (let* ((name (nth 0 args))
+                      (dir (or (nth 1 args) default-directory)))
+                 (cond
+                  ((string-prefix-p devbox name)
+                   (funcall untranslate
+                            (expand-file-name (funcall translate name))))
+                  ((file-name-absolute-p name)
+                   (expand-file-name name "/"))
+                  ((and (stringp dir) (string-prefix-p devbox dir))
+                   (funcall untranslate
+                            (expand-file-name name (funcall translate dir))))
+                  (t (let ((inhibit-file-name-handlers
+                            (cons devbox-handler inhibit-file-name-handlers))
+                           (inhibit-file-name-operation op))
+                       (apply op args))))))
+              (_
+               (let ((inhibit-file-name-handlers
+                      (cons devbox-handler inhibit-file-name-handlers))
+                     (inhibit-file-name-operation op)
+                     (mapped (mapcar translate args)))
+                 (funcall untranslate (apply op mapped))))))
+          other-handler
+          (lambda (op &rest args)
+            (unless (memq op pure-ops)
+              (error "Unexpected I/O (%S) on disconnected host /mockssh:other:" op))
+            (pcase op
+              ('file-remote-p
+               (let ((file (nth 0 args))
+                     (id (nth 1 args))
+                     (conn (nth 2 args)))
+                 (when (and (stringp file)
+                            (string-prefix-p other file)
+                            (or (not conn) (eq conn 'never)))
+                   (pcase id
+                     ('method "mockssh")
+                     ('host "other")
+                     ('user nil)
+                     ('localname (substring file (length other)))
+                     (_ other)))))
+              (_
+               (let ((inhibit-file-name-handlers
+                      (cons other-handler inhibit-file-name-handlers))
+                     (inhibit-file-name-operation op))
+                 (apply op args))))))
+    (unwind-protect
+        (let ((file-name-handler-alist
+               (append (list (cons "\\`/mockssh:devbox:" devbox-handler)
+                             (cons "\\`/mockssh:other:" other-handler))
+                       file-name-handler-alist)))
+          (funcall fn devbox root))
+      (delete-directory root t))))
+
+(ert-deftest ai-code-test-mcp-tramp-session-translates-paths-and-uris-bidirectionally ()
+  "TRAMP MCP sessions should translate remote paths and file:// URIs both ways."
+  (ai-code-test-mcp--with-mock-tramp-hosts
+   (lambda (devbox root)
+     (let* ((local-temp (make-temp-file "ai-code-mcp-local-note-" nil ".txt" "local\n"))
+            (project-dir (concat devbox "/repo/"))
+            (remote-main (concat devbox "/repo/src/main.el"))
+            (remote-org (concat devbox "/repo/task.org"))
+            (remote-sibling (concat devbox "/shared/helper.el"))
+            (ai-code-mcp--sessions (make-hash-table :test 'equal))
+            (ai-code-mcp--diagnostics-baselines (make-hash-table :test 'equal))
+            (ai-code-mcp--current-session-id "tramp-session")
+            (ai-code-mcp-diagnostics-backend 'flymake)
+            (ai-code-mcp-debug-tools-enabled t)
+            (ai-code-mcp-debug-tools-enable-eval-elisp t)
+            (has-diag nil)
+            main-buf org-buf local-buf)
+       (with-temp-file (concat root "/repo/src/main.el")
+         (insert "(defun remote-fn () 42)\n"))
+       (with-temp-file (concat root "/repo/task.org")
+         (insert "* TODO Fix remote issue\nhttps://example.com/spec\n"))
+       (with-temp-file (concat root "/shared/helper.el")
+         (insert "(defun sibling-fn () 1)\n"))
+       (unwind-protect
+           (progn
+             (setq main-buf (find-file-noselect remote-main t)
+                   org-buf (find-file-noselect remote-org t)
+                   local-buf (find-file-noselect local-temp t))
+             (with-current-buffer main-buf
+               (emacs-lisp-mode)
+               (setq-local flymake-mode t))
+             (with-current-buffer org-buf
+               (org-mode)
+               (goto-char (point-min)))
+             (ai-code-mcp-register-session "tramp-session" project-dir main-buf)
+             (ai-code-mcp-with-session-context "tramp-session"
+               ;; 1. Outbound paths strip `/mockssh:devbox:' while keeping local paths intact.
+               (should (string-match-p "\\`Project: /repo/\n"
+                                       (ai-code-mcp-project-info)))
+               (let ((state (ai-code-test-mcp--read-json
+                             (ai-code-mcp-editor-state))))
+                 (should (equal "/repo/src/main.el" (alist-get 'file_path state)))
+                 (should (equal "/repo/" (alist-get 'default_directory state))))
+               (save-window-excursion
+                 (delete-other-windows)
+                 (set-window-buffer (selected-window) main-buf)
+                 (let ((other-win (split-window-right)))
+                   (set-window-buffer other-win local-buf))
+                 (let* ((vis (ai-code-test-mcp--read-json
+                              (ai-code-mcp-visible-buffers)))
+                        (paths (mapcar (lambda (item) (alist-get 'file_path item))
+                                       (append (alist-get 'items vis) nil))))
+                   (should (member "/repo/src/main.el" paths))
+                   (should (member (buffer-file-name local-buf) paths))))
+               (let ((proj-bufs (ai-code-mcp-get-project-buffers)))
+                 (should (cl-some (lambda (entry)
+                                    (equal "/repo/src/main.el"
+                                           (alist-get 'file entry)))
+                                  proj-bufs))
+                 (should-not (cl-some (lambda (entry)
+                                        (equal (buffer-file-name local-buf)
+                                               (alist-get 'file entry)))
+                                      proj-bufs)))
+               (let ((runtime (ai-code-test-mcp--read-json
+                               (ai-code-mcp-get-buffer-runtime-state))))
+                 (should (equal "/repo/src/main.el"
+                                (alist-get 'file_path runtime))))
+               (let ((org-ctx (ai-code-test-mcp--read-json
+                               (ai-code-mcp-org-heading-context
+                                (buffer-name org-buf) 1))))
+                 (should (equal "/repo/task.org"
+                                (alist-get 'file_path org-ctx))))
+               (should (equal "src/main.el"
+                              (ai-code-mcp--display-path remote-main)))
+               (should (equal "/shared/helper.el"
+                              (ai-code-mcp--display-path remote-sibling)))
+               ;; 2. Inbound relative AND remote-local absolute paths hit TRAMP buffer.
+               (should (equal '("src/main.el:1: remote-fn")
+                              (ai-code-mcp-imenu-list-symbols "src/main.el")))
+               (should (equal '("src/main.el:1: remote-fn")
+                              (ai-code-mcp-imenu-list-symbols "/repo/src/main.el")))
+               (let* ((eval-res
+                       (ai-code-test-mcp--read-json
+                        (ai-code-mcp-eval-elisp
+                         "(buffer-name)" nil "/repo/src/main.el")))
+                      (ctx-after (alist-get 'context_after eval-res)))
+                 (should (eq t (alist-get 'ok eval-res)))
+                 (should (equal (format "%S" (buffer-name main-buf))
+                                (alist-get 'value_repr eval-res)))
+                 (should (equal "/repo/src/main.el"
+                                (alist-get 'file_path ctx-after))))
+               ;; 3. Diagnostics baseline + file:///repo/... URI round-trip cleanly.
+               (cl-letf (((symbol-function 'ai-code-mcp--diagnostics-backend-running-p)
+                          (lambda (&rest _) nil)))
+                 (ai-code-test-mcp--with-flymake-diagnostics
+                     (if (and (eq (current-buffer) main-buf) has-diag)
+                         (list (make-ai-code-test-mcp-mock-diagnostic
+                                :beg 1 :end 5 :type :error
+                                :text "Remote syntax error" :backend 'elisp))
+                       '())
+                   (with-current-buffer org-buf
+                     (setq-local flymake-mode t))
+                   (let ((base (ai-code-test-mcp--read-json
+                                (ai-code-mcp-diagnostics-baseline))))
+                     (should (equal "baseline_recorded" (alist-get 'status base))))
+                   (let* ((clean-res
+                           (ai-code-test-mcp--read-json
+                            (ai-code-mcp-get-diagnostics
+                             "file:///repo/src/main.el" "baseline")))
+                          (buf-entry
+                           (aref (alist-get 'buffers
+                                            (alist-get 'freshness clean-res))
+                                 0)))
+                     (should (equal "clean" (alist-get 'status clean-res)))
+                     (should (equal "file:///repo/src/main.el"
+                                    (alist-get 'uri buf-entry))))
+                   (setq has-diag t)
+                   (let* ((reg-res
+                           (ai-code-test-mcp--read-json
+                            (ai-code-mcp-get-diagnostics
+                             "file:///repo/src/main.el" "baseline")))
+                          (file-entry (aref (alist-get 'files reg-res) 0))
+                          (action (aref (alist-get 'next_actions reg-res) 0)))
+                     (should (equal "regression" (alist-get 'status reg-res)))
+                     (should (equal "file:///repo/src/main.el"
+                                    (alist-get 'uri file-entry)))
+                     (should (string-match-p
+                              "Fix Error at src/main\\.el:" action)))))))
+         (dolist (buf (list main-buf org-buf local-buf))
+           (when (buffer-live-p buf)
+             (with-current-buffer buf
+               (set-buffer-modified-p nil)
+               (setq-local buffer-file-name nil
+                           buffer-file-truename nil
+                           default-directory temporary-file-directory))
+             (kill-buffer buf)))
+         (when (file-exists-p local-temp)
+           (delete-file local-temp)))))))
+
+(ert-deftest ai-code-test-mcp-tramp-project-scan-avoids-cross-host-and-per-file-stat-probes ()
+  "Remote project scans should skip other-host buffers and per-file stat storms."
+  (ai-code-test-mcp--with-mock-tramp-hosts
+   (lambda (devbox root)
+     (let* ((project-dir (concat devbox "/repo/"))
+            (remote-a (concat devbox "/repo/src/a.el"))
+            (ai-code-mcp--sessions (make-hash-table :test 'equal))
+            (ai-code-mcp--current-session-id "tramp-scan")
+            (ai-code-mcp-diagnostics-backend 'flymake)
+            (regular-check-count 0)
+            (real-file-regular-p (symbol-function 'file-regular-p))
+            (containment-probe-count 0)
+            (real-file-in-directory-p (symbol-function 'file-in-directory-p))
+            (real-file-truename (symbol-function 'file-truename))
+            remote-buf other-host-buf local-buf)
+       (with-temp-file (concat root "/repo/src/a.el")
+         (insert "(defun a () 1)\n"))
+       (unwind-protect
+           (progn
+             (setq remote-buf (find-file-noselect remote-a t)
+                   other-host-buf (generate-new-buffer " *other-tramp-host*")
+                   local-buf (generate-new-buffer " *local-scratch*"))
+             (with-current-buffer remote-buf
+               (emacs-lisp-mode)
+               (setq-local flymake-mode t))
+             (with-current-buffer other-host-buf
+               (setq-local buffer-file-name "/mockssh:other:/srv/app.py"
+                           default-directory "/mockssh:other:/srv/"))
+             (with-current-buffer local-buf
+               (setq-local buffer-file-name "/tmp/nonexistent-local-mcp.el"
+                           default-directory "/tmp/"))
+             (ai-code-mcp-register-session "tramp-scan" project-dir remote-buf)
+             (ai-code-mcp-with-session-context "tramp-scan"
+               ;; Disconnected `/mockssh:other:' throws if touched by remote I/O.
+               (let ((bufs (ai-code-mcp-get-project-buffers)))
+                 (should (= 1 (length bufs)))
+                 (should (equal "/repo/src/a.el" (alist-get 'file (car bufs)))))
+               (cl-letf (((symbol-function 'ai-code-mcp--diagnostics-backend-running-p)
+                          (lambda (&rest _) nil)))
+                 (ai-code-test-mcp--with-flymake-diagnostics '()
+                   (let ((diag (ai-code-test-mcp--read-json
+                                (ai-code-mcp-get-diagnostics))))
+                     (should (equal "clean" (alist-get 'status diag))))))
+               ;; `project-files' on remote project must not stat each file over TRAMP.
+               (cl-letf (((symbol-function 'project-current)
+                          (lambda (&rest _) (list 'vc 'Git project-dir)))
+                         ((symbol-function 'project-root)
+                          (lambda (_proj) project-dir))
+                         ((symbol-function 'project-files)
+                          (lambda (&rest _)
+                            (list (concat devbox "/repo/src/a.el")
+                                  (concat devbox "/repo/README.md")
+                                  (concat devbox "/shared/outside.el"))))
+                         ((symbol-function 'file-regular-p)
+                          (lambda (path)
+                            (when (and (stringp path) (string-prefix-p devbox path))
+                              (cl-incf regular-check-count))
+                            (funcall real-file-regular-p path)))
+                         ;; Same-host TRAMP `file-in-directory-p' resolves
+                         ;; `file-truename' remotely: one round trip per file.
+                         ((symbol-function 'file-in-directory-p)
+                          (lambda (file dir)
+                            (when (and (stringp file) (string-prefix-p devbox file))
+                              (cl-incf containment-probe-count))
+                            (funcall real-file-in-directory-p file dir)))
+                         ((symbol-function 'file-truename)
+                          (lambda (path &rest rest)
+                            (when (and (stringp path) (string-prefix-p devbox path))
+                              (cl-incf containment-probe-count))
+                            (apply real-file-truename path rest))))
+                 (should (equal '("src/a.el" "README.md")
+                                (ai-code-mcp-get-project-files)))
+                 (should (zerop regular-check-count))
+                 (should (zerop containment-probe-count)))))
+         (dolist (buf (list remote-buf other-host-buf local-buf))
+           (when (buffer-live-p buf)
+             (with-current-buffer buf
+               (set-buffer-modified-p nil)
+               (setq-local buffer-file-name nil
+                           buffer-file-truename nil
+                           default-directory temporary-file-directory))
+             (kill-buffer buf))))))))
+
+(ert-deftest ai-code-test-mcp-tramp-path-and-uri-round-trip-invariants ()
+  "Property check: remote paths and file:// URIs round-trip across TRAMP prefixes."
+  (require 'tramp)
+  (let ((prefixes '("/ssh:devbox:"
+                    "/ssh:alice@prod.example.com#2222:"
+                    "/docker:worker1:"
+                    "/sudo:root@localhost:"))
+        (rel-paths '("main.py"
+                     "src/deep/module_1.el"
+                     "dir with spaces/file name.ts"
+                     "sub-dir/test.spec.js")))
+    (dolist (prefix prefixes)
+      (let* ((project-dir (concat prefix "/workspace/project/"))
+             (ai-code-mcp--sessions (make-hash-table :test 'equal))
+             (ai-code-mcp--current-session-id "prop-session"))
+        (puthash "prop-session" (list :project-dir project-dir) ai-code-mcp--sessions)
+        (dolist (rel rel-paths)
+          (let* ((full-remote (concat project-dir rel))
+                 (visible (ai-code-mcp--session-visible-path full-remote))
+                 (uri (ai-code-mcp--file-path-to-uri full-remote)))
+            (should (equal (concat "/workspace/project/" rel) visible))
+            (should-not (string-search prefix visible))
+            (should-not (string-search prefix uri))
+            (should (equal full-remote
+                           (ai-code-mcp--resolve-session-file-path visible)))
+            (should (equal full-remote
+                           (ai-code-mcp--resolve-session-file-path rel)))
+            (should (equal full-remote
+                           (ai-code-mcp--uri-to-file-path uri)))))
+        ;; Local and other-host paths must never be stripped to this session's host.
+        (should (equal "/Users/local/file.el"
+                       (ai-code-mcp--session-visible-path "/Users/local/file.el")))
+        (should (equal "/ssh:unrelated:/workspace/project/main.py"
+                       (ai-code-mcp--session-visible-path
+                        "/ssh:unrelated:/workspace/project/main.py")))))))
+
+(ert-deftest ai-code-test-mcp-random-secret-succeeds-in-remote-default-directory ()
+  "Generating an MCP secret must run locally even in a remote `default-directory'."
+  (ai-code-test-mcp--with-mock-tramp-hosts
+   (lambda (devbox _root)
+     (let ((default-directory (concat devbox "/repo/src/")))
+       (let ((secret (ai-code-mcp--random-secret)))
+         (should (stringp secret))
+         (should (string-match-p "\\`[[:xdigit:]]\\{64\\}\\'" secret)))))))
+
 (provide 'test_ai-code-mcp-server)
 
 ;;; test_ai-code-mcp-server.el ends here

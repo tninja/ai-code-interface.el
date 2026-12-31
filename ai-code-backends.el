@@ -42,7 +42,9 @@
 (defun ai-code--normalize-git-root (git-root)
   "Return normalized GIT-ROOT path, or nil when invalid."
   (when (and (stringp git-root) (> (length git-root) 0))
-    (file-truename git-root)))
+    (if (file-remote-p git-root)
+        (file-name-as-directory (expand-file-name git-root))
+      (file-truename git-root))))
 
 (defun ai-code--current-git-root ()
   "Return the execution workspace for backend affinity, or nil.
@@ -64,17 +66,21 @@ non-project directories."
                               (string= (car it) git-root))
                             ai-code--repo-backend-alist)))))
 
-(defun ai-code--effective-backend ()
-  "Return backend for current context, preferring workspace affinity."
-  (let* ((git-root (ai-code--current-git-root))
+(defun ai-code--effective-backend (&optional git-root)
+  "Return backend for current context, preferring workspace affinity.
+Optional GIT-ROOT reuses an already normalized workspace root."
+  (let* ((git-root (or git-root (ai-code--current-git-root)))
          (repo-backend (and git-root (ai-code--repo-backend-for-root git-root))))
     (if (and repo-backend (ai-code--backend-spec repo-backend))
         repo-backend
       ai-code-selected-backend)))
 
-(defun ai-code--activate-effective-backend ()
-  "Switch active backend to the effective backend for current context."
-  (let ((effective (ai-code--effective-backend)))
+(defun ai-code--activate-effective-backend (&optional git-root)
+  "Switch active backend to the effective backend for current context.
+Optional GIT-ROOT reuses an already normalized workspace root."
+  (let ((effective (if git-root
+                       (ai-code--effective-backend git-root)
+                     (ai-code--effective-backend))))
     (when (and effective (not (eq effective ai-code-selected-backend)))
       (ai-code-set-backend effective))))
 
@@ -121,14 +127,17 @@ When called interactively, any prefix argument is forwarded via
 it (for example, native CLI backends may use a non-nil prefix to
 prompt for CLI arguments and a working directory)."
   (interactive "P")
-  (ai-code--activate-effective-backend)
-  (prog1
-      (if (called-interactively-p 'interactive)
-          (call-interactively ai-code--cli-start-fn)
-        (if arg
-            (funcall ai-code--cli-start-fn arg)
-          (funcall ai-code--cli-start-fn)))
-    (ai-code--remember-current-backend-for-repo)))
+  (let ((git-root (ai-code--current-git-root)))
+    (ai-code--activate-effective-backend git-root)
+    (prog1
+        (if (called-interactively-p 'interactive)
+            (call-interactively ai-code--cli-start-fn)
+          (if arg
+              (funcall ai-code--cli-start-fn arg)
+            (funcall ai-code--cli-start-fn)))
+      (if (and git-root (not arg))
+          (ai-code--remember-repo-backend git-root ai-code-selected-backend)
+        (ai-code--remember-current-backend-for-repo)))))
 
 ;;;###autoload
 (defun ai-code-cli-resume (&optional arg)
@@ -139,14 +148,17 @@ When called interactively, any prefix argument is forwarded via
 it (for example, some backends may use a non-nil prefix to prompt for
 additional CLI arguments and a working directory)."
   (interactive "P")
-  (ai-code--activate-effective-backend)
-  (prog1
-      (if (called-interactively-p 'interactive)
-          (call-interactively ai-code--cli-resume-fn)
-        (if arg
-            (funcall ai-code--cli-resume-fn arg)
-          (funcall ai-code--cli-resume-fn)))
-    (ai-code--remember-current-backend-for-repo)))
+  (let ((git-root (ai-code--current-git-root)))
+    (ai-code--activate-effective-backend git-root)
+    (prog1
+        (if (called-interactively-p 'interactive)
+            (call-interactively ai-code--cli-resume-fn)
+          (if arg
+              (funcall ai-code--cli-resume-fn arg)
+            (funcall ai-code--cli-resume-fn)))
+      (if (and git-root (not arg))
+          (ai-code--remember-repo-backend git-root ai-code-selected-backend)
+        (ai-code--remember-current-backend-for-repo)))))
 
 ;;;###autoload
 (defun ai-code-cli-switch-to-buffer (&optional arg)

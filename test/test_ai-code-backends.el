@@ -864,6 +864,49 @@
         (should (equal captured-candidates
                        '("Backend A" "Backend B" "Backend C")))))))
 
+(ert-deftest test-ai-code-backends--cli-start-and-resume-reuse-prelaunch-git-root ()
+  "CLI start and resume must not re-query Git over TRAMP after terminal spawn."
+  (let* ((ai-code-backends
+          '((backend-a :label "Backend A" :start ai-code-test-tramp-start
+                       :resume ai-code-test-tramp-resume :switch ignore :send ignore)))
+         (ai-code-selected-backend 'backend-a)
+         (ai-code--repo-backend-alist nil)
+         (ai-code--cli-start-fn #'ai-code-test-tramp-start)
+         (ai-code--cli-resume-fn #'ai-code-test-tramp-resume)
+         (remote-root "/scp:taphonomy:/var/repo/")
+         (spawned nil)
+         (post-spawn-git-queries 0)
+         (truename-called nil))
+    (cl-letf (((symbol-function 'file-remote-p)
+               (lambda (path &rest _args)
+                 (and (stringp path) (string-prefix-p "/scp:" path) "/scp:taphonomy:")))
+              ((symbol-function 'file-truename)
+               (lambda (path &rest _args)
+                 (setq truename-called t)
+                 path))
+              ((symbol-function 'ai-code--session-project-root)
+               (lambda (&optional _project-only)
+                 (when spawned
+                   (cl-incf post-spawn-git-queries))
+                 remote-root))
+              ((symbol-function 'ai-code-test-tramp-start)
+               (lambda (&optional _arg)
+                 (setq spawned t)))
+              ((symbol-function 'ai-code-test-tramp-resume)
+               (lambda (&optional _arg)
+                 (setq spawned t))))
+      (should (equal "/scp:taphonomy:/var/repo/"
+                     (ai-code--normalize-git-root "/scp:taphonomy:/var/repo")))
+      (should-not truename-called)
+      (ai-code-cli-start)
+      (should (= 0 post-spawn-git-queries))
+      (should (eq 'backend-a (ai-code--repo-backend-for-root remote-root)))
+      (setq spawned nil
+            ai-code--repo-backend-alist nil)
+      (ai-code-cli-resume)
+      (should (= 0 post-spawn-git-queries))
+      (should (eq 'backend-a (ai-code--repo-backend-for-root remote-root))))))
+
 (provide 'test_ai-code-backends)
 
 ;;; test_ai-code-backends.el ends here

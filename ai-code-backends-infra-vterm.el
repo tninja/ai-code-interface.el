@@ -70,6 +70,7 @@
 (defvar vterm-kill-buffer-on-exit)
 (defvar vterm-scroll-to-bottom-on-output)
 (defvar vterm-shell)
+(defvar vterm-tramp-shells)
 (defvar ai-code-backends-infra--last-meaningful-output-time)
 (defvar ai-code-backends-infra--response-seen)
 (defvar vterm--redraw-immididately)
@@ -597,17 +598,26 @@ finishing both steps."
   "Create a vterm session named BUFFER-NAME in WORKING-DIR.
 COMMAND is an argv list or a legacy shell command string.
 ENV-VARS are extra environment variables for the terminal process."
-  (let ((default-directory working-dir)
-        (vterm-shell
-         (if (listp command)
-             (mapconcat
-              (lambda (argument)
-                (shell-quote-argument argument t))
-              command
-              " ")
-           command))
-        (vterm-kill-buffer-on-exit nil)
-        (vterm-environment (append env-vars (bound-and-true-p vterm-environment))))
+  (let* ((default-directory working-dir)
+         (shell-command
+          (if (listp command)
+              (mapconcat
+               (lambda (argument)
+                 (shell-quote-argument argument t))
+               command
+               " ")
+            command))
+         (vterm-shell shell-command)
+         (remote-method (and (stringp working-dir)
+                             (file-remote-p working-dir 'method)))
+         (vterm-tramp-shells
+          (if remote-method
+              (cons (list remote-method shell-command)
+                    (cons (list t shell-command)
+                          (bound-and-true-p vterm-tramp-shells)))
+            (bound-and-true-p vterm-tramp-shells)))
+         (vterm-kill-buffer-on-exit nil)
+         (vterm-environment (append env-vars (bound-and-true-p vterm-environment))))
     (let ((buffer (save-window-excursion (vterm buffer-name))))
       (ai-code-backends-infra--set-session-directory buffer working-dir)
       (with-current-buffer buffer
