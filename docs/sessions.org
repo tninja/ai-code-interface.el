@@ -64,13 +64,13 @@ A task associated with a worktree uses that checkout for backend selection, beha
 
 - *Git Worktree Navigation*: =C-c a w= can create worktrees, open the centralized worktree directory in Dired, open the main repository checkout in Dired (even when invoked from a linked worktree), or visit/delete worktrees through Magit. Opening the main checkout does not require a configured worktree storage directory.
 
-When creating a branch with =C-c a w=, choose one of these entries:
+Both *New branch and worktree* and *Visit existing worktree* in =C-c a w= guide you through the same optional y/n choices:
 
-- *New branch and worktree* opens Dired in the current tab (the existing default).
-- *New branch and worktree in new tab* opens Dired in a fresh Emacs tab named after the branch and preserves the previous tab's layout.
-- *New branch and worktree in new tab + start AI* does the same, then starts the effective backend using the usual session-start workflow.
+1. Open the checkout in a new tab named after its branch (or its directory for detached HEAD). Answer no to stay in the current tab. The new tab preserves the previous layout.
+2. Create an Org task file, or, when visiting a worktree with an existing task, open that task instead. For several candidates, choose one after answering yes. Linked task files take precedence; local or shared task files recording the checkout in their Org header can also be found. Declining the task prompt skips task setup.
+3. Start an AI session using the ordinary backend selection and start command. This choice is independent of the tab choice. The session starts from the opened task if any, or from the checkout.
 
-All three offer the existing optional Org task-file creation. If you create a task, the last option starts the session from that task, so it uses the new worktree and task context. Otherwise it starts from the worktree's Dired buffer. A failed Git operation does not open a tab or launch an agent. Use the ordinary Emacs tab-bar to return to the previous workspace.
+New checkouts open Dired; existing checkouts retain Magit's status/visit behavior. Git failures or missing checkouts stop before setup. The ordinary Emacs tab-bar lets you return to the previous workspace. Visiting an existing checkout does not require a configured centralized worktree storage directory.
 
 ** Emacs frames and tabs
 
