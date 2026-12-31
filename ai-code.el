@@ -1,4 +1,4 @@
-;;; ai-code.el --- Unified interface for AI coding backends such as Codex CLI, Pi, Antigravity CLI, Claude Code, etc -*- lexical-binding: t; -*-
+;;; ai-code.el --- Agentic Development Environment (ADE) supporting backends such as Codex CLI, Pi, Antigravity CLI, Claude Code, etc -*- lexical-binding: t; -*-
 
 ;; Author: Kang Tu <tninja@gmail.com>
 ;; Assisted-by:
@@ -17,8 +17,8 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 ;;; Commentary:
-;; This package provides a uniform Emacs interface for various
-;; AI-assisted software development CLI tools.  Its purpose is to
+;; This package provides a Agentic Development Environment (ADE) supporting
+;; AI-assisted software development CLI tools. Its purpose is to
 ;; offer a consistent user experience across different AI backends,
 ;; providing context-aware code actions, and integrating seamlessly
 ;; with AI-driven agile development workflows.
