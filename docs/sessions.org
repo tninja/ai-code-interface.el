@@ -64,6 +64,14 @@ A task associated with a worktree uses that checkout for backend selection, beha
 
 - *Git Worktree Navigation*: =C-c a w= can create worktrees, open the centralized worktree directory in Dired, open the main repository checkout in Dired (even when invoked from a linked worktree), or visit/delete worktrees through Magit. Opening the main checkout does not require a configured worktree storage directory.
 
+When creating a branch with =C-c a w=, choose one of these entries:
+
+- *New branch and worktree* opens Dired in the current tab (the existing default).
+- *New branch and worktree in new tab* opens Dired in a fresh Emacs tab named after the branch and preserves the previous tab's layout.
+- *New branch and worktree in new tab + start AI* does the same, then starts the effective backend using the usual session-start workflow.
+
+All three offer the existing optional Org task-file creation. If you create a task, the last option starts the session from that task, so it uses the new worktree and task context. Otherwise it starts from the worktree's Dired buffer. A failed Git operation does not open a tab or launch an agent. Use the ordinary Emacs tab-bar to return to the previous workspace.
+
 ** Emacs frames and tabs
 
 Use =C-c a f= (Frame / tab-bar actions) under Task Management to choose

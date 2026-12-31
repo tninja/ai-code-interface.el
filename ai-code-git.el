@@ -11,6 +11,7 @@
 
 (require 'magit)
 (require 'seq)
+(require 'tab-bar)
 
 (require 'ai-code-input)
 (require 'ai-code-task)
@@ -63,6 +64,7 @@ Candidate values:
 (declare-function ai-code--generate-task-filename "ai-code-task" (task-name))
 (declare-function ai-code--initialize-task-file-content "ai-code-task" (task-name task-url))
 (declare-function ai-code--set-session-project-root "ai-code-utils" (root))
+(declare-function ai-code-cli-start "ai-code-backends" (&optional arg))
 
 (defvar ai-code-files-dir-name)
 
@@ -927,10 +929,12 @@ never be confirmed and the whole command has to be aborted."
     (list (ai-code--read-new-branch-name start-point) start-point)))
 
 ;;;###autoload
-(defun ai-code-git-worktree-branch (branch start-point)
-  "Create BRANCH and check it out in a new centralized worktree.
-The worktree path for START-POINT is
-`ai-code-git-worktree-root/REPO-NAME/BRANCH'."
+(defun ai-code-git-worktree-branch (branch start-point &optional open-mode)
+  "Create BRANCH from START-POINT in a new centralized worktree.
+The worktree path is under `ai-code-git-worktree-root/REPO-NAME/BRANCH'.
+OPEN-MODE nil opens Dired in the current tab as usual.  A value of
+`tab' opens Dired in a new tab named BRANCH; `tab-and-start' also starts
+the effective AI backend after the optional task-file setup."
   (interactive (ai-code--read-worktree-branch-args))
   (ai-code--validate-git-worktree-root)
   (let* ((git-root (ai-code--validate-git-repository))
@@ -955,9 +959,32 @@ The worktree path for START-POINT is
           (user-error
            "Git failed to create worktree %s (exit code %s); see the *magit-process* buffer"
            path exit-code)))
-      (dired path)
+      (if (memq open-mode '(tab tab-and-start))
+          (progn
+            ;; Always start with the new checkout, even when the user's
+            ;; normal new-tab choice clones the existing window layout.
+            (let ((tab-bar-new-tab-choice (lambda () (dired-noselect path))))
+              (tab-bar-new-tab))
+            (tab-bar-rename-tab branch))
+        (dired path))
       (when (y-or-n-p "Create a task file for this worktree? ")
-        (ai-code--worktree-create-and-link-task-file main-root path branch)))))
+        (ai-code--worktree-create-and-link-task-file main-root path branch))
+      (when (eq open-mode 'tab-and-start)
+        (require 'ai-code-backends)
+        ;; The selected buffer is either Dired or the linked Org task.
+        ;; Use the ordinary start command to retain workspace affinity.
+        (let ((current-prefix-arg nil))
+          (call-interactively #'ai-code-cli-start))))))
+
+(defun ai-code--git-worktree-branch-in-tab (branch start-point)
+  "Create BRANCH from START-POINT and open it in a new tab."
+  (interactive (ai-code--read-worktree-branch-args))
+  (ai-code-git-worktree-branch branch start-point 'tab))
+
+(defun ai-code--git-worktree-branch-in-tab-and-start (branch start-point)
+  "Create BRANCH from START-POINT in a new tab and start AI."
+  (interactive (ai-code--read-worktree-branch-args))
+  (ai-code-git-worktree-branch branch start-point 'tab-and-start))
 
 (defun ai-code--worktree-create-and-link-task-file (git-root worktree-path branch)
   "Create a task file in GIT-ROOT and symlink it into WORKTREE-PATH.
@@ -1006,6 +1033,10 @@ This does not require `ai-code-git-worktree-root' to be configured."
 
 (defconst ai-code--worktree-action-choices
   '(("New branch and worktree"         . ai-code-git-worktree-branch)
+    ("New branch and worktree in new tab"
+     . ai-code--git-worktree-branch-in-tab)
+    ("New branch and worktree in new tab + start AI"
+     . ai-code--git-worktree-branch-in-tab-and-start)
     ("Open worktree directory (Dired)" . ai-code-git-worktree-open-dir)
     ("Open main repository (Dired)"    . ai-code-git-worktree-open-main-repo-dir)
     ("Visit existing worktree"         . magit-worktree-status)
