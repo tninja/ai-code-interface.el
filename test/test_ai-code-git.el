@@ -829,13 +829,13 @@ test instead of creating a real worktree next to the repository."
                       ((symbol-function 'y-or-n-p)
                        (lambda (_) (setq dired-buffer (current-buffer))
                          create-task))
-                      ((symbol-function 'ai-code--worktree-create-and-link-task-file)
-                       (lambda (root worktree name)
-                         (should (equal root git-root))
-                         (should (equal worktree path))
-                         (should (equal name branch))
-                         (setq task-buffer (find-file-other-window task-link))
-                         (ai-code--set-session-project-root worktree)))
+                      ((symbol-function 'ai-code-read-string)
+                       (lambda (prompt &optional initial &rest _)
+                         (if (equal prompt "Task filename: ")
+                             "task.org"
+                           initial)))
+                      ((symbol-function 'ai-code--initialize-task-file-content)
+                       (lambda (&rest _) (insert "* Test task\n")))
                       ((symbol-function 'ai-code-cli-start)
                        (lambda (&optional arg)
                          (interactive "P")
@@ -844,6 +844,15 @@ test instead of creating a real worktree next to the repository."
               (let ((current-prefix-arg '(4)))
                 (ai-code-git-worktree-branch branch "HEAD" 'tab-and-start))
               (should (= (length started) 1))
+              (when create-task
+                (setq task-buffer (find-buffer-visiting task-link))
+                (should (buffer-live-p task-buffer))
+                (should (file-symlink-p task-link))
+                (should (file-equal-p
+                         task-link
+                         (expand-file-name
+                          "task.org" (expand-file-name ai-code-files-dir-name
+                                                      git-root)))))
               (should (eq (caar started) (if create-task task-buffer dired-buffer)))
               (should-not (cadar started))
               (should (file-equal-p (nth 2 (car started)) path))))

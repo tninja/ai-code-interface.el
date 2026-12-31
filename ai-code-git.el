@@ -1005,8 +1005,11 @@ BRANCH is used as the default task name."
       (let ((symlink-path (expand-file-name confirmed-filename worktree-path)))
         (unless (file-exists-p symlink-path)
           (make-symbolic-link task-file symlink-path))
-        (with-current-buffer (find-file-other-window symlink-path)
-          (ai-code--set-session-project-root worktree-path))))))
+        ;; Visit before saving the current buffer so a following session
+        ;; start uses the linked task selected by `find-file-other-window'.
+        (let ((task-buffer (find-file-other-window symlink-path)))
+          (with-current-buffer task-buffer
+            (ai-code--set-session-project-root worktree-path)))))))
 
 ;;;###autoload
 (defun ai-code-git-worktree-open-dir ()
