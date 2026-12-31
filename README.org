@@ -68,7 +68,7 @@ original task to check whether a passing test covers what the user asked for.
 - *Verification harnesses*: Diagnostics-first loops, TDD, Magit hunk actions, and cross-agent review ([[#testing-and-review][Testing and review]]).
 - *Multi-session workbench*: Worktree session tabs, attention badges, and a frame-wide dashboard ([[#sessions][Sessions]]).
 
-*Direction*: Evolving from a multi-CLI launcher into a lightweight Emacs supervisory workbench—clearer attention signals, stronger independent verification, and seamless Org/MCP continuity across agents, without complicating single-session use.
+*Direction*: Evolving from a multi-CLI launcher into a lightweight Emacs supervisory workbench / ADE (agentic engineering environtment)—clearer attention signals, stronger independent verification, and seamless Org/MCP continuity across agents, without complicating single-session use.
 
 ** Installation
 :PROPERTIES:
