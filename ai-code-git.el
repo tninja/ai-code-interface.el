@@ -11,6 +11,7 @@
 
 (require 'magit)
 (require 'seq)
+(require 'tab-bar)
 
 (require 'ai-code-input)
 (require 'ai-code-task)
@@ -31,7 +32,12 @@
 (declare-function magit-read-string-ns "magit-base" (prompt &optional initial-input history default-value inherit-input-method))
 (declare-function magit-rev-verify "magit-git" (rev))
 (declare-function magit-run-git "magit-git" (&rest args))
-(declare-function magit-worktree-status "magit-worktree" ())
+(declare-function magit-worktree-status "magit-worktree" (worktree))
+(declare-function magit-list-worktrees "magit-git" ())
+(declare-function magit-completing-read "magit-base"
+                  (prompt collection &optional predicate require-match
+                          initial-input hist def fallback))
+(declare-function magit-status-setup-buffer "magit-status" (&optional directory))
 (declare-function magit-worktree-delete "magit-worktree" (worktree))
 (declare-function difftastic-magit-diff "difftastic" ())
 (declare-function ai-code-pull-or-review-diff-file "ai-code-github" ())
@@ -63,8 +69,10 @@ Candidate values:
 (declare-function ai-code--generate-task-filename "ai-code-task" (task-name))
 (declare-function ai-code--initialize-task-file-content "ai-code-task" (task-name task-url))
 (declare-function ai-code--set-session-project-root "ai-code-utils" (root))
+(declare-function ai-code-cli-start "ai-code-backends" (&optional arg))
 
 (defvar ai-code-files-dir-name)
+(defvar ai-code-prompt-file-name)
 
 (defun ai-code--git-ignored-repo-file-p (file root)
   "Return non-nil when FILE should be ignored for repo candidates under ROOT."
@@ -927,11 +935,13 @@ never be confirmed and the whole command has to be aborted."
     (list (ai-code--read-new-branch-name start-point) start-point)))
 
 ;;;###autoload
-(defun ai-code-git-worktree-branch (branch start-point)
-  "Create BRANCH and check it out in a new centralized worktree.
-The worktree path for START-POINT is
-`ai-code-git-worktree-root/REPO-NAME/BRANCH'."
-  (interactive (ai-code--read-worktree-branch-args))
+(defun ai-code-git-worktree-branch (branch start-point &optional ask-workspace)
+  "Create BRANCH from START-POINT in a new centralized worktree.
+The worktree path is under `ai-code-git-worktree-root/REPO-NAME/BRANCH'.
+Interactively, or with ASK-WORKSPACE non-nil, offer to open a new tab
+and start an AI session in addition to the optional task-file setup.
+Two-argument callers retain the original Dired and task-file workflow."
+  (interactive (append (ai-code--read-worktree-branch-args) '(t)))
   (ai-code--validate-git-worktree-root)
   (let* ((git-root (ai-code--validate-git-repository))
          (main-root (or (ai-code--worktree-main-repo-root git-root) git-root))
@@ -955,12 +965,111 @@ The worktree path for START-POINT is
           (user-error
            "Git failed to create worktree %s (exit code %s); see the *magit-process* buffer"
            path exit-code)))
-      (dired path)
-      (when (y-or-n-p "Create a task file for this worktree? ")
-        (ai-code--worktree-create-and-link-task-file main-root path branch)))))
+      (ai-code--worktree-setup main-root path branch nil ask-workspace))))
+
+(defun ai-code--worktree-task-root-matches-p (file worktree-path)
+  "Whether FILE records WORKTREE-PATH as its Org task repo root."
+  (when (file-regular-p file)
+    (condition-case nil
+        (with-temp-buffer
+          ;; AI Code tasks record the checkout in the header.
+          (insert-file-contents file nil 0 8192)
+          (let ((case-fold-search t))
+            (when (re-search-forward "^#\\+REPO_ROOT:[ \t]*\\(.+?\\)[ \t]*$" nil t)
+              (let ((root (match-string-no-properties 1)))
+                (and (file-name-absolute-p root)
+                     (file-equal-p root worktree-path))))))
+      (file-error nil))))
+
+(defun ai-code--worktree-task-files (git-root worktree-path)
+  "Find task files explicitly associated with WORKTREE-PATH in GIT-ROOT.
+Prefer local task files and links to the shared task directory.
+If none exist, look for tasks with a matching checkout in the shared directory.
+Do not treat ordinary Org documents or broken links as tasks."
+  (let* ((shared (expand-file-name ai-code-files-dir-name git-root))
+         (local
+          (seq-filter
+           (lambda (file)
+             (and (file-regular-p file)
+                  (or (and (file-symlink-p file)
+                           (file-in-directory-p file shared)
+                           (not (string= (file-relative-name
+                                          (file-truename file) shared)
+                                         ai-code-prompt-file-name)))
+                      (ai-code--worktree-task-root-matches-p file worktree-path))))
+           (directory-files worktree-path t "\\.org\\'"))))
+    (or local
+        (when (file-directory-p shared)
+          (seq-filter
+           (lambda (file)
+             (ai-code--worktree-task-root-matches-p file worktree-path))
+           (directory-files-recursively shared "\\.org\\'"))))))
+
+(defun ai-code--worktree-open-task-file (file worktree-path)
+  "Visit FILE and associate its task buffer with WORKTREE-PATH."
+  ;; Visit before saving the current buffer so a following session
+  ;; start uses the task selected by `find-file-other-window'.
+  (let ((task-buffer (find-file-other-window file)))
+    (with-current-buffer task-buffer
+      (ai-code--set-session-project-root worktree-path))))
+
+(defun ai-code--worktree-setup (git-root path branch existing ask-workspace)
+  "Open PATH for BRANCH in GIT-ROOT and offer optional task setup.
+EXISTING means visit an existing checkout with Magit.  ASK-WORKSPACE
+means also ask about opening a fresh tab and starting AI."
+  (let ((new-tab (and ask-workspace (y-or-n-p "Open worktree in a new tab? "))))
+    (when new-tab
+      ;; Use the new checkout even if the user's normal new tab clones windows.
+      (let ((tab-bar-new-tab-choice (lambda () (dired-noselect path))))
+        (tab-bar-new-tab))
+      (tab-bar-rename-tab branch))
+    (cond
+     ((and existing new-tab)
+      ;; Keep the familiar Magit status view in the new tab.
+      (let ((display-buffer-overriding-action '(display-buffer-same-window)))
+        (magit-status-setup-buffer path)))
+     (existing (magit-worktree-status path))
+     ((not new-tab) (dired path)))
+    (let ((tasks (and existing (ai-code--worktree-task-files git-root path))))
+      (if tasks
+          (when (y-or-n-p "Open existing task file for this worktree? ")
+            (ai-code--worktree-open-task-file
+             (if (cdr tasks)
+                 (completing-read "Task file: " tasks nil t)
+               (car tasks))
+             path))
+        (when (y-or-n-p "Create a task file for this worktree? ")
+          (ai-code--worktree-create-and-link-task-file git-root path branch))))
+    (when (and ask-workspace (y-or-n-p "Start an AI session for this worktree? "))
+      (require 'ai-code-backends)
+      ;; The selected buffer is the checkout or the opened Org task.
+      (let ((current-prefix-arg nil))
+        (call-interactively #'ai-code-cli-start)))))
+
+;;;###autoload
+(defun ai-code-git-worktree-visit (worktree)
+  "Visit existing WORKTREE and offer tab, task and AI session setup.
+Use Magit's worktree selection and status view."
+  (interactive
+   (list (or (magit-section-value-if 'worktree)
+             (magit-completing-read
+              "Show status for worktree"
+              (cl-remove (directory-file-name (ai-code--validate-git-repository))
+                         (magit-list-worktrees) :test #'equal :key #'car)
+              nil t))))
+  (let* ((path (file-name-as-directory (expand-file-name worktree)))
+         (root (and (file-directory-p path) (ai-code--git-root path))))
+    (unless (and root (file-equal-p path root))
+      (user-error "Worktree is not available: %s" worktree))
+    (let ((main-root (or (ai-code--worktree-main-repo-root path) root))
+          (branch (let ((default-directory path))
+                    (or (magit-get-current-branch)
+                        (file-name-nondirectory (directory-file-name path))))))
+      (ai-code--worktree-setup main-root path branch t t))))
 
 (defun ai-code--worktree-create-and-link-task-file (git-root worktree-path branch)
-  "Create a task file in GIT-ROOT and symlink it into WORKTREE-PATH.
+  "Create a task file in GIT-ROOT and open it for WORKTREE-PATH.
+For a linked checkout, symlink the task into WORKTREE-PATH.
 BRANCH is used as the default task name."
   (let* ((files-dir (expand-file-name ai-code-files-dir-name git-root))
          (task-name (ai-code-read-string "Task name: " branch))
@@ -975,11 +1084,13 @@ BRANCH is used as the default task name."
         (with-temp-file task-file
           (let ((default-directory (file-name-as-directory worktree-path)))
             (ai-code--initialize-task-file-content task-name ""))))
-      (let ((symlink-path (expand-file-name confirmed-filename worktree-path)))
-        (unless (file-exists-p symlink-path)
-          (make-symbolic-link task-file symlink-path))
-        (with-current-buffer (find-file-other-window symlink-path)
-          (ai-code--set-session-project-root worktree-path))))))
+      (if (file-equal-p git-root worktree-path)
+          ;; The main checkout already owns the shared task directory.
+          (ai-code--worktree-open-task-file task-file worktree-path)
+        (let ((symlink-path (expand-file-name confirmed-filename worktree-path)))
+          (unless (file-exists-p symlink-path)
+            (make-symbolic-link task-file symlink-path))
+          (ai-code--worktree-open-task-file symlink-path worktree-path))))))
 
 ;;;###autoload
 (defun ai-code-git-worktree-open-dir ()
@@ -1008,7 +1119,7 @@ This does not require `ai-code-git-worktree-root' to be configured."
   '(("New branch and worktree"         . ai-code-git-worktree-branch)
     ("Open worktree directory (Dired)" . ai-code-git-worktree-open-dir)
     ("Open main repository (Dired)"    . ai-code-git-worktree-open-main-repo-dir)
-    ("Visit existing worktree"         . magit-worktree-status)
+    ("Visit existing worktree"         . ai-code-git-worktree-visit)
     ("Delete worktree"                 . magit-worktree-delete))
   "Worktree actions offered by `ai-code-git-worktree-action'.
 The first entry is used as the completion default so that accepting the
