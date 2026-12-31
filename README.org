@@ -7,11 +7,12 @@
 [[https://github.com/tninja/ai-code-interface.el/graphs/contributors][https://img.shields.io/github/contributors/tninja/ai-code-interface.el.svg]]
 [[https://github.com/RoggeOhta/awesome-codex-cli][https://awesome.re/mentioned-badge.svg]]
 
-*Switch agents. Keep your workflow.*
+*Switch agents. Keep your workflow. Verify their work.*
 
-AI Code Interface is a backend-agnostic Emacs package for AI-assisted development. Use the same commands
-for context, prompts, code changes, and review with Codex, Claude Code, Pi, Antigravity CLI,
-agent-shell/ACP, and more.
+AI Code Interface is a lightweight, backend-agnostic Agentic Development Environment (ADE) for Emacs.
+Manage one or more coding agents across Git worktrees, keep task context in Org, and review and verify
+their changes with Magit and evidence-based workflows. Use the same Emacs commands with Codex,
+Claude Code, Pi, Antigravity CLI, agent-shell/ACP, and more.
 
 [[#design-philosophy][Design]] · [[#installation][Installation]] · [[#new-user-quick-start][Quick start]] · [[#ai-coding-cli-backend][Backends]] · [[#dependencies][Terminals and extras]] · [[#key-features][Commands]] · [[#sessions][Sessions]] · [[#org-tasks][Org tasks]] · [[#testing-and-review][Testing and review]] · [[#built-in-emacs-mcp-tools][MCP]] · [[#faq][FAQ]]
 
@@ -19,6 +20,10 @@ agent-shell/ACP, and more.
 
 AI coding agents change quickly. AI Code Interface keeps your developer workflow stable while allowing
 the agent underneath to change. *The backend can change. Your Emacs workflow does not have to.*
+
+As agents take on more implementation work, developers need to keep track of parallel tasks, decide
+which agent needs attention, inspect changes and verify results against the original requirements.
+AI Code Interface brings those activities into the editor you already use.
 
 If you want the deepest possible integration with one specific agent runtime, a dedicated client may be
 a better fit. If you use or evaluate multiple coding agents and want one consistent Emacs workflow,
@@ -36,10 +41,12 @@ AI Code Interface is built for that.
 :CUSTOM_ID: design-philosophy
 :END:
 
-AI Code Interface gives you a common set of Emacs commands while each agent controls its own runtime.
+AI Code Interface uses Emacs as the place to organize work, provide context, and supervise agent
+activity. Each agent controls its own runtime.
 
 | What you do | What stays in Emacs | What the agent controls |
 |-------------+---------------------+-------------------------|
+| Organize work | Use Git worktrees, Emacs tabs, session tabs, and the dashboard. | The agent's execution and conversation lifecycle. |
 | Ask about code | Select a region, function, Dired files, or a Magit hunk. Edit the assembled prompt. | How it explores the project and calls tools. |
 | Make a change | Use the same change, refactoring, and TDD commands. Inspect the resulting diff in Magit. | Tool permissions, retries, and how it handles new input while busy. |
 | Resume or hand off | Keep the original request, decisions, and test results in an Org task. Choose a session from the dashboard. | Its conversation history and native resume support. |
@@ -50,7 +57,7 @@ Protocol (ACP) to expose session events and controls in Emacs.
 Switching backends selects an agent for new work. To carry context into a different agent, send a saved Org
 section or a handoff. Each agent keeps its own conversation history.
 
-*** Beyond switching agents
+*** The ADE workflow
 
 You can ask Claude Code to fix a bug exposed by a failing test, review the patch in Magit, and ask Codex to
 check the change against the original bug report. You can also use one agent for both the fix and the review.
@@ -62,13 +69,23 @@ check the change against the original bug report. You can also use one agent for
 Use the tabs to switch sessions on one worktree, the dashboard to find sessions waiting for input, and the
 original task to check whether a passing test covers what the user asked for.
 
-*What makes it different:*
-- *Built-in Emacs MCP*: Exposes unsaved buffers, symbols, diagnostics baselines, and Emacs runtime state to CLIs ([[#built-in-emacs-mcp-tools][MCP]]).
-- *Org as portable memory*: Keeps requirements, evidence, and handoffs in plain Org files across agents ([[#org-tasks][Org tasks]]).
-- *Verification harnesses*: Diagnostics-first loops, TDD, Magit hunk actions, and cross-agent review ([[#testing-and-review][Testing and review]]).
-- *Multi-session workbench*: Worktree session tabs, attention badges, and a frame-wide dashboard ([[#sessions][Sessions]]).
+*Core capabilities*
 
-*Direction*: Evolving from a multi-CLI launcher into a lightweight Emacs supervisory workbench / ADE (agentic engineering environtment)—clearer attention signals, stronger independent verification, and seamless Org/MCP continuity across agents, without complicating single-session use.
+- *Workspace and session management*: Separate working directories with Git worktrees, arrange them with Emacs tabs, switch between agents in one worktree, and find sessions needing attention in the dashboard ([[#sessions][Sessions]]).
+- *Org as portable memory*: Keep requirements, decisions, evidence, and handoffs in plain Org files so work can continue across sessions and agents ([[#org-tasks][Org tasks]]).
+- *Human-supervised development and verification*: Inspect real diffs with Magit, collect line-level feedback, use TDD and acceptance tests, and ask a different agent to verify findings against original sources ([[#testing-and-review][Testing and review]]).
+- *Editor context and built-in Emacs MCP*: Use editable, context-aware prompts and expose unsaved buffers, symbols, diagnostics baselines, and Emacs runtime state to supported CLIs ([[#built-in-emacs-mcp-tools][MCP]]).
+
+*Future direction*
+
+The next steps for this lightweight ADE focus on everyday development and multi-agent supervision.
+
+- Make workspaces easier to set up and revisit, connecting worktrees, sessions, tabs and Org tasks.
+- Improve the accuracy and visibility of agent state so developers can focus on work that needs their attention.
+- Make changes since a review, test results, and original verification evidence easier to inspect and reuse across agents, strengthening continuity through Org tasks and MCP.
+
+Build on existing Emacs capabilities, Git, Magit, Org, and the agent backends. Keep the single-session
+workflow simple and the cost of learning and maintaining the package low.
 
 ** Installation
 :PROPERTIES:

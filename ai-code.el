@@ -1,4 +1,4 @@
-;;; ai-code.el --- Agentic Development Environment (ADE) supporting backends such as Codex CLI, Pi, Antigravity CLI, Claude Code, etc -*- lexical-binding: t; -*-
+;;; ai-code.el --- Agentic development environment (ADE) for Emacs -*- lexical-binding: t; -*-
 
 ;; Author: Kang Tu <tninja@gmail.com>
 ;; Assisted-by:
@@ -17,11 +17,18 @@
 ;; SPDX-License-Identifier: Apache-2.0
 
 ;;; Commentary:
-;; This package provides a Agentic Development Environment (ADE) supporting
-;; AI-assisted software development CLI tools. Its purpose is to
-;; offer a consistent user experience across different AI backends,
-;; providing context-aware code actions, and integrating seamlessly
-;; with AI-driven agile development workflows.
+;; AI Code Interface is a lightweight, backend-agnostic Agentic Development
+;; Environment (ADE) for Emacs.  It helps developers work with one or more
+;; coding agents, manage their tasks and sessions, and review and verify
+;; the resulting changes.
+;;
+;; Switch agents.  Keep your workflow.  Verify their work.
+;;
+;; Emacs editor context, Git worktrees, Magit and Org task files
+;; provide a common development workflow across agents.  Native CLIs keep
+;; their terminal UI, while external Emacs integrations can use their own
+;; interfaces and protocols.  Each agent controls its runtime, tool
+;; permissions and conversation history.
 ;;
 ;; URL: https://github.com/tninja/ai-code-interface.el
 ;;
@@ -90,18 +97,31 @@
 ;;   (setq auto-revert-interval 1) ;; set to 1 second for faster update
 ;;   )
 ;;
-;; Key features:
-;;   - Transient-driven Hub (C-c a) for all AI capabilities.
-;;   - One key switching to different AI backend (C-c a s).
-;;   - Context-aware code actions (change code, implement TODOs, explain code, @ completion).
-;;   - Agile development workflows (TDD cycle, refactoring navigator, review helper, Build / Test feedback loop).
-;;   - Seamless prompt management using Org-mode.
-;;   - AI-assisted bash commands and productivity utilities.
-;;   - Multiple AI coding sessions management.
+;; Key Features:
+;;   - Workspaces and sessions: Git worktrees, Emacs frame/tab actions,
+;;     multiple concurrent sessions across backends, session tabs, a
+;;     dashboard, and mode-line attention indicators.
+;;   - Context engineering: editable prompts, source/region/function and
+;;     Magit hunk context, Dired selections, file/symbol completion, and
+;;     an optional built-in Emacs MCP server for supported agents.
+;;   - Task continuity: Org task files for requirements, decisions, notes
+;;     and evidence, with design, resume, handoff and independent review
+;;     workflows that work across agents.
+;;   - Human-supervised development: context-aware code changes, TDD,
+;;     acceptance tests, refactoring, Magit diff and hunk annotations,
+;;     PR review, and verification against original requirements.
+;;   - One consistent interface: the C-c a transient menu provides agent
+;;     and terminal selection, code actions and project utilities.
 ;;
-;; Many features are ported from aider.el, making it a powerful alternative for
-;; developers who wish to switch between modern AI coding CLIs while keeping
-;; the same interface and agile tools.
+;; Future Direction:
+;;   Make workspaces easier to set up and revisit, improve session
+;;   attention signals, and help developers inspect changes and reuse
+;;   review and verification evidence.  Strengthen Org and MCP continuity
+;;   across agents.  Build on Emacs, Git and Magit, keeping the everyday
+;;   single-agent workflow simple as multi-agent supervision improves.
+;;
+;; Many of the context-aware code actions and agile workflows originated
+;; in aider.el.
 
 ;;; Code:
 
