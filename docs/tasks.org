@@ -12,9 +12,12 @@ session can check its work against them.
 
 After confirming the filename of a new task in a Git repository, choose
 whether to create a worktree. If you choose yes, select the starting
-point and branch name as in =C-c a w=. The task file stays under the main
-repository's =.ai.code.files/= and opens through a symbolic link in the
-new worktree; the task metadata and AI session use that checkout.
+point and branch name as in =C-c a w=. The suggested branch/worktree name
+uses up to the first 40 characters of the confirmed task filename, without
+its =.org= extension, and can be changed before creation.
+The task file stays under the main repository's =.ai.code.files/= and
+opens through a symbolic link in the new worktree; the task metadata and
+AI session use that checkout.
 If you choose no, the usual target directory picker is available and
 the current checkout is kept.
 

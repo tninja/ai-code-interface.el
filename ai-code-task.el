@@ -27,7 +27,8 @@
                   (prompt &optional initial-input candidate-list))
 (declare-function ai-code-current-backend-label "ai-code-backends" ())
 (declare-function ai-code--set-session-project-root "ai-code-utils" (root))
-(declare-function ai-code--read-worktree-branch-args "ai-code-git" ())
+(declare-function ai-code--read-worktree-branch-args "ai-code-git"
+                  (&optional default-name))
 (declare-function ai-code--create-git-worktree "ai-code-git" (branch start-point))
 (declare-function ai-code-cli-start "ai-code-backends" (&optional arg backend))
 (declare-function ai-code-cli-resume "ai-code-backends" (&optional arg backend))
@@ -173,12 +174,25 @@ When WORKTREE-ROOT is non-nil, open the task via a link in that checkout."
     (message "Opened task file: %s" visit-file)
     buffer))
 
-(defun ai-code--task-create-worktree (root)
-  "Prompt for a branch and create a centralized worktree from ROOT."
+(defun ai-code--task-worktree-branch-name (filename)
+  "Suggest a short Git branch name from the confirmed task FILENAME.
+Use the first 40 characters of the basename, without the .org suffix.
+Convert other punctuation and whitespace to hyphens."
+  (let* ((stem (string-remove-suffix ".org" (file-name-nondirectory filename)))
+         (safe (replace-regexp-in-string "[^[:alnum:]_-]+" "-" stem))
+         (short (substring safe 0 (min 40 (length safe))))
+         (name (string-trim short "[-_]+" "[-_]+")))
+    (unless (or (string-empty-p name) (equal name "HEAD"))
+      name)))
+
+(defun ai-code--task-create-worktree (root filename)
+  "Prompt for a branch and create a centralized worktree from ROOT.
+Use the confirmed task FILENAME to suggest the branch name."
   (require 'ai-code-git)
   (let ((default-directory (file-name-as-directory root)))
     (apply #'ai-code--create-git-worktree
-           (ai-code--read-worktree-branch-args))))
+           (ai-code--read-worktree-branch-args
+            (ai-code--task-worktree-branch-name filename)))))
 
 (defun ai-code--task-open-with-session
     (task-file filename task-name task-url project-root worktree-root)
@@ -720,7 +734,7 @@ task file, offer a separate tab and a new or resumed AI session."
           (let* ((new-worktree
                   (and git-root
                        (y-or-n-p "Create a Git worktree for this task? ")
-                       (ai-code--task-create-worktree git-root)))
+                       (ai-code--task-create-worktree git-root confirmed-filename)))
                  (selected-dir
                   (if new-worktree
                       ai-code-files-dir

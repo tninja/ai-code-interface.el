@@ -246,6 +246,23 @@ confirmed and the command is aborted."
       (should (equal (ai-code--read-worktree-branch-args) '("topic" "origin/topic")))
       (should (equal captured-default "topic")))))
 
+(ert-deftest ai-code-test-git-worktree-read-args-prefers-explicit-default ()
+  "A task-derived default takes precedence but remains editable."
+  (cl-letf (((symbol-function 'magit-read-starting-point)
+             (lambda (&rest _args) "origin/topic"))
+            ((symbol-function 'magit-rev-verify)
+             (lambda (_rev) t))
+            ((symbol-function 'magit-git-success)
+             (lambda (&rest _args) t))
+            ((symbol-function 'ai-code--worktree-default-branch-name)
+             (lambda (&rest _args) (ert-fail "Explicit default takes precedence")))
+            ((symbol-function 'magit-read-string-ns)
+             (lambda (_prompt &optional _initial _history default &rest _args)
+               (should (equal default "task_fix_login"))
+               "custom-branch")))
+    (should (equal (ai-code--read-worktree-branch-args "task_fix_login")
+                   '("custom-branch" "origin/topic")))))
+
 (ert-deftest ai-code-test-git-worktree-read-args-rejects-invalid-starting-point ()
   "Signal before asking for a name when the starting point does not resolve."
   (cl-letf (((symbol-function 'magit-read-starting-point)

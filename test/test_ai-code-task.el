@@ -853,6 +853,22 @@
       (delete-directory main-repo-root t)
       (delete-directory worktree-root t))))
 
+(ert-deftest test-task--worktree-branch-name-uses-short-task-basename ()
+  "Derive the suggested branch from the filename without its Org suffix."
+  (should (equal (ai-code--task-worktree-branch-name "notes/task_fix_login.org")
+                 "task_fix_login"))
+  (should (equal (ai-code--task-worktree-branch-name "task_fix_login")
+                 "task_fix_login"))
+  (should (equal (ai-code--task-worktree-branch-name "Fix login (issue 123).org")
+                 "Fix-login-issue-123"))
+  (let* ((stem "task_20270102_refactor_session_workspace_and_backend_selection")
+         (name (ai-code--task-worktree-branch-name (concat stem ".org"))))
+    (should (equal name "task_20270102_refactor_session_workspace"))
+    (should (= (length name) 40))
+    (should-not (string-suffix-p ".org" name)))
+  (should-not (ai-code--task-worktree-branch-name ".org"))
+  (should-not (ai-code--task-worktree-branch-name "HEAD.org")))
+
 (ert-deftest test-task--worktree-link-does-not-replace-unrelated-file ()
   "An existing worktree file must not be opened as if it were the task."
   (let* ((root (make-temp-file "task-link-test-" t))

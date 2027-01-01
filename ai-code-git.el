@@ -892,14 +892,16 @@ When START-POINT is a remote branch such as \"origin/topic\", suggest
          (not (member local-name (magit-list-local-branch-names)))
          local-name)))
 
-(defun ai-code--read-new-branch-name (start-point)
+(defun ai-code--read-new-branch-name (start-point &optional default-name)
   "Read the name of a new branch to be created at START-POINT.
+Prefer DEFAULT-NAME when provided; otherwise derive it from START-POINT.
 Ask again when Git rejects the name, so a typo does not abort the whole
 command.  `magit-read-string-ns' is used on purpose: it reads through
 `read-from-minibuffer', so completion frameworks cannot reject a name
 just because it matches no existing candidate."
   (let* ((base-prompt (format "Name for new branch (starting at %s)" start-point))
-         (default (ai-code--worktree-default-branch-name start-point))
+         (default (or default-name
+                      (ai-code--worktree-default-branch-name start-point)))
          (prompt base-prompt)
          (initial-input nil)
          (name nil))
@@ -911,9 +913,10 @@ just because it matches no existing candidate."
           (setq initial-input input))))
     name))
 
-(defun ai-code--read-worktree-branch-args ()
+(defun ai-code--read-worktree-branch-args (&optional default-name)
   "Read the (BRANCH START-POINT) arguments of `ai-code-git-worktree-branch'.
 Ask for the starting point first, then for the new branch name.
+Optional DEFAULT-NAME supplies the suggested branch name.
 
 This deliberately does not use `magit-branch-read-args': since Magit
 4.7 that function reads the branch name with `magit-completing-read'
@@ -924,7 +927,7 @@ never be confirmed and the whole command has to be aborted."
   (let ((start-point (magit-read-starting-point "Create and checkout branch")))
     (unless (magit-rev-verify start-point)
       (user-error "Not a valid starting-point: %s" start-point))
-    (list (ai-code--read-new-branch-name start-point) start-point)))
+    (list (ai-code--read-new-branch-name start-point default-name) start-point)))
 
 (defun ai-code--create-git-worktree (branch start-point)
   "Create a centralized worktree for BRANCH from START-POINT.
