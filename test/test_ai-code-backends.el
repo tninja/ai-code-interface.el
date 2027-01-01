@@ -63,6 +63,7 @@
              :resume nil
              :cli "test")))
          (ai-code-selected-backend backend-key)
+         (ai-code-select-agent-on-start-or-resume t)
          (ai-code--repo-backend-alist nil)
          (ai-code--cli-start-fn ai-code--cli-start-fn)
          (ai-code--cli-switch-fn ai-code--cli-switch-fn)
@@ -83,6 +84,9 @@
                        events (append events (list (list 'send command))))
                  (when (= attempt-count 1)
                    (user-error "No Test Backend session for this project"))))
+              ((symbol-function 'completing-read)
+               (lambda (&rest _args)
+                 (ert-fail "Automatic recovery must not select an agent")))
               ((symbol-function 'y-or-n-p)
                (lambda (question)
                  (setq events (append events (list (list 'ask question))))
@@ -863,6 +867,140 @@
         (should (eq ai-code-selected-backend 'backend-c))
         (should (equal captured-candidates
                        '("Backend A" "Backend B" "Backend C")))))))
+
+(defmacro ai-code-test--with-session-backends (&rest body)
+  "Evaluate BODY with isolated backends and recorded launch calls."
+  (declare (indent 0) (debug t))
+  `(ai-code-test--with-backends-history
+       (prin1-to-string '(backend-c backend-b))
+     (let ((ai-code-select-agent-on-start-or-resume t)
+           (ai-code-backends
+            '((backend-a :label "Backend A"
+                         :start ai-code-test-session-start-a
+                         :switch ignore :send ignore :resume nil :cli "a")
+              (backend-b :label "Backend B"
+                         :start ai-code-test-session-start-b
+                         :switch ignore :send ignore
+                         :resume ai-code-test-session-resume-b :cli "b")
+              (backend-c :label "Backend C"
+                         :start ignore :switch ignore :send ignore
+                         :resume ignore :cli "c")))
+           (ai-code-selected-backend 'backend-a)
+           (ai-code--cli-start-fn ai-code--cli-start-fn)
+           (ai-code--cli-resume-fn ai-code--cli-resume-fn)
+           (ai-code--cli-switch-fn ai-code--cli-switch-fn)
+           (ai-code--cli-send-fn ai-code--cli-send-fn)
+           (ai-code-cli nil)
+           launch-calls)
+       (cl-letf (((symbol-function 'ai-code--current-git-root)
+                  (lambda () "/workspace-a/"))
+                 ((symbol-function 'ai-code-test-session-start-a)
+                  (lambda (&optional arg)
+                    (interactive "P")
+                    (push (list 'start-a arg) launch-calls)))
+                 ((symbol-function 'ai-code-test-session-start-b)
+                  (lambda (&optional arg)
+                    (interactive "P")
+                    (push (list 'start-b arg) launch-calls)))
+                 ((symbol-function 'ai-code-test-session-resume-b)
+                  (lambda (&optional arg)
+                    (interactive "P")
+                    (push (list 'resume-b arg) launch-calls)))
+                 ((symbol-function 'message) #'ignore))
+         (ai-code--apply-backend 'backend-a)
+         (ai-code--remember-repo-backend "/workspace-a/" 'backend-a)
+         (ai-code--remember-repo-backend "/workspace-b/" 'backend-c)
+         ,@body))))
+
+(ert-deftest test-ai-code-backends--interactive-start-selects-agent ()
+  "Start offers workspace and MRU choices, then dispatches to the selected agent."
+  (ai-code-test--with-session-backends
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (prompt collection _predicate require-match
+                               _initial-input _history default)
+                 (should (equal prompt "Start AI session with agent: "))
+                 (should require-match)
+                 (should (equal default "Backend A"))
+                 (should (equal (all-completions "" collection)
+                                '("Backend A" "Backend C" "Backend B")))
+                 "Backend B")))
+      (let ((current-prefix-arg '(4)))
+        (call-interactively #'ai-code-cli-start)))
+    (should (equal launch-calls '((start-b (4)))))
+    (should (eq ai-code-selected-backend 'backend-b))
+    (should (eq (ai-code--repo-backend-for-root "/workspace-a/") 'backend-b))
+    (should (eq (ai-code--repo-backend-for-root "/workspace-b/") 'backend-c))
+    (should (equal (ai-code--load-backends-history) '(backend-b backend-c)))))
+
+(ert-deftest test-ai-code-backends--interactive-resume-selects-supported-agent ()
+  "Resume excludes unsupported backends and preserves the prefix argument."
+  (ai-code-test--with-session-backends
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (prompt collection _predicate require-match
+                               _initial-input _history default)
+                 (should (equal prompt "Resume AI session with agent: "))
+                 (should require-match)
+                 (should (equal default "Backend C"))
+                 (should (equal (all-completions "" collection)
+                                '("Backend C" "Backend B")))
+                 "Backend B")))
+      (let ((current-prefix-arg '(4)))
+        (call-interactively #'ai-code-cli-resume)))
+    (should (equal launch-calls '((resume-b (4)))))
+    (should (eq (ai-code--repo-backend-for-root "/workspace-a/") 'backend-b))))
+
+(ert-deftest test-ai-code-backends--interactive-launch-with-picker-disabled ()
+  "The default behavior uses the workspace backend with no extra prompt."
+  (ai-code-test--with-session-backends
+    (let ((ai-code-select-agent-on-start-or-resume nil))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (&rest _args) (ert-fail "Unexpected agent picker"))))
+        ;; Even if another workspace's backend is active, use this workspace.
+        (ai-code--apply-backend 'backend-b)
+        (let ((current-prefix-arg nil))
+          (call-interactively #'ai-code-cli-start))
+        (ai-code-set-backend 'backend-b)
+        (let ((current-prefix-arg '(4)))
+          (call-interactively #'ai-code-cli-resume))))
+    (should (equal launch-calls '((resume-b (4)) (start-a nil))))))
+
+(ert-deftest test-ai-code-backends--noninteractive-launch-skips-picker ()
+  "Programmatic callers keep using the effective backend even when opted in."
+  (ai-code-test--with-session-backends
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (&rest _args) (ert-fail "Unexpected agent picker"))))
+      (ai-code-cli-start '(4))
+      (ai-code-set-backend 'backend-b)
+      (ai-code-cli-resume '(4))
+      (let ((current-prefix-arg nil))
+        (ai-code-cli-start-or-resume)))
+    (should (equal launch-calls
+                   '((start-b nil) (resume-b (4)) (start-a (4)))))))
+
+(ert-deftest test-ai-code-backends--cancel-launch-picker-keeps-backend ()
+  "Quitting Start or Resume's agent picker leaves launch and backend state alone."
+  (ai-code-test--with-session-backends
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (&rest _args) (signal 'quit nil))))
+      (dolist (command '(ai-code-cli-start ai-code-cli-resume))
+        (should (condition-case nil
+                    (progn (call-interactively command) nil)
+                  (quit t)))))
+    (should-not launch-calls)
+    (should (eq ai-code-selected-backend 'backend-a))
+    (should (eq (ai-code--repo-backend-for-root "/workspace-a/") 'backend-a))
+    (should (equal (ai-code--load-backends-history) '(backend-c backend-b)))))
+
+(ert-deftest test-ai-code-backends--resume-with-no-supported-backends ()
+  "Resume explains when no registered agent supports it."
+  (ai-code-test--with-session-backends
+    (let ((ai-code-backends (list (car ai-code-backends))))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (&rest _args) (ert-fail "No candidates to choose"))))
+        (should-error (call-interactively #'ai-code-cli-resume)
+                      :type 'user-error)))
+    (should-not launch-calls)
+    (should (eq ai-code-selected-backend 'backend-a))))
 
 (provide 'test_ai-code-backends)
 

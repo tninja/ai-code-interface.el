@@ -39,6 +39,15 @@
 (defvar ai-code--repo-backend-alist nil
   "Alist of (WORKSPACE-ROOT . BACKEND) for project backend affinity.")
 
+(defcustom ai-code-select-agent-on-start-or-resume nil
+  "Whether to choose an AI agent when interactively starting or resuming.
+When nil, use the effective backend for the current workspace.
+When non-nil, offer a backend picker ordered by the current workspace
+backend and recently used backends.  A selected backend becomes the
+workspace default.  Noninteractive calls do not prompt for an agent."
+  :type 'boolean
+  :group 'ai-code)
+
 (defun ai-code--normalize-git-root (git-root)
   "Return normalized GIT-ROOT path, or nil when invalid."
   (when (and (stringp git-root) (> (length git-root) 0))
@@ -113,36 +122,46 @@ Argument _ARG is ignored."
               (ai-code-current-backend-label)))
 
 ;;;###autoload
-(defun ai-code-cli-start (&optional arg)
+(defun ai-code-cli-start (&optional arg backend)
   "Start the current backend's CLI session when supported.
 Argument ARG is passed to the backend's start function.
-When called interactively, any prefix argument is forwarded via
-`current-prefix-arg', and it is up to the backend how to interpret
-it (for example, native CLI backends may use a non-nil prefix to
-prompt for CLI arguments and a working directory)."
-  (interactive "P")
-  (ai-code--activate-effective-backend)
+Optional BACKEND explicitly selects a backend for this start.
+When called interactively, offer a backend choice if
+`ai-code-select-agent-on-start-or-resume' is non-nil.  Any prefix
+argument is forwarded to the backend for CLI arguments and other
+backend-specific options."
+  (interactive (list current-prefix-arg
+                     (ai-code--read-session-backend :start)))
+  (if backend
+      (ai-code-set-backend backend)
+    (ai-code--activate-effective-backend))
   (prog1
       (if (called-interactively-p 'interactive)
-          (call-interactively ai-code--cli-start-fn)
+          (let ((current-prefix-arg arg))
+            (call-interactively ai-code--cli-start-fn))
         (if arg
             (funcall ai-code--cli-start-fn arg)
           (funcall ai-code--cli-start-fn)))
     (ai-code--remember-current-backend-for-repo)))
 
 ;;;###autoload
-(defun ai-code-cli-resume (&optional arg)
+(defun ai-code-cli-resume (&optional arg backend)
   "Resume the current backend's CLI session when supported.
 Noninteractive callers pass ARG to the backend resume function.
-When called interactively, any prefix argument is forwarded via
-`current-prefix-arg', and it is up to the backend how to interpret
-it (for example, some backends may use a non-nil prefix to prompt for
-additional CLI arguments and a working directory)."
-  (interactive "P")
-  (ai-code--activate-effective-backend)
+Optional BACKEND explicitly selects a backend for this resume.
+When called interactively, offer a backend choice if
+`ai-code-select-agent-on-start-or-resume' is non-nil.  Only backends
+with resume support are offered.  Forward any prefix argument to
+the backend for additional CLI arguments or other options."
+  (interactive (list current-prefix-arg
+                     (ai-code--read-session-backend :resume)))
+  (if backend
+      (ai-code-set-backend backend)
+    (ai-code--activate-effective-backend))
   (prog1
       (if (called-interactively-p 'interactive)
-          (call-interactively ai-code--cli-resume-fn)
+          (let ((current-prefix-arg arg))
+            (call-interactively ai-code--cli-resume-fn))
         (if arg
             (funcall ai-code--cli-resume-fn arg)
           (funcall ai-code--cli-resume-fn)))
@@ -750,37 +769,63 @@ Sets backend dispatch functions and updates `ai-code-cli'."
 If called with \\[universal-argument] (raw prefix ARG \\='(4)),
 invoke `ai-code-cli-resume'; otherwise call `ai-code-cli-start'."
   (interactive "P")
-  (if arg
-      (call-interactively #'ai-code-cli-resume)
-    (call-interactively #'ai-code-cli-start)))
+  (let ((ai-code-select-agent-on-start-or-resume
+         (and (called-interactively-p 'any)
+              ai-code-select-agent-on-start-or-resume)))
+    (if arg
+        (call-interactively #'ai-code-cli-resume)
+      (call-interactively #'ai-code-cli-start))))
 
-;;;###autoload
-(defun ai-code-select-backend ()
-  "Interactively select and apply an AI backend from `ai-code-backends'."
-  (interactive)
-  (let* ((ordered-choices (ai-code--ordered-backend-choices))
-         (current-choice (car ordered-choices))
+(defun ai-code--read-backend (prompt &optional operation)
+  "Read a backend key using PROMPT, without changing the selected backend.
+When OPERATION is non-nil, offer only backends declaring that property,
+such as :start or :resume."
+  (let* ((ordered-choices
+          (seq-filter
+           (lambda (choice)
+             (or (not operation)
+                 (plist-get (cdr (ai-code--backend-spec (cdr choice)))
+                            operation)))
+           (ai-code--ordered-backend-choices)))
+         (current-choice
+          (or (car ordered-choices)
+              (user-error "No AI backend supports this operation")))
          (completion-table
           (ai-code--backend-completion-table (mapcar #'car ordered-choices)))
          (completion-extra-properties
           '(:display-sort-function identity
             :cycle-sort-function identity))
          (helm-completion-styles-alist
-          (cons '(ai-code-select-backend . emacs)
-                (and (boundp 'helm-completion-styles-alist)
-                     helm-completion-styles-alist)))
+          (append (list (cons this-command 'emacs)
+                        '(ai-code-select-backend . emacs))
+                  (and (boundp 'helm-completion-styles-alist)
+                       helm-completion-styles-alist)))
          (ivy-sort-functions-alist
-          (cons '(ai-code-select-backend . nil)
-                (and (boundp 'ivy-sort-functions-alist)
-                     ivy-sort-functions-alist)))
+          (append (list (cons this-command nil)
+                        '(ai-code-select-backend . nil))
+                  (and (boundp 'ivy-sort-functions-alist)
+                       ivy-sort-functions-alist)))
          (vertico-sort-override-function nil)
-         (choice (completing-read "Select backend: "
-                                  completion-table
-                                  nil t nil nil (car current-choice)))
-         (key (cdr (assoc choice ordered-choices))))
-    (ai-code-set-backend key)
-    (when (fboundp 'ai-code-onboarding-show-backend-switch-hint)
-      (ai-code-onboarding-show-backend-switch-hint))))
+         (choice (completing-read prompt completion-table
+                                  nil t nil nil (car current-choice))))
+    (cdr (assoc choice ordered-choices))))
+
+(defun ai-code--read-session-backend (operation)
+  "Read a backend supporting OPERATION if interactive selection is enabled."
+  (when ai-code-select-agent-on-start-or-resume
+    (ai-code--read-backend
+     (if (eq operation :resume)
+         "Resume AI session with agent: "
+       "Start AI session with agent: ")
+     operation)))
+
+;;;###autoload
+(defun ai-code-select-backend ()
+  "Interactively select and apply an AI backend from `ai-code-backends'."
+  (interactive)
+  (ai-code-set-backend (ai-code--read-backend "Select backend: "))
+  (when (fboundp 'ai-code-onboarding-show-backend-switch-hint)
+    (ai-code-onboarding-show-backend-switch-hint)))
 
 ;;;###autoload
 (defun ai-code-open-backend-config ()

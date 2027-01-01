@@ -11,6 +11,22 @@ Use =C-c a s= to select a backend. This changes the start, switch, and send
 commands and, for CLI backends, the executable used by
 =ai-code-apply-prompt-on-current-file=.
 
+If you regularly use multiple agents, opt into selecting an agent when you
+start (=C-c a a=) or resume (=C-c a R=) a session:
+
+#+begin_src emacs-lisp
+(setq ai-code-select-agent-on-start-or-resume t)
+#+end_src
+
+The picker lists the current workspace's backend first, then recently used
+backends. Resume offers only agents that support native resumption, not a
+transfer of conversation history between agents. The chosen agent becomes the
+workspace's default for new work; existing sessions are unaffected.
+=C-u= still prompts for backend-specific CLI arguments where supported.
+When this option is nil (the default), Start and Resume keep using the
+effective backend without asking. Programmatic and automatic session launch
+calls do not open the picker.
+
 - =C-c a g= opens the agent configuration. =C-c a G= opens the repository's agent instructions.
 - =C-c a S= manages skills for the selected backend. If it has no installer, AI Code asks the CLI to follow the skills repository's README. The default suggestion is [[https://github.com/obra/superpowers][obra/superpowers]]. Review the source before proceeding.
 - =C-c a u= installs or upgrades the selected CLI. Customize =ai-code-backend-install-upgrade-commands= to override individual commands.

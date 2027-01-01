@@ -477,7 +477,10 @@ PROMPT-FOR-CHECKPOINT is non-nil for interactive calls that should ask
 whether to print a checkpoint after resuming.  Noninteractive callers
 normally omit it, which skips the prompt."
   (interactive (list current-prefix-arg t))
-  (ai-code-cli-resume arg)
+  (if (called-interactively-p 'any)
+      (let ((current-prefix-arg arg))
+        (call-interactively #'ai-code-cli-resume))
+    (ai-code-cli-resume arg))
   ;; (when (and prompt-for-checkpoint
   ;;            (y-or-n-p "Print AI session checkpoint? "))
   ;;   (ai-code-session-checkpoint))
