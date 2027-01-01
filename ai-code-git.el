@@ -926,12 +926,9 @@ never be confirmed and the whole command has to be aborted."
       (user-error "Not a valid starting-point: %s" start-point))
     (list (ai-code--read-new-branch-name start-point) start-point)))
 
-;;;###autoload
-(defun ai-code-git-worktree-branch (branch start-point)
-  "Create BRANCH and check it out in a new centralized worktree.
-The worktree path for START-POINT is
-`ai-code-git-worktree-root/REPO-NAME/BRANCH'."
-  (interactive (ai-code--read-worktree-branch-args))
+(defun ai-code--create-git-worktree (branch start-point)
+  "Create a centralized worktree for BRANCH from START-POINT.
+Return its path without opening Dired or prompting for a task file."
   (ai-code--validate-git-worktree-root)
   (let* ((git-root (ai-code--validate-git-repository))
          (main-root (or (ai-code--worktree-main-repo-root git-root) git-root))
@@ -955,9 +952,20 @@ The worktree path for START-POINT is
           (user-error
            "Git failed to create worktree %s (exit code %s); see the *magit-process* buffer"
            path exit-code)))
-      (dired path)
-      (when (y-or-n-p "Create a task file for this worktree? ")
-        (ai-code--worktree-create-and-link-task-file main-root path branch)))))
+      path)))
+
+;;;###autoload
+(defun ai-code-git-worktree-branch (branch start-point)
+  "Create BRANCH and check it out in a new centralized worktree.
+The worktree path for START-POINT is
+`ai-code-git-worktree-root/REPO-NAME/BRANCH'."
+  (interactive (ai-code--read-worktree-branch-args))
+  (let* ((path (ai-code--create-git-worktree branch start-point))
+         (git-root (ai-code--validate-git-repository))
+         (main-root (or (ai-code--worktree-main-repo-root git-root) git-root)))
+    (dired path)
+    (when (y-or-n-p "Create a task file for this worktree? ")
+      (ai-code--worktree-create-and-link-task-file main-root path branch))))
 
 (defun ai-code--worktree-create-and-link-task-file (git-root worktree-path branch)
   "Create a task file in GIT-ROOT and symlink it into WORKTREE-PATH.
