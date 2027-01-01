@@ -64,6 +64,15 @@ A task associated with a worktree uses that checkout for backend selection, beha
 
 - *Git Worktree Navigation*: =C-c a w= can create worktrees, open the centralized worktree directory in Dired, open the main repository checkout in Dired (even when invoked from a linked worktree), or visit/delete worktrees through Magit. Opening the main checkout does not require a configured worktree storage directory.
 
+  When choosing =New branch and worktree=, enter a short task description
+  to generate an editable branch/worktree name from the same naming logic
+  as Org tasks (up to 40 characters, no =.org= suffix). With
+  =ai-code-task-use-gptel-filename= enabled, GPTel generates the filename;
+  otherwise the description is cleaned up locally. Leave the description
+  empty for manual branch naming or the usual remote-branch suggestion.
+  If you choose to create a task file afterwards, the original description
+  and generated filename are reused without a second naming request to AI.
+
 ** Emacs frames and tabs
 
 Use =C-c a f= (Frame / tab-bar actions) under Task Management to choose

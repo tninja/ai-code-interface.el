@@ -170,7 +170,37 @@ other-file"))
 (ert-deftest ai-code-test-git-worktree-branch-interactive-spec-uses-own-reader ()
   "Read the worktree arguments locally instead of via `magit-branch-read-args'."
   (should (equal (cadr (interactive-form 'ai-code-git-worktree-branch))
-                 '(ai-code--read-worktree-branch-args))))
+                 '(ai-code--read-worktree-creation-args))))
+
+(ert-deftest ai-code-test-git-worktree-creation-suggests-name-from-description ()
+  "Generate a short branch name and retain the original task data."
+  (let ((description "Refactor session workspace")
+        (filename "task_20270102_refactor_session_workspace.org"))
+    (cl-letf (((symbol-function 'ai-code-read-string)
+               (lambda (&rest _args) description))
+              ((symbol-function 'ai-code--generate-task-filename)
+               (lambda (name)
+                 (should (equal name description))
+                 filename))
+              ((symbol-function 'ai-code--read-worktree-branch-args)
+               (lambda (default-name)
+                 (should (equal default-name "task_20270102_refactor_session_workspace"))
+                 (list "custom-branch" "main"))))
+      (should (equal (ai-code--read-worktree-creation-args)
+                     (list "custom-branch" "main" description filename))))))
+
+(ert-deftest ai-code-test-git-worktree-creation-manual-naming-skips-generator ()
+  "An empty description preserves manual and remote-derived branch naming."
+  (cl-letf (((symbol-function 'ai-code-read-string)
+             (lambda (&rest _args) "  "))
+            ((symbol-function 'ai-code--generate-task-filename)
+             (lambda (&rest _args) (ert-fail "Unexpected filename generation")))
+            ((symbol-function 'ai-code--read-worktree-branch-args)
+             (lambda (default-name)
+               (should-not default-name)
+               (list "topic" "origin/topic"))))
+    (should (equal (ai-code--read-worktree-creation-args)
+                   '("topic" "origin/topic" nil nil)))))
 
 (ert-deftest ai-code-test-git-worktree-read-args-accepts-new-branch-name ()
   "Accept a brand new branch name without routing it through completion.
@@ -535,7 +565,7 @@ value is the symbol handed to `call-interactively'."
                   ((symbol-function 'y-or-n-p)
                    (lambda (_prompt) t))
                   ((symbol-function 'ai-code--worktree-create-and-link-task-file)
-                   (lambda (git-root _path _branch)
+                   (lambda (git-root _path _branch &rest _args)
                      (setq captured-task-git-root git-root))))
           (ai-code-git-worktree-branch branch start-point)
           (should (equal captured-git-args

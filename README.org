@@ -302,7 +302,7 @@ the Linux setup. For npm commands, check =executable-find= in Emacs, including p
 | =whisper= | Dictate with =C-c a := (=ai-code-speech-to-text-input=). Press =RET= to stop, then insert, send, or copy the transcript. |
 | =company= / =cape= | Show prompt candidates while typing or include dictionary words. |
 | =yasnippet= | Expand bundled prompt snippets. Built-in Abbrev and Skeleton also work. See the [[file:./etc/prompt_expand_with_abbrev_skeleton.el][example]] and [[file:./examples/leetcode][practice problems]]. |
-| =gptel= | Generate task filenames and prompt headings, or classify prompts for test and discussion follow-ups. |
+| =gptel= | Generate task filenames, worktree names and prompt headings, or classify prompts for test and discussion follow-ups. |
 | =helm= / =helm-gtags= | Complete input or navigate source symbols when xref cannot find them. |
 | =projectile= | Initialize project navigation with =C-c a .=. |
 | [[https://github.com/jdtsmith/ultra-scroll][ultra-scroll]] | Scroll tall Ghostel previews by pixels. Set =ai-code-ghostel-image-preview-prefer-ultra-scroll= to =nil= to opt out. |

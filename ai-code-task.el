@@ -35,7 +35,7 @@
 
 ;;;###autoload
 (defcustom ai-code-task-use-gptel-filename nil
-  "Whether to use GPTel to generate filename for task files.
+  "Whether to use GPTel to generate task filenames and worktree names.
 If non-nil, call `ai-code-call-gptel-sync` to generate a smart filename
 based on the task name.  Otherwise, use cleaned-up task name directly."
   :type 'boolean
