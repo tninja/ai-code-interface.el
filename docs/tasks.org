@@ -8,6 +8,26 @@ and headings for Task Description, Investigation, and Code Change.
 Save the original request, links, and expected behavior here so another
 session can check its work against them.
 
+** Start a task workspace
+
+After confirming the filename of a new task in a Git repository, choose
+whether to create a worktree. If you choose yes, select the starting
+point and branch name as in =C-c a w=. The suggested branch/worktree name
+uses up to the first 40 characters of the confirmed task filename, without
+its =.org= extension, and can be changed before creation.
+The task file stays under the main repository's =.ai.code.files/= and
+opens through a symbolic link in the new worktree; the task metadata and
+AI session use that checkout.
+If you choose no, the usual target directory picker is available and
+the current checkout is kept.
+
+When creating or opening a task file, choose whether to open it in a
+separate Emacs tab. Then choose =Start new session=, =Resume session=, or
+=Skip= (the default). Start and resume use the existing backend commands
+from the opened task buffer, including the optional agent picker.
+Opening a task directory (empty name or a filename ending in =/=)
+does not create a worktree, tab, or session.
+
 - *Grow Next Step*: In an Org task headline, use =C-c a k= and choose =Grow next step= to discuss one independently useful, verifiable increment before optionally writing a child TODO. Inspiration: Steve Freeman and Nat Pryce, [[https://growing-object-oriented-software.com/][Growing Object-Oriented Software, Guided by Tests]]. The one-step discussion and value-first task workflow are this project's adaptation, not a reproduction of the book's full process.
 
 From the task, use =C-c a k= for [[file:./verification.org][branch, PR or independent verification]].

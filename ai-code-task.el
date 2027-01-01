@@ -12,6 +12,7 @@
 (require 'org)
 (require 'magit)
 (require 'subr-x)
+(require 'tab-bar)
 (require 'ai-code-utils)
 (require 'ai-code-prompt-mode)
 
@@ -26,10 +27,15 @@
                   (prompt &optional initial-input candidate-list))
 (declare-function ai-code-current-backend-label "ai-code-backends" ())
 (declare-function ai-code--set-session-project-root "ai-code-utils" (root))
+(declare-function ai-code--read-worktree-branch-args "ai-code-git"
+                  (&optional default-name))
+(declare-function ai-code--create-git-worktree "ai-code-git" (branch start-point))
+(declare-function ai-code-cli-start "ai-code-backends" (&optional arg backend))
+(declare-function ai-code-cli-resume "ai-code-backends" (&optional arg backend))
 
 ;;;###autoload
 (defcustom ai-code-task-use-gptel-filename nil
-  "Whether to use GPTel to generate filename for task files.
+  "Whether to use GPTel to generate task filenames and worktree names.
 If non-nil, call `ai-code-call-gptel-sync` to generate a smart filename
 based on the task name.  Otherwise, use cleaned-up task name directly."
   :type 'boolean
@@ -119,32 +125,95 @@ Returns a filename with .org suffix."
   (insert "# Keep meeting notes, Slack excerpts, source links and dates here.\n")
   (insert "\n\n* Code Change\n\n"))
 
-(defun ai-code--open-or-create-task-file (task-file confirmed-filename task-name task-url)
+(defun ai-code--task-worktree-link (task-file worktree-root)
+  "Return a link to TASK-FILE in WORKTREE-ROOT, creating it if needed.
+Do not replace any unrelated file or symbolic link."
+  (let ((link (expand-file-name (file-name-nondirectory task-file)
+                                worktree-root)))
+    (unless (equal (file-truename link) (file-truename task-file))
+      (when (or (file-exists-p link) (file-symlink-p link))
+        (user-error "Cannot link task file: %s already exists" link))
+      (make-symbolic-link task-file link))
+    link))
+
+(defun ai-code--open-or-create-task-file
+    (task-file confirmed-filename task-name task-url
+               &optional project-root worktree-root)
   "Open TASK-FILE and initialize it when needed.
 CONFIRMED-FILENAME determines if .org should be appended.
-TASK-NAME and TASK-URL are used to initialize new files."
+TASK-NAME and TASK-URL are used to initialize new files.
+PROJECT-ROOT is the execution checkout, not necessarily the storage checkout.
+When WORKTREE-ROOT is non-nil, open the task via a link in that checkout."
   (unless (string-suffix-p ".org" confirmed-filename)
     (setq task-file (concat task-file ".org")))
-  (let ((project-root (ai-code--session-project-root)))
-    (find-file-other-window task-file)
-    (unless (file-exists-p task-file)
-      ;; Shared task files can live in the main repo while work is in a worktree.
-      (let ((default-directory project-root))
-        (ai-code--initialize-task-file-content task-name task-url))
-      (save-buffer)))
-  (message "Opened task file: %s" task-file))
+  (let* ((project-root (file-name-as-directory
+                        (or project-root (ai-code--session-project-root))))
+         (visit-file
+          (if worktree-root
+              (progn
+                ;; Write the shared file first, so Emacs visits a valid link.
+                (unless (file-exists-p task-file)
+                  (make-directory (file-name-directory task-file) t)
+                  (with-temp-file task-file
+                    (let ((default-directory project-root))
+                      (ai-code--initialize-task-file-content task-name task-url))))
+                (ai-code--task-worktree-link task-file worktree-root))
+            task-file))
+         (buffer (find-file-other-window visit-file)))
+    (with-current-buffer buffer
+      (unless (file-exists-p task-file)
+        (let ((default-directory project-root))
+          (ai-code--initialize-task-file-content task-name task-url))
+        (save-buffer))
+      (when worktree-root
+        ;; The link is outside .ai.code.files, so auto-mode may see plain Org.
+        (unless (derived-mode-p 'ai-code-prompt-mode)
+          (ai-code-prompt-mode))
+        (setq default-directory (file-name-as-directory worktree-root)))
+      (ai-code--set-session-project-root project-root))
+    (message "Opened task file: %s" visit-file)
+    buffer))
 
-(defun ai-code--maybe-symlink-task-to-worktree (task-file)
-  "Symlink TASK-FILE and bind its buffer to the current worktree."
-  (when-let* ((worktree-root (ai-code--git-root))
-              (main-repo-root (ai-code--worktree-main-repo-root)))
-    (let ((symlink-path (expand-file-name (file-name-nondirectory task-file)
-                                          worktree-root)))
-      (unless (file-exists-p symlink-path)
-        (make-symbolic-link task-file symlink-path)
-        (message "Linked task file to worktree: %s" symlink-path))
-      (ai-code--set-session-project-root worktree-root)
-      symlink-path)))
+(defun ai-code--task-worktree-branch-name (filename)
+  "Suggest a short Git branch name from the confirmed task FILENAME.
+Use the first 40 characters of the basename, without the .org suffix.
+Convert other punctuation and whitespace to hyphens."
+  (let* ((stem (string-remove-suffix ".org" (file-name-nondirectory filename)))
+         (safe (replace-regexp-in-string "[^[:alnum:]_-]+" "-" stem))
+         (short (substring safe 0 (min 40 (length safe))))
+         (name (string-trim short "[-_]+" "[-_]+")))
+    (unless (or (string-empty-p name) (equal name "HEAD"))
+      name)))
+
+(defun ai-code--task-create-worktree (root filename)
+  "Prompt for a branch and create a centralized worktree from ROOT.
+Use the confirmed task FILENAME to suggest the branch name."
+  (require 'ai-code-git)
+  (let ((default-directory (file-name-as-directory root)))
+    (apply #'ai-code--create-git-worktree
+           (ai-code--read-worktree-branch-args
+            (ai-code--task-worktree-branch-name filename)))))
+
+(defun ai-code--task-open-with-session
+    (task-file filename task-name task-url project-root worktree-root)
+  "Open TASK-FILE, optionally in a new tab, then offer an AI session.
+FILENAME, TASK-NAME, TASK-URL, PROJECT-ROOT and WORKTREE-ROOT are
+passed to `ai-code--open-or-create-task-file'."
+  (when (y-or-n-p "Open task in a separate tab? ")
+    (tab-bar-new-tab))
+  (let ((buffer (ai-code--open-or-create-task-file
+                 task-file filename task-name task-url project-root worktree-root)))
+    (with-current-buffer buffer
+      (let ((current-prefix-arg nil))
+        (pcase (completing-read "AI session for this task: "
+                                '("Start new session" "Resume session" "Skip")
+                                nil t nil nil "Skip")
+          ("Start new session"
+           (require 'ai-code-backends)
+           (call-interactively #'ai-code-cli-start))
+          ("Resume session"
+           (require 'ai-code-backends)
+           (call-interactively #'ai-code-cli-resume)))))))
 
 (defun ai-code--select-task-target-directory (ai-code-files-dir current-dir)
   "Prompt user to select target directory.
@@ -624,46 +693,57 @@ a top-level handoff section to the task file."
 ;;;###autoload
 (defun ai-code-create-or-open-task-file ()
   "Create or open an AI task file.
-Prompts for a task name.  If empty, opens the task directory in Dired.
-If non-empty, optionally prompts for a URL, generates a filename
-using GPTel, and creates the task file."
+An empty task name opens the task directory in Dired.
+For a new task, optionally create a Git worktree.  When opening a
+task file, offer a separate tab and a new or resumed AI session."
   (interactive)
-  (let ((ai-code-files-dir (ai-code--ensure-files-directory)))
-    (let* ((task-file-candidates (ai-code--task-file-candidates ai-code-files-dir))
-           (task-name (ai-code--read-task-name task-file-candidates))
-           (existing-task-file
-            (ai-code--existing-task-file-path
-             task-name task-file-candidates ai-code-files-dir)))
-      (cond
-       ((string-empty-p task-name)
-        (dired-other-window ai-code-files-dir)
-        (message "Opened task directory: %s" ai-code-files-dir))
-       (existing-task-file
-        (ai-code--open-or-create-task-file existing-task-file task-name task-name "")
-        (ai-code--maybe-symlink-task-to-worktree existing-task-file))
-       (t
-        (let* ((task-url (read-string "URL (optional, press Enter to skip): "))
-               (generated-filename (ai-code--generate-task-filename task-name))
-               (confirmed-filename
-                (read-string
-                 "Confirm task filename (end with / to create subdirectory): "
-                 generated-filename))
-               (current-dir (expand-file-name default-directory))
-               (selected-dir
-                (ai-code--select-task-target-directory ai-code-files-dir current-dir))
-               (create-dir-only-p (string-suffix-p "/" confirmed-filename))
-               (task-file (expand-file-name confirmed-filename selected-dir)))
-          (if create-dir-only-p
-              (let ((subdir
-                     (expand-file-name
-                      (directory-file-name confirmed-filename) selected-dir)))
-                (unless (file-directory-p subdir)
-                  (make-directory subdir t))
-                (dired-other-window subdir)
-                (message "Opened directory: %s" subdir))
-            (ai-code--open-or-create-task-file
-             task-file confirmed-filename task-name task-url)
-            (ai-code--maybe-symlink-task-to-worktree task-file))))))))
+  (let* ((project-root (ai-code--session-project-root))
+         (ai-code-files-dir (ai-code--ensure-files-directory))
+         (git-root (ai-code--git-root project-root))
+         (worktree-root (and git-root
+                             (ai-code--worktree-main-repo-root git-root)
+                             git-root))
+         (task-file-candidates (ai-code--task-file-candidates ai-code-files-dir))
+         (task-name (ai-code--read-task-name task-file-candidates))
+         (existing-task-file
+          (ai-code--existing-task-file-path
+           task-name task-file-candidates ai-code-files-dir)))
+    (cond
+     ((string-empty-p task-name)
+      (dired-other-window ai-code-files-dir)
+      (message "Opened task directory: %s" ai-code-files-dir))
+     (existing-task-file
+      (ai-code--task-open-with-session existing-task-file task-name task-name
+                                       "" project-root worktree-root))
+     (t
+      (let* ((task-url (read-string "URL (optional, press Enter to skip): "))
+             (generated-filename (ai-code--generate-task-filename task-name))
+             (confirmed-filename
+              (read-string
+               "Confirm task filename (end with / to create subdirectory): "
+               generated-filename))
+             (current-dir (expand-file-name default-directory)))
+        (if (string-suffix-p "/" confirmed-filename)
+            (let* ((selected-dir
+                    (ai-code--select-task-target-directory ai-code-files-dir current-dir))
+                   (subdir (expand-file-name
+                            (directory-file-name confirmed-filename) selected-dir)))
+              (make-directory subdir t)
+              (dired-other-window subdir)
+              (message "Opened directory: %s" subdir))
+          (let* ((new-worktree
+                  (and git-root
+                       (y-or-n-p "Create a Git worktree for this task? ")
+                       (ai-code--task-create-worktree git-root confirmed-filename)))
+                 (selected-dir
+                  (if new-worktree
+                      ai-code-files-dir
+                    (ai-code--select-task-target-directory ai-code-files-dir current-dir)))
+                 (task-file (expand-file-name confirmed-filename selected-dir)))
+            (ai-code--task-open-with-session
+             task-file confirmed-filename task-name task-url
+             (or new-worktree project-root)
+             (or new-worktree worktree-root)))))))))
 
 (provide 'ai-code-task)
 ;;; ai-code-task.el ends here

@@ -61,8 +61,10 @@ Candidate values:
 (declare-function ai-code--git-root "ai-code-utils" (&optional dir))
 (declare-function ai-code--worktree-main-repo-root "ai-code-utils" (&optional dir))
 (declare-function ai-code--generate-task-filename "ai-code-task" (task-name))
-(declare-function ai-code--initialize-task-file-content "ai-code-task" (task-name task-url))
-(declare-function ai-code--set-session-project-root "ai-code-utils" (root))
+(declare-function ai-code--task-worktree-branch-name "ai-code-task" (filename))
+(declare-function ai-code--open-or-create-task-file "ai-code-task"
+                  (task-file confirmed-filename task-name task-url
+                             &optional project-root worktree-root))
 
 (defvar ai-code-files-dir-name)
 
@@ -892,14 +894,16 @@ When START-POINT is a remote branch such as \"origin/topic\", suggest
          (not (member local-name (magit-list-local-branch-names)))
          local-name)))
 
-(defun ai-code--read-new-branch-name (start-point)
+(defun ai-code--read-new-branch-name (start-point &optional default-name)
   "Read the name of a new branch to be created at START-POINT.
+Prefer DEFAULT-NAME when provided; otherwise derive it from START-POINT.
 Ask again when Git rejects the name, so a typo does not abort the whole
 command.  `magit-read-string-ns' is used on purpose: it reads through
 `read-from-minibuffer', so completion frameworks cannot reject a name
 just because it matches no existing candidate."
   (let* ((base-prompt (format "Name for new branch (starting at %s)" start-point))
-         (default (ai-code--worktree-default-branch-name start-point))
+         (default (or default-name
+                      (ai-code--worktree-default-branch-name start-point)))
          (prompt base-prompt)
          (initial-input nil)
          (name nil))
@@ -911,9 +915,10 @@ just because it matches no existing candidate."
           (setq initial-input input))))
     name))
 
-(defun ai-code--read-worktree-branch-args ()
+(defun ai-code--read-worktree-branch-args (&optional default-name)
   "Read the (BRANCH START-POINT) arguments of `ai-code-git-worktree-branch'.
 Ask for the starting point first, then for the new branch name.
+Optional DEFAULT-NAME supplies the suggested branch name.
 
 This deliberately does not use `magit-branch-read-args': since Magit
 4.7 that function reads the branch name with `magit-completing-read'
@@ -924,14 +929,25 @@ never be confirmed and the whole command has to be aborted."
   (let ((start-point (magit-read-starting-point "Create and checkout branch")))
     (unless (magit-rev-verify start-point)
       (user-error "Not a valid starting-point: %s" start-point))
-    (list (ai-code--read-new-branch-name start-point) start-point)))
+    (list (ai-code--read-new-branch-name start-point default-name) start-point)))
 
-;;;###autoload
-(defun ai-code-git-worktree-branch (branch start-point)
-  "Create BRANCH and check it out in a new centralized worktree.
-The worktree path for START-POINT is
-`ai-code-git-worktree-root/REPO-NAME/BRANCH'."
-  (interactive (ai-code--read-worktree-branch-args))
+(defun ai-code--read-worktree-creation-args ()
+  "Read arguments for interactive, worktree-first creation.
+A nonempty task description supplies a generated filename and a short
+branch-name suggestion.  An empty description keeps manual branch naming."
+  (let* ((description (string-trim
+                       (ai-code-read-string
+                        "Task description (empty for manual branch name): ")))
+         (task-name (unless (string-empty-p description) description))
+         (filename (when task-name (ai-code--generate-task-filename task-name)))
+         (branch-args (ai-code--read-worktree-branch-args
+                       (when filename
+                         (ai-code--task-worktree-branch-name filename)))))
+    (append branch-args (list task-name filename))))
+
+(defun ai-code--create-git-worktree (branch start-point)
+  "Create a centralized worktree for BRANCH from START-POINT.
+Return its path without opening Dired or prompting for a task file."
   (ai-code--validate-git-worktree-root)
   (let* ((git-root (ai-code--validate-git-repository))
          (main-root (or (ai-code--worktree-main-repo-root git-root) git-root))
@@ -955,31 +971,37 @@ The worktree path for START-POINT is
           (user-error
            "Git failed to create worktree %s (exit code %s); see the *magit-process* buffer"
            path exit-code)))
-      (dired path)
-      (when (y-or-n-p "Create a task file for this worktree? ")
-        (ai-code--worktree-create-and-link-task-file main-root path branch)))))
+      path)))
 
-(defun ai-code--worktree-create-and-link-task-file (git-root worktree-path branch)
+;;;###autoload
+(defun ai-code-git-worktree-branch
+    (branch start-point &optional task-name generated-filename)
+  "Create BRANCH and check it out in a new centralized worktree.
+The worktree path for START-POINT is
+`ai-code-git-worktree-root/REPO-NAME/BRANCH'.
+Optionally reuse TASK-NAME and GENERATED-FILENAME when creating a task."
+  (interactive (ai-code--read-worktree-creation-args))
+  (let* ((path (ai-code--create-git-worktree branch start-point))
+         (git-root (ai-code--validate-git-repository))
+         (main-root (or (ai-code--worktree-main-repo-root git-root) git-root)))
+    (dired path)
+    (when (y-or-n-p "Create a task file for this worktree? ")
+      (ai-code--worktree-create-and-link-task-file
+       main-root path branch task-name generated-filename))))
+
+(defun ai-code--worktree-create-and-link-task-file
+    (git-root worktree-path branch &optional task-name generated-filename)
   "Create a task file in GIT-ROOT and symlink it into WORKTREE-PATH.
-BRANCH is used as the default task name."
+Reuse TASK-NAME and GENERATED-FILENAME when provided by the worktree
+creation prompt.  Otherwise use BRANCH as the default task name."
   (let* ((files-dir (expand-file-name ai-code-files-dir-name git-root))
-         (task-name (ai-code-read-string "Task name: " branch))
-         (generated-filename (ai-code--generate-task-filename task-name))
-         (confirmed-filename (ai-code-read-string "Task filename: " generated-filename)))
-    (unless (string-suffix-p ".org" confirmed-filename)
-      (setq confirmed-filename (concat confirmed-filename ".org")))
-    (unless (file-directory-p files-dir)
-      (make-directory files-dir t))
-    (let ((task-file (expand-file-name confirmed-filename files-dir)))
-      (unless (file-exists-p task-file)
-        (with-temp-file task-file
-          (let ((default-directory (file-name-as-directory worktree-path)))
-            (ai-code--initialize-task-file-content task-name ""))))
-      (let ((symlink-path (expand-file-name confirmed-filename worktree-path)))
-        (unless (file-exists-p symlink-path)
-          (make-symbolic-link task-file symlink-path))
-        (with-current-buffer (find-file-other-window symlink-path)
-          (ai-code--set-session-project-root worktree-path))))))
+         (task-name (or task-name (ai-code-read-string "Task name: " branch)))
+         (generated-filename (or generated-filename
+                                 (ai-code--generate-task-filename task-name)))
+         (confirmed-filename (ai-code-read-string "Task filename: " generated-filename))
+         (task-file (expand-file-name confirmed-filename files-dir)))
+    (ai-code--open-or-create-task-file
+     task-file confirmed-filename task-name "" worktree-path worktree-path)))
 
 ;;;###autoload
 (defun ai-code-git-worktree-open-dir ()
