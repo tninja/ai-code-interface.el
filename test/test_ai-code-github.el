@@ -685,6 +685,10 @@ branch as the PR base."
       (should (string-match-p "Value:" prompt))
       (should (string-match-p "useful to the repository" prompt))
       (should (string-match-p "maintenance cost" prompt))
+      (should (string-match-p "established workflow" prompt))
+      (should (string-match-p "Design considerations" prompt))
+      (should (string-match-p "only for a material trade-off" prompt))
+      (should (string-match-p "exclude it from the finding count" prompt))
       (should (string-match-p "merge, simplify, or close" prompt))
       (should (string-match-p "No need to make code change" prompt)))))
 
@@ -1099,7 +1103,8 @@ branch as the PR base."
                               "unrelated changes" "report missing evidence"
                               (if (eq source 'github-mcp) "GitHub MCP" "gh CLI")))
         (should (string-match-p (regexp-quote expected) prompt)))
-      (should-not (string-match-p "Evidence-backed PR review steps" prompt)))))
+      (should-not (string-match-p "Evidence-backed PR review steps" prompt))
+      (should-not (string-match-p "Design considerations" prompt)))))
 
 (ert-deftest ai-code-test-pr-value-simplification-menu-dispatch ()
   "The final PR action uses the selected source and suppresses prompt suffixes."
