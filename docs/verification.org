@@ -19,6 +19,27 @@ have requirements or another agent's results to verify.
 
 - *Optional agent commits*: Toggle =ai-code-auto-commit-enabled= (default =nil=) with =C-c a C=. When on (and =Use prompt suffix= is on), prompts ask the agent to commit only the code it changed, after checks pass, with an =[ai]= message prefix. This is prompt guidance only: Emacs does not run Git. Review the commits with Magit.
 
+** When to compare designs
+
+Robert Pirsig's writing class in /Zen and the Art of Motorcycle Maintenance/
+inspired this approach to Quality. Students compared essays and formed
+their own judgments before hearing the teacher's view.
+
+In =Review the PR= (=C-c a v=), the agent compares a workflow before and
+after the change. A material trade-off with concrete evidence can appear
+under /Design considerations/. It does not count as a defect. For example,
+if closing one session violates a requirement to keep the sidebar open,
+report the regression as a finding. If both layouts are valid, explain
+what users gain or lose by keeping the sidebar open.
+
+In =Value-driven Simplification= (=C-c a r=) and its PR variant (=C-c a v=),
+the agent recommends a clear choice directly, including keeping the
+current design. For a real trade-off, it compares two options and asks
+one question before giving its recommendation. For example, reusing a
+task filename makes a worktree name predictable, while generating a name
+can help with vague filenames. How often would you need to rename a
+worktree if the command always reused the filename?
+
 ** Verify a branch or PR against requirements
 
 Select the requirement or place point in the relevant Org subtree, including

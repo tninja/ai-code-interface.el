@@ -841,6 +841,15 @@
   (should (string-match-p "coherence"
                           ai-code--refactoring-suggestion-default-instruction)))
 
+(ert-deftest ai-code-test-value-simplification-compares-only-real-trade-offs ()
+  "Give direct advice for clear cases and let users weigh real alternatives."
+  (dolist (expected '("user effort" "recommend it directly"
+                      "two viable options" "without ranking them"
+                      "Wait for the user's answer before recommending"
+                      "do not invent alternatives"))
+    (should (string-match-p (regexp-quote expected)
+                            ai-code--value-simplification-discussion))))
+
 (ert-deftest ai-code-test-tdd-cycle-choice-8-dispatches-simplify-tests ()
   "The new branch-scoped action is appended without renumbering stages."
   (with-temp-buffer
